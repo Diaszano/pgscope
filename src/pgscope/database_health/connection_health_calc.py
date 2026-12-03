@@ -1,27 +1,11 @@
-from dataclasses import dataclass
-
 from ..sql import SqlDriver
-
-
-@dataclass
-class ConnectionHealthMetrics:
-    total_connections: int
-    idle_connections: int
-    max_total_connections: int
-    max_idle_connections: int
-    is_total_connections_healthy: bool
-    is_idle_connections_healthy: bool
-
-    @property
-    def is_healthy(self) -> bool:
-        return self.is_total_connections_healthy and self.is_idle_connections_healthy
 
 
 class ConnectionHealthCalc:
     def __init__(
         self,
         sql_driver: SqlDriver,
-        max_total_connections: int = 500,
+        max_total_connections: int | None = None,
         max_idle_connections: int = 100,
     ):
         self.sql_driver = sql_driver
@@ -32,7 +16,7 @@ class ConnectionHealthCalc:
         """Check if total number of connections is within healthy limits."""
         total = await self._get_total_connections()
 
-        if total <= self.max_total_connections:
+        if self.max_total_connections is None or total <= self.max_total_connections:
             return f"Total connections healthy: {total}"
         return f"High number of connections: {total} (max: {self.max_total_connections})"
 
@@ -46,15 +30,23 @@ class ConnectionHealthCalc:
 
     async def connection_health_check(self) -> str:
         """Run all connection health checks and return combined results."""
-        total = await self._get_total_connections()
-        idle = await self._get_idle_connections()
-
-        if total > self.max_total_connections:
-            return f"High number of connections: {total}"
-        elif idle > self.max_idle_connections:
-            return f"High number of connections idle in transaction: {idle}"
-        else:
-            return f"Connections healthy: {total} total, {idle} idle"
+        rows = await self.sql_driver.execute_query("""
+            SELECT COUNT(*) FILTER (WHERE backend_type = 'client backend') AS total,
+                   COUNT(*) FILTER (WHERE backend_type = 'client backend' AND state = 'idle in transaction') AS idle,
+                   current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
+                     - COALESCE(current_setting('reserved_connections', true)::int, 0) AS capacity
+            FROM pg_stat_activity
+        """)
+        if not rows:
+            raise RuntimeError("Connection statistics unavailable")
+        metrics = rows[0].cells
+        total, idle, capacity = metrics["total"], metrics["idle"], metrics["capacity"]
+        percent = 100 * total / capacity if capacity > 0 else 100.0
+        high = percent >= 90 or (self.max_total_connections is not None and total > self.max_total_connections)
+        status = "High connection usage" if high else "Connections healthy"
+        if idle > self.max_idle_connections:
+            status += "; high idle in transaction"
+        return f"{status}: {total}/{capacity} clients ({percent:.1f}%), {idle} idle in transaction"
 
     async def _get_total_connections(self) -> int:
         """Get the total number of database connections."""

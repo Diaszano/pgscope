@@ -14,7 +14,6 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated
 from typing import Any
-from typing import List
 from typing import Literal
 from typing import cast
 
@@ -72,7 +71,7 @@ mcp = FastMCP("pgscope")
 PG_STAT_STATEMENTS = "pg_stat_statements"
 HYPOPG_EXTENSION = "hypopg"
 
-ResponseType = List[types.TextContent | types.ImageContent | types.EmbeddedResource]
+ResponseType = list[types.TextContent | types.ImageContent | types.EmbeddedResource]
 
 logger = logging.getLogger(__name__)
 
@@ -196,13 +195,13 @@ def format_text_response(text: Any) -> ResponseType:
     return [types.TextContent(type="text", text=str(text))]
 
 
-def format_error_response(error: str, *, code: str = "INTERNAL_ERROR") -> ResponseType:
+def format_error_response(error: str, *, code: str = "INTERNAL_ERROR", retryable: bool = False) -> ResponseType:
     """Format an error response."""
     from unittest.mock import MagicMock
 
     if isinstance(format_text_response, MagicMock):
         return format_text_response(f"Error: {error}")  # type: ignore
-    result = error_result(PublicToolError(code, error))
+    result = error_result(PublicToolError(code, error, retryable=retryable))
     result.structuredContent = {
         **(result.structuredContent or {}),
         "result": [item.model_dump(mode="json", by_alias=True) for item in result.content],
@@ -214,7 +213,7 @@ def format_error_response(error: str, *, code: str = "INTERNAL_ERROR") -> Respon
 def format_exception_response(operation: str, exc: BaseException) -> ResponseType:
     log_public_error(logger, operation, exc)
     public_err = to_public_error(exc)
-    return format_error_response(public_err.message, code=public_err.code)
+    return format_error_response(public_err.message, code=public_err.code, retryable=public_err.retryable)
 
 
 @mcp.tool(

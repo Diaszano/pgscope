@@ -135,3 +135,44 @@ def test_encoder_rejects_non_json_float_values(value):
     with pytest.raises(PublicToolError) as error:
         results.encode_bounded_result(result, 2_097_152)
     assert error.value.code == "RESULT_TOO_LARGE"
+
+
+@pytest.mark.asyncio
+async def test_collecting_many_rows_does_not_reencode_previous_rows(monkeypatch):
+    import pgscope.query_limits.results as results
+
+    original = results.json.dumps
+    sizes = []
+
+    def count(value, **kwargs):
+        if isinstance(value, dict) and "rows" in value:
+            sizes.append(len(value["rows"]))
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(results.json, "dumps", count)
+
+    class Cursor:
+        def __init__(self):
+            self.rows = iter({"id": i} for i in range(300))
+
+        async def fetchmany(self, size):
+            from itertools import islice
+
+            return list(islice(self.rows, size))
+
+    result = await results.read_bounded_result(Cursor(), max_rows=400, max_result_bytes=100000, timeout_seconds=5)
+    assert result.returned_rows == 300
+    assert sum(sizes) <= 600
+
+
+@pytest.mark.asyncio
+async def test_unserializable_later_row_returns_prior_prefix():
+    from pgscope.query_limits.results import read_bounded_result
+
+    class Cursor:
+        async def fetchmany(self, size):
+            return [{"id": 1}, {"id": float("nan")}]
+
+    result = await read_bounded_result(Cursor(), max_rows=2, max_result_bytes=1000, timeout_seconds=5)
+    assert result.rows == [{"id": 1}]
+    assert result.truncated is True

@@ -89,3 +89,29 @@ async def test_expected_health_errors():
         assert res.structuredContent is not None
         assert res.structuredContent["error"]["code"] == "INTERNAL_ERROR"
         assert "secret" not in text_at(res.content)
+
+
+@pytest.mark.asyncio
+async def test_health_failure_preserves_timeout_and_retryability():
+    from pgscope.security.errors import PublicToolError
+
+    with patch("pgscope.server.get_sql_driver") as mock_get:
+        driver = MagicMock()
+        driver.execute_query = AsyncMock(side_effect=PublicToolError("QUERY_TIMEOUT", "Timed out.", retryable=True))
+        mock_get.return_value.__aenter__.return_value = driver
+        result = await analyze_db_health("connection")
+    assert isinstance(result, types.CallToolResult)
+    assert result.isError is True
+    assert result.structuredContent is not None
+    assert result.structuredContent["error"]["code"] == "QUERY_TIMEOUT"
+    assert result.structuredContent["error"]["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_invalid_health_type_is_error():
+    with patch("pgscope.server.get_sql_driver"):
+        result = await analyze_db_health("unknown")
+    assert isinstance(result, types.CallToolResult)
+    assert result.isError is True
+    assert result.structuredContent is not None
+    assert result.structuredContent["error"]["code"] == "INVALID_HEALTH_TYPE"

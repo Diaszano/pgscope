@@ -43,12 +43,12 @@ LABEL org.opencontainers.image.source="https://github.com/diaszano/pgscope"
 LABEL org.opencontainers.image.revision="${REVISION}"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.authors="Johann Schleier-Smith <jssmith@crystal.cloud>"
-LABEL org.opencontainers.image.vendor="Crystal DBA"
-LABEL org.opencontainers.image.url="https://www.crystaldba.ai"
+LABEL org.opencontainers.image.authors="Diaszano (based on postgres-mcp by Johann Schleier-Smith, Crystal DBA)"
+LABEL org.opencontainers.image.vendor="Diaszano"
+LABEL org.opencontainers.image.url="https://github.com/diaszano/pgscope"
 
 # Install runtime system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
   libpq5 \
   iputils-ping \
   && rm -rf /var/lib/apt/lists/* \

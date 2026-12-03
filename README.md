@@ -372,7 +372,7 @@ execute_sql("SELECT id, name FROM users ORDER BY id", "app", max_rows=250, page_
 fetch_query_page(cursor="<next_cursor from the previous response>", page_size=100)
 ```
 
-`offset` and `keyset` support a conservative single-table SELECT with one ascending, projected ordering column verified as unique and non-null. Joins, aggregates, aliases on projected columns, existing LIMIT/OFFSET, and unsupported expressions are rejected. Pagination is read-only in either access mode. `max_rows` caps the whole chain; omitted row/time limits use the query defaults. Default page size is 100, capped by the remaining rows and response bytes. Numeric pagination settings must be positive integers; the default page size cannot exceed its maximum. Invalid settings stop startup.
+`offset` and `keyset` support a conservative single-table SELECT with one ascending or descending, projected ordering column verified as unique and non-null. Joins, aggregates, aliases on projected columns, existing LIMIT/OFFSET, and unsupported expressions are rejected. Pagination is read-only in either access mode. `max_rows` caps the whole chain; omitted row/time limits use the query defaults. Default page size is 100, capped by the remaining rows and response bytes. Numeric pagination settings must be positive integers; the default page size cannot exceed its maximum. Invalid settings stop startup.
 
 Pages return JSON in the text content, including `rows`, `returned_rows`, `total_returned_rows`, `max_rows`, `page_size`, `truncated`, `has_more`, `next_cursor`, and `expires_in_seconds`. Continue while `next_cursor` is present; `has_more` may be null when the byte limit prevents determining whether more rows exist. The final page has no cursor. Reaching `max_rows` ends the chain even if the table contains more rows.
 
@@ -811,3 +811,5 @@ The instructions below are for developers who want to work on pgscope, or users 
    ```bash
    uv run pgscope "postgres://user:password@localhost:5432/dbname"
    ```
+
+Database health accepts `locks` to report up to 20 waiting and blocking process pairs in the selected database.
