@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [0.7.1](https://github.com/Diaszano/pgscope/compare/v0.7.0...v0.7.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* upgrade OS packages to patch HIGH CVEs in image ([#57](https://github.com/Diaszano/pgscope/issues/57)) ([f98ccd5](https://github.com/Diaszano/pgscope/commit/f98ccd58f3f325c0c40c46ffa77f4d49d432eed1))
+
 ## [0.7.0](https://github.com/Diaszano/pgscope/compare/v0.6.2...v0.7.0) (2026-12-03)
 
 
