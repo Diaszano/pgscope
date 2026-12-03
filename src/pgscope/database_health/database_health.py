@@ -2,21 +2,20 @@ from __future__ import annotations
 
 import logging
 from enum import StrEnum
-from typing import List
 
 import mcp.types as types
 
-from ..security.errors import log_public_error
-from ..security.errors import to_public_error
+from ..security.errors import PublicToolError
 from .buffer_health_calc import BufferHealthCalc
 from .connection_health_calc import ConnectionHealthCalc
 from .constraint_health_calc import ConstraintHealthCalc
 from .index_health_calc import IndexHealthCalc
+from .lock_health_calc import LockHealthCalc
 from .replication_calc import ReplicationCalc
 from .sequence_health_calc import SequenceHealthCalc
 from .vacuum_health_calc import VacuumHealthCalc
 
-ResponseType = List[types.TextContent | types.ImageContent | types.EmbeddedResource]
+ResponseType = list[types.TextContent | types.ImageContent | types.EmbeddedResource]
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +28,7 @@ class HealthType(StrEnum):
     REPLICATION = "replication"
     BUFFER = "buffer"
     CONSTRAINT = "constraint"
+    LOCKS = "locks"
     ALL = "all"
 
 
@@ -57,11 +57,14 @@ class DatabaseHealthTool:
             try:
                 health_types = {HealthType(x.strip()) for x in health_type.split(",")}
             except ValueError:
-                return (
-                    f"Invalid health types provided: '{health_type}'. "
-                    + f"Valid values are: {', '.join(sorted([t.value for t in HealthType]))}. "
-                    + "Please try again with a comma-separated list of valid health types."
-                )
+                raise PublicToolError(
+                    "INVALID_HEALTH_TYPE",
+                    (
+                        f"Invalid health types provided: '{health_type}'. "
+                        + f"Valid values are: {', '.join(sorted([t.value for t in HealthType]))}. "
+                        + "Please try again with a comma-separated list of valid health types."
+                    ),
+                ) from None
 
             if HealthType.ALL in health_types:
                 health_types = [t.value for t in HealthType if t != HealthType.ALL]
@@ -98,11 +101,13 @@ class DatabaseHealthTool:
                 result += "Buffer health for indexes: " + db_scope + await buffer_health.index_hit_rate() + "\n"
                 result += "Buffer health for tables: " + db_scope + await buffer_health.table_hit_rate() + "\n"
 
+            if HealthType.LOCKS in health_types:
+                result += "Lock health: " + db_scope + await LockHealthCalc(self.sql_driver).lock_health_check() + "\n"
+
             if HealthType.CONSTRAINT in health_types:
                 constraint_health = ConstraintHealthCalc(self.sql_driver)
                 result += "Constraint health: " + db_scope + await constraint_health.invalid_constraints_check() + "\n"
 
             return result if result else "No health checks were performed."
-        except Exception as e:
-            log_public_error(logger, "calculate_database_health", e)
-            return to_public_error(e).message
+        except Exception:
+            raise

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Optional
+
+from psycopg.errors import InsufficientPrivilege
 
 from ..sql import SqlDriver
 
@@ -14,7 +15,7 @@ class ReplicationSlot:
 @dataclass
 class ReplicationMetrics:
     is_replica: bool
-    replication_lag_seconds: Optional[float]
+    replication_lag_seconds: float | None
     is_replicating: bool
     replication_slots: list[ReplicationSlot]
 
@@ -22,7 +23,7 @@ class ReplicationMetrics:
 class ReplicationCalc:
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
-        self._server_version: Optional[int] = None
+        self._server_version: int | None = None
         self._feature_support: dict[str, bool] = {}
 
     async def replication_health_check(self) -> str:
@@ -32,11 +33,12 @@ class ReplicationCalc:
 
         if metrics.is_replica:
             result.append("This is a replica database.")
-            # Check replication status
-            if not metrics.is_replicating:
-                result.append("WARNING: Replica is not actively replicating from primary!")
+            receiver = await self.sql_driver.execute_query("SELECT status FROM pg_stat_wal_receiver")
+            if receiver:
+                result.append(f"WAL receiver status: {receiver[0].cells['status']}")
             else:
-                result.append("Replica is actively replicating from primary.")
+                result.append("No streaming WAL receiver; recovery may use archived WAL.")
+            result.append("Has active downstream replicas." if metrics.is_replicating else "No downstream replicas connected.")
 
             # Check replication lag
             if metrics.replication_lag_seconds is not None:
@@ -85,7 +87,7 @@ class ReplicationCalc:
         result_list = [dict(x.cells) for x in result] if result is not None else []
         return bool(result_list[0]["pg_is_in_recovery"]) if result_list else False
 
-    async def _get_replication_lag(self) -> Optional[float]:
+    async def _get_replication_lag(self) -> float | None:
         """Get replication lag in seconds."""
         if not self._feature_supported("replication_lag"):
             return None
@@ -106,8 +108,9 @@ class ReplicationCalc:
                 AS replication_lag
             """)
             result_list = [dict(x.cells) for x in result] if result is not None else []
-            return float(result_list[0]["replication_lag"]) if result_list else None
-        except Exception:
+            lag = result_list[0]["replication_lag"] if result_list else None
+            return float(lag) if lag is not None else None
+        except InsufficientPrivilege:
             self._feature_support["replication_lag"] = False
             return None
 
@@ -135,7 +138,7 @@ class ReplicationCalc:
                 )
                 for row in result_list
             ]
-        except Exception:
+        except InsufficientPrivilege:
             self._feature_support["replication_slots"] = False
             return []
 
@@ -148,7 +151,7 @@ class ReplicationCalc:
             result = await self.sql_driver.execute_query("SELECT state FROM pg_stat_replication")
             result_list = [dict(x.cells) for x in result] if result is not None else []
             return bool(result_list and len(result_list) > 0)
-        except Exception:
+        except InsufficientPrivilege:
             self._feature_support["replicating"] = False
             return False
 

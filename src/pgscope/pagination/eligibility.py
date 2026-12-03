@@ -20,6 +20,7 @@ from ..sql.sql_driver import SqlDriver
 class PageableQuery:
     sql: str
     key_column: str
+    direction: Literal["asc", "desc"] = "asc"
 
 
 _ALLOWED_NODES = {
@@ -107,11 +108,11 @@ async def inspect_pageable_select(sql: str, mode: Literal["offset", "keyset"], s
     key = _column_name(order.node, relation)
     if (
         key is None
-        or order.sortby_dir not in {SortByDir.SORTBY_DEFAULT, SortByDir.SORTBY_ASC}
+        or order.sortby_dir not in {SortByDir.SORTBY_DEFAULT, SortByDir.SORTBY_ASC, SortByDir.SORTBY_DESC}
         or order.sortby_nulls != SortByNulls.SORTBY_NULLS_DEFAULT
         or order.useOp
     ):
-        raise SQLValidationError("Pagination requires one ascending column")
+        raise SQLValidationError("Pagination requires one ordered column")
     projected = False
     for target in statement.targetList or ():
         name = _column_name(target.val, relation)
@@ -151,4 +152,4 @@ async def inspect_pageable_select(sql: str, mode: Literal["offset", "keyset"], s
     rows = await sql_driver.execute_query(query, force_readonly=True)  # type: ignore[arg-type]
     if not rows or len(rows) != 1 or rows[0].cells.get("verified") is not True:
         raise SQLValidationError("Pagination requires a verified unique non-null ordering key")
-    return PageableQuery(sql=RawStream()(statement), key_column=key)
+    return PageableQuery(sql=RawStream()(statement), key_column=key, direction="desc" if order.sortby_dir == SortByDir.SORTBY_DESC else "asc")

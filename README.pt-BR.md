@@ -822,3 +822,5 @@ As instruções abaixo são para desenvolvedores que querem trabalhar no pgscope
    ```bash
    uv run pgscope "postgres://user:password@localhost:5432/dbname"
    ```
+
+O diagnóstico de saúde aceita `locks` e informa até 20 pares de processos bloqueados e bloqueadores no banco selecionado. A paginação também aceita ordenação decrescente por chave única.

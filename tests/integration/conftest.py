@@ -3,9 +3,9 @@
 import logging
 import os
 import secrets
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Generator
 
 import docker
 import psycopg

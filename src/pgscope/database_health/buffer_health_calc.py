@@ -1,11 +1,7 @@
-from typing import Any
-
 from ..sql import SqlDriver
 
 
 class BufferHealthCalc:
-    _cached_indexes: list[dict[str, Any]] | None = None
-
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
 
