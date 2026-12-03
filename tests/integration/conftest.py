@@ -79,7 +79,7 @@ def _prepare(pg: MultiDbPostgres) -> None:
 
 
 @pytest.fixture(scope="session")
-def multidb_postgres() -> Generator[MultiDbPostgres, None, None]:
+def multidb_postgres() -> Generator[MultiDbPostgres]:
     """Ephemeral PostgreSQL with four databases and a non-superuser MCP role. Fails (never skips) without Docker."""
     client = docker.from_env()
     client.ping()  # DockerException is a real failure, not a skip
@@ -94,7 +94,7 @@ def multidb_postgres() -> Generator[MultiDbPostgres, None, None]:
 
 
 @pytest.fixture(scope="session")
-def hypopg_postgres(multidb_postgres: MultiDbPostgres) -> Generator[MultiDbPostgres, None, None]:
+def hypopg_postgres(multidb_postgres: MultiDbPostgres) -> Generator[MultiDbPostgres]:
     """Require the HypoPG image and extension; missing extension or setup errors are failures, never skips."""
     with multidb_postgres.admin("app_development") as conn:
         conn.execute("CREATE EXTENSION IF NOT EXISTS hypopg")
@@ -103,7 +103,7 @@ def hypopg_postgres(multidb_postgres: MultiDbPostgres) -> Generator[MultiDbPostg
 
 
 @contextmanager
-def _multidb_container(image: str) -> Generator[MultiDbPostgres, None, None]:
+def _multidb_container(image: str) -> Generator[MultiDbPostgres]:
     admin_password = secrets.token_urlsafe(24)
     container = PostgresContainer(
         image=image,

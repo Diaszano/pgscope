@@ -43,12 +43,12 @@ def ensure_hypopg_image(client: docker.DockerClient, version: str) -> str:
     return custom_image_name
 
 
-def create_postgres_container(version: str) -> Generator[Tuple[str, str], None, None]:
+def create_postgres_container(version: str) -> Generator[Tuple[str, str]]:
     """Create a PostgreSQL container of specified version using Testcontainers and return its connection string."""
     try:
         client = docker.from_env()
         client.ping()
-    except (docker_errors.DockerException, ConnectionError):
+    except docker_errors.DockerException, ConnectionError:
         pytest.skip("Docker is not available")
 
     custom_image_name = ensure_hypopg_image(client, version)
