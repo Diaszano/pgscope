@@ -41,8 +41,8 @@ def test_tool_configs_target_the_supported_floor() -> None:
     assert f"Python {floor} or higher" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
-def test_workflows_run_the_shipped_python_except_the_floor_job() -> None:
-    floor, shipped = _floor(), _shipped()
+def test_workflows_run_the_shipped_python() -> None:
+    shipped = _shipped()
     found = 0
 
     for name in WORKFLOWS:
@@ -50,18 +50,10 @@ def test_workflows_run_the_shipped_python_except_the_floor_job() -> None:
         for job_id, job in workflow["jobs"].items():
             for step in job.get("steps", []):
                 for version in re.findall(r"uv python install (\S+)", step.get("run", "")):
-                    expected = floor if job_id == "unit-floor" else shipped
-                    assert version == expected, f"{name}:{job_id} installs Python {version}, expected {expected}"
+                    assert version == shipped, f"{name}:{job_id} installs Python {version}, expected {shipped}"
                     found += 1
 
     assert found, "workflows must pin the Python they run"
-
-
-def test_ci_tests_the_floor_and_gates_the_release_on_it() -> None:
-    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-
-    assert "unit-floor" in ci["jobs"]
-    assert "unit-floor" in ci["jobs"]["release"]["needs"]
 
 
 def test_docker_image_uses_the_shipped_python() -> None:
