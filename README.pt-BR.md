@@ -2,17 +2,15 @@
 
 <div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Versão do PyPI upstream](https://img.shields.io/pypi/v/pgscope)](https://pypi.org/project/pgscope/)
-[![Discord](https://img.shields.io/discord/1336769798603931789?label=Discord)](https://discord.gg/4BEHC7ZM)
-[![Twitter Follow](https://img.shields.io/twitter/follow/auto_dba?style=flat)](https://x.com/auto_dba)
-[![Contribuidores upstream](https://img.shields.io/github/contributors/crystaldba/postgres-mcp)](https://github.com/crystaldba/postgres-mcp/graphs/contributors)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/Diaszano/pgscope/actions/workflows/ci.yml/badge.svg)](https://github.com/Diaszano/pgscope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Diaszano/pgscope)](https://github.com/Diaszano/pgscope/releases)
+[![Baseado em postgres-mcp](https://img.shields.io/badge/baseado%20em-crystaldba%2Fpostgres--mcp-lightgrey)](https://github.com/crystaldba/postgres-mcp)
 
 <h3>Um servidor MCP para Postgres com ajuste de índices, planos de execução, verificações de saúde e execução segura de SQL.</h3>
 
 <div class="toc">
   <a href="#overview">Visão geral</a> •
-  <a href="#demo">Demonstração</a> •
   <a href="#quick-start">Início rápido</a> •
   <a href="#technical-notes">Notas técnicas</a> •
   <a href="#mcp-server-api">API MCP</a> •
@@ -27,7 +25,8 @@
 
 **pgscope** é um servidor open source de Model Context Protocol (MCP) criado para apoiar você e seus agentes de IA durante **todo o processo de desenvolvimento**, desde a codificação inicial, passando por testes e implantação, até o ajuste e a manutenção em produção.
 
-O pgscope é um fork de [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp), projeto licenciado sob MIT e criado pela [Crystal DBA](https://www.crystaldba.ai). Este fork é mantido por Diaszano e acrescenta descoberta de múltiplos bancos de dados, guardrails de consulta, paginação de consultas e transportes HTTP autenticados. Os indicadores do PyPI e de contribuidores acima são do projeto upstream; eles não identificam uma publicação deste fork. Veja [NOTICE.md](NOTICE.md) para a atribuição ao projeto original.
+> [!NOTE]
+> O pgscope nasceu como fork de [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp) (MIT), criado pela [Crystal DBA](https://www.crystaldba.ai), e hoje é um projeto independente mantido por [Diaszano](https://github.com/Diaszano). Ele mantém as ferramentas principais do original e acrescenta descoberta de múltiplos bancos de dados, guardrails de consulta, paginação de consultas e transportes HTTP autenticados. Releases, issues e suporte do pgscope ficam neste repositório, não no upstream. Veja [NOTICE.md](NOTICE.md) para a atribuição completa.
 
 O pgscope faz muito mais do que encapsular uma conexão com o banco de dados.
 
@@ -41,19 +40,7 @@ Os recursos incluem:
 
 O pgscope oferece suporte aos transportes [Standard Input/Output (stdio)](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio) e [Server-Sent Events (SSE)](https://modelcontextprotocol.io/docs/concepts/transports#server-sent-events-sse), para dar flexibilidade em diferentes ambientes.
 
-Para mais contexto sobre por que criamos o pgscope, veja [nossa publicação de lançamento](https://www.crystaldba.ai/blog/post/announcing-pgscope-server-pro).
-
-<a id="demo"></a>
-## Demonstração
-
-*De inutilizável a extremamente rápido*
-- **Desafio:** Geramos um aplicativo de filmes com um assistente de IA, mas o código do ORM SQLAlchemy rodava de forma dolorosamente lenta.
-- **Solução:** Usando o pgscope com o Cursor, corrigimos os problemas de desempenho em minutos.
-
-O que fizemos:
-- 🚀 Corrigimos o desempenho - incluindo consultas do ORM, indexação e cache
-- 🛠️ Corrigimos uma página quebrada - pedindo ao agente que explorasse os dados, corrigisse consultas e adicionasse conteúdo relacionado.
-- 🧠 Melhoramos os filmes mais bem avaliados - explorando os dados e corrigindo a consulta do ORM para exibir resultados mais relevantes.
+Para conhecer o projeto original e seu contexto, veja [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp).
 
 <a id="quick-start"></a>
 ## Início rápido
@@ -574,7 +561,7 @@ Nossos testes atualmente se concentram no Postgres 15, 16 e 17.
 Planejamos oferecer suporte às versões 13 a 17 do Postgres.
 
 *Quem criou este projeto?*
-O pgscope é um fork de [postgres-mcp](https://github.com/crystaldba/postgres-mcp), criado pela [Crystal DBA](https://www.crystaldba.ai). Este fork é mantido por Diaszano. Veja [NOTICE.md](NOTICE.md).
+O pgscope é mantido por [Diaszano](https://github.com/Diaszano). Ele é baseado no [postgres-mcp](https://github.com/crystaldba/postgres-mcp), criado pela [Crystal DBA](https://www.crystaldba.ai) e publicado sob a licença MIT. Veja [NOTICE.md](NOTICE.md).
 
 ## Roadmap
 
@@ -582,7 +569,7 @@ O pgscope é um fork de [postgres-mcp](https://github.com/crystaldba/postgres-mc
 
 Você e as suas necessidades são um fator decisivo para o que construímos.
 Conte-nos o que você quer ver abrindo uma [issue](https://github.com/Diaszano/pgscope/issues) ou um [pull request](https://github.com/Diaszano/pgscope/pulls).
-Dúvidas sobre o projeto upstream também podem ir para o [Discord](https://discord.gg/4BEHC7ZM) dele.
+Dúvidas sobre o projeto original podem ir para o [repositório upstream](https://github.com/crystaldba/postgres-mcp).
 
 <a id="technical-notes"></a>
 ## Notas técnicas
