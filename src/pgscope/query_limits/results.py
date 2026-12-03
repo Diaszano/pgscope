@@ -59,6 +59,7 @@ async def read_bounded_result(
     truncated = False
     limit_reached = None
     ended = False
+    row_bytes = 0
 
     while len(rows) < max_rows and not ended:
         chunk = await cursor.fetchmany(min(chunk_size, max_rows - len(rows)))
@@ -66,23 +67,31 @@ async def read_bounded_result(
             ended = True
             break
         for row in chunk:
-            candidate = BoundedQueryResult(
-                rows=[*rows, dict(row)],
-                returned_rows=len(rows) + 1,
-                truncated=False,
-                limit_reached=None,
-                execution_time_ms=int((time.monotonic() - started) * 1000),
-                timeout_seconds=timeout_seconds,
-            )
+            converted = dict(row)
             try:
-                encode_bounded_result(candidate, max_result_bytes)
-            except PublicToolError:
+                encoded_row = json.dumps(converted, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_json_default).encode("utf-8")
+                candidate = BoundedQueryResult(
+                    rows=[],
+                    returned_rows=len(rows) + 1,
+                    truncated=False,
+                    limit_reached=None,
+                    execution_time_ms=int((time.monotonic() - started) * 1000),
+                    timeout_seconds=timeout_seconds,
+                )
+                overhead = len(encode_bounded_result(candidate, max_result_bytes))
+                candidate_bytes = overhead + row_bytes + len(encoded_row) + (1 if rows else 0)
+                if candidate_bytes > max_result_bytes:
+                    raise PublicToolError("RESULT_TOO_LARGE", "The query result exceeds the response size limit.")
+            except (TypeError, ValueError, PublicToolError) as exc:
                 if not rows:
-                    raise
+                    if isinstance(exc, PublicToolError):
+                        raise
+                    raise PublicToolError("RESULT_TOO_LARGE", "The query result could not be encoded within the response limit.") from exc
                 truncated, limit_reached = True, "max_result_bytes"
                 ended = True
                 break
-            rows.append(dict(row))
+            row_bytes += len(encoded_row) + (1 if rows else 0)
+            rows.append(converted)
 
     if not ended and len(rows) == max_rows:
         if safe_row_yielding:

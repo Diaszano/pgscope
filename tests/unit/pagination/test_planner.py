@@ -74,3 +74,14 @@ def test_bad_identifiers_and_strings_are_safe():
 def test_invalid_page_bounds_rejected(offset, last_key, limit):
     with pytest.raises(ValueError):
         build_page_query(PageableQuery("SELECT id FROM items ORDER BY id", "id"), offset=offset, last_key=last_key, limit=limit)
+
+
+def test_descending_keyset_uses_less_than():
+    query = PageableQuery("SELECT id FROM items ORDER BY id DESC", "id", "desc")
+    plan = build_page_query(query, offset=None, last_key=4, limit=2)
+    statement = parse_sql(plan.sql.replace("%s", "$1"))[0].stmt
+    assert isinstance(statement, SelectStmt)
+    assert isinstance(statement.whereClause, ast.A_Expr)
+    assert statement.whereClause.name is not None
+    assert tuple(part.sval for part in statement.whereClause.name) == ("pg_catalog", "<")
+    assert plan.params == (4, 2)

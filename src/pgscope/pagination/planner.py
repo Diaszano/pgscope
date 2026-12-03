@@ -42,7 +42,7 @@ def build_page_query(query: PageableQuery, *, offset: int | None, last_key: obje
         assert statement.sortClause
         comparison = ast.A_Expr(
             kind=A_Expr_Kind.AEXPR_OP,
-            name=(ast.String(sval="pg_catalog"), ast.String(sval=">")),
+            name=(ast.String(sval="pg_catalog"), ast.String(sval="<" if query.direction == "desc" else ">")),
             lexpr=statement.sortClause[0].node,
             rexpr=ast.ParamRef(number=1),
         )

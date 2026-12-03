@@ -1,8 +1,8 @@
 """Context-propagated request tracing and sanitized logging helpers."""
 
 import contextvars
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 _OPERATION_ID_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar("operation_id", default=None)
 

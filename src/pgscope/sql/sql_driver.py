@@ -6,16 +6,13 @@ import math
 import re
 from dataclasses import dataclass
 from typing import Any
-from typing import Dict
-from typing import List
-from typing import Optional
+from typing import LiteralString
 from urllib.parse import urlparse
 from urllib.parse import urlunparse
 from uuid import uuid4
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from typing_extensions import LiteralString
 
 from ..query_limits.admission import remaining_query_seconds
 from ..query_limits.results import BoundedQueryResult
@@ -89,7 +86,7 @@ def obfuscate_password(text: str | None) -> str | None:
 class DbConnPool:
     """Database connection manager using psycopg's connection pool."""
 
-    def __init__(self, connection_url: Optional[str] = None, *, min_size: int = 1, max_size: int = 5):
+    def __init__(self, connection_url: str | None = None, *, min_size: int = 1, max_size: int = 5):
         self.connection_url = connection_url
         self.min_size = min_size
         self.max_size = max_size
@@ -100,7 +97,7 @@ class DbConnPool:
         self._open_attempts = 0
         self._open_failure: ValueError | None = None
 
-    async def pool_connect(self, connection_url: Optional[str] = None) -> AsyncConnectionPool:
+    async def pool_connect(self, connection_url: str | None = None) -> AsyncConnectionPool:
         """Initialize connection pool with retry logic."""
         # If we already have a valid pool, return it
         if self.pool and self._is_valid:
@@ -177,7 +174,7 @@ class DbConnPool:
         return self._is_valid
 
     @property
-    def last_error(self) -> Optional[str]:
+    def last_error(self) -> str | None:
         """Get the last error message."""
         return self._last_error
 
@@ -189,7 +186,7 @@ class SqlDriver:
     class RowResult:
         """Simple class to match the Griptape RowResult interface."""
 
-        cells: Dict[str, Any]
+        cells: dict[str, Any]
 
     def __init__(
         self,
@@ -236,7 +233,7 @@ class SqlDriver:
         query: LiteralString,
         params: list[Any] | None = None,
         force_readonly: bool = False,
-    ) -> Optional[List[RowResult]]:
+    ) -> list[RowResult] | None:
         """
         Execute a query and return results.
 
@@ -357,7 +354,7 @@ class SqlDriver:
             log_public_error(logger, "execute_bounded_query", e)
             raise
 
-    async def _execute_with_connection(self, connection, query, params, force_readonly) -> Optional[List[RowResult]]:
+    async def _execute_with_connection(self, connection, query, params, force_readonly) -> list[RowResult] | None:
         """Execute query with the given connection."""
         transaction_started = False
         try:

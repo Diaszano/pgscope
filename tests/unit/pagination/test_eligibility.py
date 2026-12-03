@@ -61,7 +61,6 @@ async def test_keyset_accepts_only_simple_unique_ascending_column(sql):
         "SELECT DISTINCT id FROM users ORDER BY id",
         "SELECT id FROM users UNION SELECT id FROM admins ORDER BY id",
         "SELECT u.id FROM users u JOIN admins a ON a.id = u.id ORDER BY u.id",
-        "SELECT id FROM users ORDER BY id DESC",
         "SELECT id FROM users ORDER BY id, name",
         "SELECT id FROM users ORDER BY lower(name)",
         "SELECT count(*) FROM users ORDER BY id",
@@ -118,3 +117,9 @@ async def test_offset_requires_same_proven_total_order():
         await inspect("SELECT id FROM users ORDER BY id", catalog_driver(False), "offset")
     with pytest.raises(SQLValidationError):
         await inspect("SELECT id FROM users ORDER BY id", catalog_driver(), "other")
+
+
+@pytest.mark.asyncio
+async def test_descending_order_is_eligible():
+    query = await inspect_pageable_select("SELECT id FROM users ORDER BY id DESC", "keyset", catalog_driver())
+    assert query.direction == "desc"
