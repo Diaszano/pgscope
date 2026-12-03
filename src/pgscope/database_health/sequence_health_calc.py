@@ -75,10 +75,10 @@ class SequenceHealthCalc:
                 continue
             increment = value["increment"]
             limit = value["max_value"] if increment > 0 else value["min_value"]
-            span = abs(limit - value["start_value"])
-            used = abs(last - value["start_value"]) / span if span else 1.0
+            total = (limit - value["start_value"]) // increment + 1
+            remaining = max(0, (limit - last) // increment)
+            used = max(0.0, min(1.0, 1 - remaining / total))
             if used >= self.threshold:
-                remaining = max(0, (limit - last) // increment)
                 cycle = " (cycles)" if value["cycle"] else ""
                 messages.append(
                     f"Sequence '{name}' used for {value['table']}.{value['column']}: {used * 100:.1f}% used, {remaining:,} advances remaining{cycle}."

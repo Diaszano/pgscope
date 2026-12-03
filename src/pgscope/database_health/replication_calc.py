@@ -108,7 +108,8 @@ class ReplicationCalc:
                 AS replication_lag
             """)
             result_list = [dict(x.cells) for x in result] if result is not None else []
-            return float(result_list[0]["replication_lag"]) if result_list else None
+            lag = result_list[0]["replication_lag"] if result_list else None
+            return float(lag) if lag is not None else None
         except InsufficientPrivilege:
             self._feature_support["replication_lag"] = False
             return None
