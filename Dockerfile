@@ -43,7 +43,7 @@ LABEL org.opencontainers.image.source="https://github.com/diaszano/pgscope"
 LABEL org.opencontainers.image.revision="${REVISION}"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.authors="Diaszano"
+LABEL org.opencontainers.image.authors="Diaszano (based on postgres-mcp by Johann Schleier-Smith, Crystal DBA)"
 LABEL org.opencontainers.image.vendor="Diaszano"
 LABEL org.opencontainers.image.url="https://github.com/diaszano/pgscope"
 
