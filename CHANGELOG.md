@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## [0.7.2](https://github.com/Diaszano/pgscope/compare/v0.7.1...v0.7.2) (2026-12-03)
+
+
+### Documentation
+
+* present pgscope as an independent project crediting upstream ([#56](https://github.com/Diaszano/pgscope/issues/56)) ([7cd7248](https://github.com/Diaszano/pgscope/commit/7cd724813cb6470560cc7f1ca991e57745d4577d))
+* remove upstream demo video from README ([#55](https://github.com/Diaszano/pgscope/issues/55)) ([6111b04](https://github.com/Diaszano/pgscope/commit/6111b0467121b8d5833cfa47fffd226c30d29284))
+
 ## [0.7.1](https://github.com/Diaszano/pgscope/compare/v0.7.0...v0.7.1) (2026-12-03)
 
 
