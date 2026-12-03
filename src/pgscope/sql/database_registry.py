@@ -208,7 +208,7 @@ class DatabaseRegistry:
             del self._entries[entry.name]
         entry.closed.set()
 
-    def _close_later(self, pool: DbConnPool) -> "asyncio.Task[None]":
+    def _close_later(self, pool: DbConnPool) -> asyncio.Task[None]:
         task = asyncio.ensure_future(self._close_pool(pool))
         self._closers.add(task)
         task.add_done_callback(self._closers.discard)

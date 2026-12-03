@@ -66,7 +66,7 @@ https://github.com/user-attachments/assets/24e05745-65e9-4998-b877-a368f1eadc13
 
 Before getting started, ensure you have:
 1. Access credentials for your database.
-2. Docker *or* Python 3.12 or higher.
+2. Docker *or* Python 3.14 or higher.
 
 #### Access Credentials
  You can confirm your access credentials are valid by using `psql` or a GUI tool such as [pgAdmin](https://www.pgadmin.org/).

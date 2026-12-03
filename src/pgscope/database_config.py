@@ -107,6 +107,6 @@ def build_database_conninfo(config: DatabaseConfig, name: str) -> str:
     """
     try:
         return make_conninfo(config.bootstrap_uri, dbname=name)
-    except (ProgrammingError, ValueError):
+    except ProgrammingError, ValueError:
         # Fixed message: psycopg's text may echo the DSN or the database name.
         raise ValueError("Could not build a connection string for the requested database") from None

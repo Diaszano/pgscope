@@ -29,7 +29,7 @@ body:
     attributes:
       label: Environment
       description: OS, Python version, PostgreSQL version, and pgscope version.
-      placeholder: "Linux, Python 3.12, PostgreSQL 16, pgscope 0.3.0"
+      placeholder: "Linux, Python 3.14, PostgreSQL 16, pgscope 0.3.0"
     validations:
       required: true
   - type: textarea

@@ -18,7 +18,7 @@ def event_loop_policy():
 
 
 @pytest.fixture(scope="class", params=["postgres:12", "postgres:15", "postgres:16", "postgres:17", "postgres:18"])
-def test_postgres_connection_string(request) -> Generator[tuple[str, str], None, None]:
+def test_postgres_connection_string(request) -> Generator[tuple[str, str]]:
     yield from create_postgres_container(request.param)
 
 

@@ -57,10 +57,10 @@ class PlanNode:
     # Other common fields
     relation_name: str | None = field(default=None)
     filter: str | None = field(default=None)
-    children: list["PlanNode"] = field(factory=list)
+    children: list[PlanNode] = field(factory=list)
 
     @classmethod
-    def from_json_data(cls, json_node: dict[str, Any]) -> "PlanNode":
+    def from_json_data(cls, json_node: dict[str, Any]) -> PlanNode:
         # Extract basic fields
         node = cls(
             node_type=json_node["Node Type"],
@@ -181,7 +181,7 @@ class ExplainPlanArtifact:
         return output
 
     @classmethod
-    def from_json_data(cls, plan_data: dict[str, Any]) -> "ExplainPlanArtifact":
+    def from_json_data(cls, plan_data: dict[str, Any]) -> ExplainPlanArtifact:
         if "Plan" not in plan_data:
             raise ValueError("Missing 'Plan' field in explain plan data")
 
