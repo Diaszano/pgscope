@@ -55,13 +55,6 @@ O que fizemos:
 - 🛠️ Corrigimos uma página quebrada - pedindo ao agente que explorasse os dados, corrigisse consultas e adicionasse conteúdo relacionado.
 - 🧠 Melhoramos os filmes mais bem avaliados - explorando os dados e corrigindo a consulta do ORM para exibir resultados mais relevantes.
 
-Veja o vídeo abaixo.
-
-https://github.com/user-attachments/assets/24e05745-65e9-4998-b877-a368f1eadc13
-
-
-
-
 <a id="quick-start"></a>
 ## Início rápido
 
