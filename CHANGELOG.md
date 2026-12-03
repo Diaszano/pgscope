@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [0.7.0](https://github.com/Diaszano/pgscope/compare/v0.6.2...v0.7.0) (2026-12-03)
+
+
+### Features
+
+* improve health diagnostics and query pagination ([#51](https://github.com/Diaszano/pgscope/issues/51)) ([3385620](https://github.com/Diaszano/pgscope/commit/33856207dfae66c452c3abb0b264c23b1a105b6c))
+
 ## [0.6.2](https://github.com/Diaszano/pgscope/compare/v0.6.1...v0.6.2) (2026-11-25)
 
 
