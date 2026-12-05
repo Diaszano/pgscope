@@ -30,8 +30,8 @@ def success_result(
     text = json.dumps(structured, default=str, indent=2)
     return ToolResult(
         content=[types.TextContent(type="text", text=text)],
-        structuredContent=structured,
-        isError=False,
+        structured_content=structured,
+        is_error=False,
         _meta=dict(meta) if meta else None,
     )
 
@@ -42,7 +42,7 @@ def error_result(
     request_id: str | None = None,
     meta: Mapping[str, Any] | None = None,
 ) -> ToolResult:
-    """Format a sanitized public error with isError=True and structured error payload."""
+    """Format a sanitized public error with is_error=True and structured error payload."""
     error_payload: dict[str, Any] = {
         "error": {
             "code": error.code,
@@ -56,8 +56,8 @@ def error_result(
     text = f"Error: {error.message}"
     return ToolResult(
         content=[types.TextContent(type="text", text=text)],
-        structuredContent=error_payload,
-        isError=True,
+        structured_content=error_payload,
+        is_error=True,
         _meta=dict(meta) if meta else None,
     )
 
@@ -74,8 +74,8 @@ def format_mcp_result(
     if isinstance(result_or_exc, types.CallToolResult):
         return ToolResult(
             content=result_or_exc.content,
-            structuredContent=result_or_exc.structuredContent,
-            isError=result_or_exc.isError,
+            structured_content=result_or_exc.structured_content,
+            is_error=result_or_exc.is_error,
             _meta=result_or_exc.meta,
         )
 
@@ -89,7 +89,7 @@ def format_mcp_result(
     text = str(result_or_exc)
     return ToolResult(
         content=[types.TextContent(type="text", text=text)],
-        structuredContent={"result": result_or_exc},
-        isError=False,
+        structured_content={"result": result_or_exc},
+        is_error=False,
         _meta=dict(meta) if meta else None,
     )

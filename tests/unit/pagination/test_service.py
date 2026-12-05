@@ -126,9 +126,9 @@ async def test_response_byte_budget_includes_metadata():
     page = await service.first_page("SELECT id, payload FROM items ORDER BY id", "app", 50, 15, 10, "keyset", None)
     content = [types.TextContent(type="text", text=page.to_text())]
     response = types.CallToolResult(
-        content=list(content), structuredContent={"result": [block.model_dump(mode="json", by_alias=True) for block in content]}
+        content=list(content), structured_content={"result": [block.model_dump(mode="json", by_alias=True) for block in content]}
     )
-    assert len(response.model_dump_json(exclude_none=True).encode("utf-8")) <= 2_097_152
+    assert len(response.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")) <= 2_097_152
     assert 0 < page.returned_rows < 10
     assert page.has_more is True
     assert page.limit_reached == "max_result_bytes"

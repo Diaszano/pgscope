@@ -24,10 +24,10 @@ async def test_execute_sql_safe_error_on_wire():
 
         res = await execute_sql("DROP TABLE users")
         assert isinstance(res, types.CallToolResult)
-        assert res.isError is True
-        assert res.structuredContent is not None
-        assert res.structuredContent is not None
-        assert res.structuredContent["error"]["code"] == "SQL_VALIDATION_FAILED"
+        assert res.is_error is True
+        assert res.structured_content is not None
+        assert res.structured_content is not None
+        assert res.structured_content["error"]["code"] == "SQL_VALIDATION_FAILED"
         assert len(res.content) >= 1
         assert "Unsafe command" not in text_at(res.content)
         assert "The SQL statement is not allowed." in text_at(res.content)
@@ -53,7 +53,7 @@ def test_existing_read_only_annotations():
         assert name in tool_map, f"Tool {name} should exist"
         annotations = tool_map[name].annotations
         assert annotations is not None, f"Tool {name} must have annotations"
-        assert getattr(annotations, "readOnlyHint", None) is True, f"Tool {name} must have readOnlyHint=True"
+        assert getattr(annotations, "read_only_hint", None) is True, f"Tool {name} must have read_only_hint=True"
 
 
 @pytest.mark.asyncio
@@ -77,15 +77,15 @@ async def test_expected_health_errors():
         mock_get.return_value.__aenter__.side_effect = PoolCapacityError("exhausted")
         res = await analyze_db_health("all")
         assert isinstance(res, types.CallToolResult)
-        assert res.isError is True
-        assert res.structuredContent is not None
-        assert res.structuredContent["error"]["code"] == "POOL_CAPACITY_EXCEEDED"
+        assert res.is_error is True
+        assert res.structured_content is not None
+        assert res.structured_content["error"]["code"] == "POOL_CAPACITY_EXCEEDED"
 
     with patch("pgscope.server.get_sql_driver") as mock_get:
         mock_get.return_value.__aenter__.side_effect = RuntimeError("database secret pass")
         res = await analyze_db_health("all")
         assert isinstance(res, types.CallToolResult)
-        assert res.isError is True
-        assert res.structuredContent is not None
-        assert res.structuredContent["error"]["code"] == "INTERNAL_ERROR"
+        assert res.is_error is True
+        assert res.structured_content is not None
+        assert res.structured_content["error"]["code"] == "INTERNAL_ERROR"
         assert "secret" not in text_at(res.content)

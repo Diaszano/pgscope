@@ -6,6 +6,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from typing import Any
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -13,7 +14,7 @@ from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
 from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend
 from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.types import ASGIApp
@@ -89,15 +90,16 @@ class _ConfiguredTokenVerifier:
         return AccessToken(token=token, client_id="configured-http-client", scopes=["pgscope"])
 
 
-def authenticated_http_app(server: FastMCP, transport: str, auth: HttpAuthConfig) -> ASGIApp:
+def authenticated_http_app(server: MCPServer, transport: str, auth: HttpAuthConfig, *, host: str = "127.0.0.1", **app_kwargs: Any) -> ASGIApp:
     if auth.token is None:
         raise ValueError("Authenticated HTTP configuration is required for non-loopback binds.")
-    server.settings.transport_security = TransportSecuritySettings(
+    # MCP 2.x takes transport security per app instead of from server.settings.
+    app_kwargs["transport_security"] = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=list(auth.allowed_hosts),
         allowed_origins=list(auth.allowed_origins),
     )
-    app = server.sse_app() if transport == "sse" else server.streamable_http_app()
+    app = server.sse_app(host=host, **app_kwargs) if transport == "sse" else server.streamable_http_app(host=host, **app_kwargs)
     authenticated = AuthenticationMiddleware(
         AuthContextMiddleware(RequireAuthMiddleware(app, required_scopes=["pgscope"])),
         backend=BearerAuthBackend(_ConfiguredTokenVerifier(auth.token)),
@@ -110,7 +112,7 @@ def authenticated_http_app(server: FastMCP, transport: str, auth: HttpAuthConfig
     return dispatch
 
 
-async def run_authenticated_http(server: FastMCP, transport: str, auth: HttpAuthConfig) -> None:
-    app = authenticated_http_app(server, transport, auth)
-    config = uvicorn.Config(app, host=server.settings.host, port=server.settings.port, log_level=server.settings.log_level.lower(), access_log=False)
+async def run_authenticated_http(server: MCPServer, transport: str, auth: HttpAuthConfig, host: str, port: int) -> None:
+    app = authenticated_http_app(server, transport, auth, host=host)
+    config = uvicorn.Config(app, host=host, port=port, log_level=server.settings.log_level.lower(), access_log=False)
     await uvicorn.Server(config).serve()

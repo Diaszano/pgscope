@@ -1,7 +1,9 @@
 import asyncio
 import socket
 import sys
+from contextlib import asynccontextmanager
 from contextlib import nullcontext
+from typing import Any
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
@@ -11,7 +13,7 @@ import uvicorn
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
 from starlette.testclient import TestClient
 
@@ -34,9 +36,9 @@ async def test_default_http_bind_is_loopback(monkeypatch, transport):
     with patch.object(server.db_connection, "pool_connect", AsyncMock()), patch.object(server.mcp, runner, AsyncMock()) as run:
         await server.main()
     run.assert_awaited_once()
-    assert server.mcp.settings.host == "localhost"
-    assert server.mcp.settings.transport_security is not None
-    assert server.mcp.settings.transport_security.enable_dns_rebinding_protection
+    # No explicit transport_security: the SDK enables DNS-rebinding protection itself for loopback hosts.
+    assert run.await_args is not None
+    assert run.await_args.kwargs["host"] == "localhost"
 
 
 @pytest.mark.asyncio
@@ -84,8 +86,9 @@ async def test_public_bind_uses_authenticated_runner(monkeypatch, transport, aut
         patch.object(server.mcp, "run_streamable_http_async", AsyncMock()) as http,
     ):
         await server.main()
-    assert server.mcp.settings.host == "0.0.0.0"
     run.assert_awaited_once()
+    assert run.await_args is not None
+    assert run.await_args.args[3] == "0.0.0.0"
     assert run.await_args is not None
     assert run.await_args.args[0] is server.mcp
     assert run.await_args.args[1] == transport
@@ -161,6 +164,22 @@ def test_partial_auth_config_rejected(auth_env, key):
         HttpAuthConfig.from_env(auth_env)
 
 
+@asynccontextmanager
+async def run_asgi_lifespan(app):
+    """Drive the ASGI lifespan so MCP 2.x's session manager starts (httpx's ASGITransport does not)."""
+    to_app: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    from_app: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    task = asyncio.create_task(app({"type": "lifespan"}, to_app.get, from_app.put))
+    await to_app.put({"type": "lifespan.startup"})
+    assert (await from_app.get())["type"] == "lifespan.startup.complete"
+    try:
+        yield
+    finally:
+        await to_app.put({"type": "lifespan.shutdown"})
+        await from_app.get()
+        await task
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
 async def test_verified_authenticated_ingress(auth_env, transport):
@@ -172,7 +191,7 @@ async def test_verified_authenticated_ingress(auth_env, transport):
     auth = HttpAuthConfig.from_env(auth_env)
     validate_http_deployment(transport, "0.0.0.0", auth)
     assert auth_env["MCP_HTTP_AUTH_TOKEN"] not in repr(auth)
-    server = FastMCP("auth-spike", stateless_http=True, json_response=True)
+    server = MCPServer("auth-spike")
 
     @server.tool()
     def principal() -> str:
@@ -180,10 +199,11 @@ async def test_verified_authenticated_ingress(auth_env, transport):
         assert token is not None
         return token.client_id
 
-    app = authenticated_http_app(server, transport, auth)
+    app_kwargs: dict[str, Any] = {"stateless_http": True, "json_response": True} if transport == "streamable-http" else {}
+    app = authenticated_http_app(server, transport, auth, **app_kwargs)
     path = "/mcp" if transport == "streamable-http" else "/sse"
     headers = {"Authorization": f"Bearer {auth_env['MCP_HTTP_AUTH_TOKEN']}", "Origin": "https://client.example.test"}
-    lifespan = server.session_manager.run() if transport == "streamable-http" else nullcontext()
+    lifespan = run_asgi_lifespan(app) if transport == "streamable-http" else nullcontext()
     async with (
         lifespan,
         httpx.AsyncClient(transport=httpx.ASGITransport(app, raise_app_exceptions=False), base_url="https://mcp.example.test") as client,
@@ -211,8 +231,8 @@ def test_authenticated_app_preserves_lifespan(auth_env):
     from pgscope.security.transport import HttpAuthConfig
     from pgscope.security.transport import authenticated_http_app
 
-    server = FastMCP("lifespan-spike", stateless_http=True)
-    app = authenticated_http_app(server, "streamable-http", HttpAuthConfig.from_env(auth_env))
+    server = MCPServer("lifespan-spike")
+    app = authenticated_http_app(server, "streamable-http", HttpAuthConfig.from_env(auth_env), stateless_http=True)
     with TestClient(app, base_url="https://mcp.example.test") as client:
         assert client.get("/mcp").status_code == 401
 
@@ -222,7 +242,7 @@ async def test_verified_sse_principal(auth_env):
     from pgscope.security.transport import HttpAuthConfig
     from pgscope.security.transport import authenticated_http_app
 
-    server = FastMCP("sse-auth-spike")
+    server = MCPServer("sse-auth-spike")
 
     @server.tool()
     def principal() -> str:

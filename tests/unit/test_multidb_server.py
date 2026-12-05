@@ -376,7 +376,7 @@ async def test_list_databases_legacy_without_dbname_has_null_name():
 def test_list_databases_is_registered_read_only():
     tool = next(t for t in server.mcp._tool_manager.list_tools() if t.name == "list_databases")
     assert tool.annotations is not None
-    assert tool.annotations.readOnlyHint is True
+    assert tool.annotations.read_only_hint is True
     assert [t.name for t in server.mcp._tool_manager.list_tools()].count("list_databases") == 1
 
 
@@ -564,7 +564,7 @@ async def test_guarded_unknown_database_never_falls_back(discovery, monkeypatch)
 
 
 _EXPLAIN_CALLS = [
-    # Direct calls bypass FastMCP, so Field() defaults must be passed explicitly.
+    # Direct calls bypass MCPServer, so Field() defaults must be passed explicitly.
     ("explain", lambda db: explain_query("SELECT 1", False, [], database=db)),
     ("analyze", lambda db: explain_query("SELECT 1", True, [], database=db)),
     ("hypothetical", lambda db: explain_query("SELECT 1", False, [{"table": "t", "columns": ["a"]}], database=db)),
@@ -758,9 +758,9 @@ async def test_health_does_not_swallow_unexpected_errors():
         yield  # pragma: no cover
 
     with patch("pgscope.server.get_sql_driver", boom):
-        res = await analyze_db_health("all", "x")
-        assert res.isError is True
-        assert res.structuredContent["error"]["code"] == "INTERNAL_ERROR"
+        res = cast(Any, await analyze_db_health("all", "x"))
+        assert res.is_error is True
+        assert res.structured_content["error"]["code"] == "INTERNAL_ERROR"
 
 
 @pytest.mark.asyncio
@@ -902,7 +902,7 @@ async def test_contract_execute_sql_annotations_follow_access_mode(monkeypatch, 
     tools = await _tools_after_startup(monkeypatch, argv, env)
     ann = tools["execute_sql"].annotations
     assert ann is not None
-    assert (ann.title, ann.readOnlyHint, ann.destructiveHint) == (title, read_only, destructive)
+    assert (ann.title, ann.read_only_hint, ann.destructive_hint) == (title, read_only, destructive)
 
 
 @pytest.mark.asyncio
@@ -910,4 +910,4 @@ async def test_contract_every_other_tool_is_read_only(monkeypatch):
     tools = await _tools_after_startup(monkeypatch, [], DISCOVER)
     for name in (LEGACY_TOOLS - {"execute_sql"}) | {"list_databases"}:
         annotations = tools[name].annotations
-        assert annotations is not None and annotations.readOnlyHint is True, name
+        assert annotations is not None and annotations.read_only_hint is True, name

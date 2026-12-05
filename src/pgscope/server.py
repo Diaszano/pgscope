@@ -20,7 +20,7 @@ from typing import cast
 
 import mcp.types as types
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import Field
@@ -65,8 +65,8 @@ from .sql.database_registry import DatabaseRegistry
 from .sql.database_session import database_session
 from .top_queries import TopQueriesCalc
 
-# Initialize FastMCP with default settings
-mcp = FastMCP("pgscope")
+# Initialize MCPServer with default settings
+mcp = MCPServer("pgscope")
 
 # Constants
 PG_STAT_STATEMENTS = "pg_stat_statements"
@@ -203,11 +203,11 @@ def format_error_response(error: str, *, code: str = "INTERNAL_ERROR") -> Respon
     if isinstance(format_text_response, MagicMock):
         return format_text_response(f"Error: {error}")  # type: ignore
     result = error_result(PublicToolError(code, error))
-    result.structuredContent = {
-        **(result.structuredContent or {}),
+    result.structured_content = {
+        **(result.structured_content or {}),
         "result": [item.model_dump(mode="json", by_alias=True) for item in result.content],
     }
-    # FastMCP handles CallToolResult directly; keep the list return annotation for its output schema.
+    # MCPServer handles CallToolResult directly; keep the list return annotation for its output schema.
     return cast(ResponseType, result)
 
 
@@ -222,7 +222,7 @@ def format_exception_response(operation: str, exc: BaseException) -> ResponseTyp
     "Never opens connections. Pass refresh=true to re-query the catalog.",
     annotations=ToolAnnotations(
         title="List Databases",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def list_databases(refresh: Annotated[bool, Field(description="Force a new catalog query")] = False) -> ResponseType:
@@ -257,7 +257,7 @@ def health_inspection_service() -> HealthInspectionService:
     description="List all schemas in the database",
     annotations=ToolAnnotations(
         title="List Schemas",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def list_schemas(
@@ -275,7 +275,7 @@ async def list_schemas(
     description="List objects in a schema",
     annotations=ToolAnnotations(
         title="List Objects",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def list_objects(
@@ -295,7 +295,7 @@ async def list_objects(
     description="Show detailed information about a database object",
     annotations=ToolAnnotations(
         title="Get Object Details",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def get_object_details(
@@ -316,7 +316,7 @@ async def get_object_details(
     description="Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
     annotations=ToolAnnotations(
         title="Explain Query",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def explain_query(
@@ -451,11 +451,11 @@ async def execute_sql(
                     try:
                         encoded = encode_bounded_result(result, query_budget_config.max_result_bytes)
                         response = format_text_response(encoded.decode("utf-8"))
-                        # FastMCP also exposes this annotated return value as structured output.
+                        # MCPServer also exposes this annotated return value as structured output.
                         structured = {"result": [block.model_dump(mode="json", by_alias=True) for block in response]}
                         serialized = (
-                            types.CallToolResult(content=list(response), structuredContent=structured)
-                            .model_dump_json(exclude_none=True)
+                            types.CallToolResult(content=list(response), structured_content=structured)
+                            .model_dump_json(by_alias=True, exclude_none=True)
                             .encode("utf-8")
                         )
                         if len(serialized) <= query_budget_config.max_result_bytes:
@@ -482,7 +482,7 @@ async def execute_sql(
 
 @mcp.tool(
     description="Fetch the next page of a query using its cursor; only the page size can change.",
-    annotations=ToolAnnotations(title="Fetch Query Page", readOnlyHint=True),
+    annotations=ToolAnnotations(title="Fetch Query Page", read_only_hint=True),
 )
 async def fetch_query_page(cursor: str, page_size: Annotated[int | None, Field(strict=True)] = None) -> ResponseType:
     try:
@@ -496,7 +496,7 @@ async def fetch_query_page(cursor: str, page_size: Annotated[int | None, Field(s
     description="Analyze frequently executed queries in the database and recommend optimal indexes",
     annotations=ToolAnnotations(
         title="Analyze Workload Indexes",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 @validate_call
@@ -530,7 +530,7 @@ async def analyze_workload_indexes(
     description="Analyze a list of (up to 10) SQL queries and recommend optimal indexes",
     annotations=ToolAnnotations(
         title="Analyze Query Indexes",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 @validate_call
@@ -579,7 +579,7 @@ async def analyze_query_indexes(
     "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.",
     annotations=ToolAnnotations(
         title="Analyze Database Health",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def analyze_db_health(
@@ -608,7 +608,7 @@ async def analyze_db_health(
     description=f"Reports the slowest or most resource-intensive queries using data from the '{PG_STAT_STATEMENTS}' extension.",
     annotations=ToolAnnotations(
         title="Get Top Queries",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def get_top_queries(
@@ -706,7 +706,7 @@ async def main():
             description="Execute any SQL query",
             annotations=ToolAnnotations(
                 title="Execute SQL",
-                destructiveHint=True,
+                destructive_hint=True,
             ),
         )
     else:
@@ -715,7 +715,7 @@ async def main():
             description="Execute a read-only SQL query",
             annotations=ToolAnnotations(
                 title="Execute SQL (Read-Only)",
-                readOnlyHint=True,
+                read_only_hint=True,
             ),
         )
 
@@ -751,19 +751,15 @@ async def main():
         if args.transport == "stdio":
             await mcp.run_stdio_async()
         elif args.transport == "sse":
-            mcp.settings.host = args.sse_host
-            mcp.settings.port = args.sse_port
             if http_auth.token is not None:
-                await run_authenticated_http(mcp, args.transport, http_auth)
+                await run_authenticated_http(mcp, args.transport, http_auth, args.sse_host, args.sse_port)
             else:
-                await mcp.run_sse_async()
+                await mcp.run_sse_async(host=args.sse_host, port=args.sse_port)
         elif args.transport == "streamable-http":
-            mcp.settings.host = args.streamable_http_host
-            mcp.settings.port = args.streamable_http_port
             if http_auth.token is not None:
-                await run_authenticated_http(mcp, args.transport, http_auth)
+                await run_authenticated_http(mcp, args.transport, http_auth, args.streamable_http_host, args.streamable_http_port)
             else:
-                await mcp.run_streamable_http_async()
+                await mcp.run_streamable_http_async(host=args.streamable_http_host, port=args.streamable_http_port)
     finally:
         if registry is not None:
             await registry.close_all()  # idempotent

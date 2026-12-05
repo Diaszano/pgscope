@@ -2,10 +2,12 @@
 
 import json
 from contextlib import asynccontextmanager
+from typing import Any
+from typing import cast
 from unittest.mock import patch
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from pgscope.query_limits.config import QueryBudgetConfig
 from pgscope.query_limits.results import BoundedQueryResult
@@ -64,10 +66,10 @@ async def test_registered_tool_rejects_coercive_budget_inputs(monkeypatch):
     try:
         for value in ("100", 1.2, True):
             with pytest.raises(ToolError):
-                await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value})
+                await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value}, cast(Any, None))
         assert calls == []
         for value in (100, None):
-            response = await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value})
+            response = await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value}, cast(Any, None))
             assert json.loads(text_at(response))["rows"] == []
         assert calls == [None, None]
     finally:

@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from mcp.server.fastmcp.tools import Tool
+from mcp.server.mcpserver.tools import Tool
 from mcp.types import CallToolResult
 from psycopg.errors import QueryCanceled
 
@@ -27,8 +27,9 @@ def result():
 
 
 def mcp_result(response):
-    content, structured = Tool.from_function(server.execute_sql).fn_metadata.convert_result(response)
-    return CallToolResult(content=content, structuredContent=structured)
+    # Mirrors the size execute_sql budgets against: content plus its structured {"result": [...]} copy.
+    structured = {"result": [block.model_dump(mode="json", by_alias=True) for block in response]}
+    return CallToolResult(content=list(response), structured_content=structured)
 
 
 @pytest.fixture
@@ -77,7 +78,7 @@ async def test_mcp_byte_budget_counts_escaping_and_wrapper(monkeypatch, bytes_be
     rows = [{"value": '"\\\n\tá🙂' * 5} for _ in range(2)]
     one_row = BoundedQueryResult(rows[:1], 1, True, "max_result_bytes", 0, 15)
     one_response = server.format_text_response(encode_bounded_result(one_row, 10000).decode("utf-8"))
-    boundary = len(mcp_result(one_response).model_dump_json(exclude_none=True).encode("utf-8"))
+    boundary = len(mcp_result(one_response).model_dump_json(by_alias=True, exclude_none=True).encode("utf-8"))
     budget = boundary - bytes_below_boundary
     full_result = BoundedQueryResult(rows[:], 2, False, None, 0, 15)
     assert len(encode_bounded_result(full_result, budget)) <= budget
@@ -94,7 +95,7 @@ async def test_mcp_byte_budget_counts_escaping_and_wrapper(monkeypatch, bytes_be
     if bytes_below_boundary:
         assert text_at(response) == "Error: The query result exceeds the response size limit."
     else:
-        serialized = mcp_result(response).model_dump_json(exclude_none=True).encode("utf-8")
+        serialized = mcp_result(response).model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")
         assert len(serialized) == budget
         payload = json.loads(text_at(response))
         assert payload["rows"] == rows[:1]

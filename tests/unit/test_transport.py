@@ -48,7 +48,6 @@ async def test_transport_argument_parsing(transport):
 async def test_streamable_http_host_port_arguments():
     """Test that streamable-http host and port arguments are applied correctly."""
     from pgscope.server import main
-    from pgscope.server import mcp
 
     original_argv = sys.argv
     try:
@@ -62,13 +61,12 @@ async def test_streamable_http_host_port_arguments():
 
         with (
             patch("pgscope.server.db_connection.pool_connect", AsyncMock()),
-            patch("pgscope.server.mcp.run_streamable_http_async", AsyncMock()),
+            patch("pgscope.server.mcp.run_streamable_http_async", AsyncMock()) as run,
         ):
             await main()
 
             # Verify the host and port were set correctly
-            assert mcp.settings.host == "127.0.0.1"
-            assert mcp.settings.port == 9000
+            run.assert_awaited_once_with(host="127.0.0.1", port=9000)
     finally:
         sys.argv = original_argv
 
@@ -77,7 +75,6 @@ async def test_streamable_http_host_port_arguments():
 async def test_sse_host_port_arguments():
     """Test that SSE host and port arguments are applied correctly."""
     from pgscope.server import main
-    from pgscope.server import mcp
 
     original_argv = sys.argv
     try:
@@ -91,13 +88,12 @@ async def test_sse_host_port_arguments():
 
         with (
             patch("pgscope.server.db_connection.pool_connect", AsyncMock()),
-            patch("pgscope.server.mcp.run_sse_async", AsyncMock()),
+            patch("pgscope.server.mcp.run_sse_async", AsyncMock()) as run,
         ):
             await main()
 
             # Verify the host and port were set correctly
-            assert mcp.settings.host == "127.0.0.1"
-            assert mcp.settings.port == 8080
+            run.assert_awaited_once_with(host="127.0.0.1", port=8080)
     finally:
         sys.argv = original_argv
 
