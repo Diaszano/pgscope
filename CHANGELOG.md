@@ -2,6 +2,28 @@
 
 <!-- version list -->
 
+## [0.7.2](https://github.com/Diaszano/pgscope/compare/v0.7.1...v0.7.2) (2026-12-03)
+
+
+### Documentation
+
+* present pgscope as an independent project crediting upstream ([#56](https://github.com/Diaszano/pgscope/issues/56)) ([7cd7248](https://github.com/Diaszano/pgscope/commit/7cd724813cb6470560cc7f1ca991e57745d4577d))
+* remove upstream demo video from README ([#55](https://github.com/Diaszano/pgscope/issues/55)) ([6111b04](https://github.com/Diaszano/pgscope/commit/6111b0467121b8d5833cfa47fffd226c30d29284))
+
+## [0.7.1](https://github.com/Diaszano/pgscope/compare/v0.7.0...v0.7.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* upgrade OS packages to patch HIGH CVEs in image ([#57](https://github.com/Diaszano/pgscope/issues/57)) ([f98ccd5](https://github.com/Diaszano/pgscope/commit/f98ccd58f3f325c0c40c46ffa77f4d49d432eed1))
+
+## [0.7.0](https://github.com/Diaszano/pgscope/compare/v0.6.2...v0.7.0) (2026-12-03)
+
+
+### Features
+
+* improve health diagnostics and query pagination ([#51](https://github.com/Diaszano/pgscope/issues/51)) ([3385620](https://github.com/Diaszano/pgscope/commit/33856207dfae66c452c3abb0b264c23b1a105b6c))
+
 ## [0.6.2](https://github.com/Diaszano/pgscope/compare/v0.6.1...v0.6.2) (2026-11-25)
 
 

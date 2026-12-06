@@ -454,7 +454,7 @@ class SqlBindParams:
                     else:
                         # For non-numeric, just use most common
                         return most_common
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     logger.warning("Error adapting most common value")
                     # If adaptation fails, just use the value
                     return most_common

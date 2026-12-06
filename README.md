@@ -1,16 +1,14 @@
 <div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Upstream PyPI version](https://img.shields.io/pypi/v/pgscope)](https://pypi.org/project/pgscope/)
-[![Discord](https://img.shields.io/discord/1336769798603931789?label=Discord)](https://discord.gg/4BEHC7ZM)
-[![Twitter Follow](https://img.shields.io/twitter/follow/auto_dba?style=flat)](https://x.com/auto_dba)
-[![Upstream contributors](https://img.shields.io/github/contributors/crystaldba/postgres-mcp)](https://github.com/crystaldba/postgres-mcp/graphs/contributors)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/Diaszano/pgscope/actions/workflows/ci.yml/badge.svg)](https://github.com/Diaszano/pgscope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Diaszano/pgscope)](https://github.com/Diaszano/pgscope/releases)
+[![Based on postgres-mcp](https://img.shields.io/badge/based%20on-crystaldba%2Fpostgres--mcp-lightgrey)](https://github.com/crystaldba/postgres-mcp)
 
 <h3>A Postgres MCP server with index tuning, explain plans, health checks, and safe sql execution.</h3>
 
 <div class="toc">
   <a href="#overview">Overview</a> •
-  <a href="#demo">Demo</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#technical-notes">Technical Notes</a> •
   <a href="#mcp-server-api">MCP API</a> •
@@ -26,7 +24,8 @@
 
 **pgscope** is an open source Model Context Protocol (MCP) server built to support you and your AI agents throughout the **entire development process**—from initial coding, through testing and deployment, and to production tuning and maintenance.
 
-pgscope is a fork of [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp), the MIT-licensed project created by [Crystal DBA](https://www.crystaldba.ai). This fork is maintained by Diaszano and adds multi-database discovery, query guardrails, query pagination, and authenticated HTTP transports. The PyPI and contributor badges above refer to the upstream project; they do not identify a release of this fork. See [NOTICE.md](NOTICE.md) for upstream attribution.
+> [!NOTE]
+> pgscope started as a fork of [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp) (MIT), created by [Crystal DBA](https://www.crystaldba.ai), and is now an independent project maintained by [Diaszano](https://github.com/Diaszano). It keeps the original's core tools and adds multi-database discovery, query guardrails, query pagination, and authenticated HTTP transports. Releases, issues, and support for pgscope live in this repository, not upstream. See [NOTICE.md](NOTICE.md) for the full attribution.
 
 pgscope does much more than wrap a database connection.
 
@@ -40,25 +39,7 @@ Features include:
 
 pgscope supports both the [Standard Input/Output (stdio)](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio) and [Server-Sent Events (SSE)](https://modelcontextprotocol.io/docs/concepts/transports#server-sent-events-sse) transports, for flexibility in different environments.
 
-For additional background on why we built pgscope, see [our launch blog post](https://www.crystaldba.ai/blog/post/announcing-pgscope-server-pro).
-
-## Demo
-
-*From Unusable to Lightning Fast*
-- **Challenge:** We generated a movie app using an AI assistant, but the SQLAlchemy ORM code ran painfully slow.
-- **Solution:** Using pgscope with Cursor, we fixed the performance issues in minutes.
-
-What we did:
-- 🚀 Fixed performance - including ORM queries, indexing, and caching
-- 🛠️ Fixed a broken page - by prompting the agent to explore the data, fix queries, and add related content.
-- 🧠 Improved the top movies - by exploring the data and fixing the ORM query to surface more relevant results.
-
-See the video below.
-
-https://github.com/user-attachments/assets/24e05745-65e9-4998-b877-a368f1eadc13
-
-
-
+For the original project and its background, see [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp).
 
 ## Quick Start
 
@@ -66,7 +47,7 @@ https://github.com/user-attachments/assets/24e05745-65e9-4998-b877-a368f1eadc13
 
 Before getting started, ensure you have:
 1. Access credentials for your database.
-2. Docker *or* Python 3.12 or higher.
+2. Docker *or* Python 3.14 or higher.
 
 #### Access Credentials
  You can confirm your access credentials are valid by using `psql` or a GUI tool such as [pgAdmin](https://www.pgadmin.org/).
@@ -372,7 +353,7 @@ execute_sql("SELECT id, name FROM users ORDER BY id", "app", max_rows=250, page_
 fetch_query_page(cursor="<next_cursor from the previous response>", page_size=100)
 ```
 
-`offset` and `keyset` support a conservative single-table SELECT with one ascending, projected ordering column verified as unique and non-null. Joins, aggregates, aliases on projected columns, existing LIMIT/OFFSET, and unsupported expressions are rejected. Pagination is read-only in either access mode. `max_rows` caps the whole chain; omitted row/time limits use the query defaults. Default page size is 100, capped by the remaining rows and response bytes. Numeric pagination settings must be positive integers; the default page size cannot exceed its maximum. Invalid settings stop startup.
+`offset` and `keyset` support a conservative single-table SELECT with one ascending or descending, projected ordering column verified as unique and non-null. Joins, aggregates, aliases on projected columns, existing LIMIT/OFFSET, and unsupported expressions are rejected. Pagination is read-only in either access mode. `max_rows` caps the whole chain; omitted row/time limits use the query defaults. Default page size is 100, capped by the remaining rows and response bytes. Numeric pagination settings must be positive integers; the default page size cannot exceed its maximum. Invalid settings stop startup.
 
 Pages return JSON in the text content, including `rows`, `returned_rows`, `total_returned_rows`, `max_rows`, `page_size`, `truncated`, `has_more`, `next_cursor`, and `expires_in_seconds`. Continue while `next_cursor` is present; `has_more` may be null when the byte limit prevents determining whether more rows exist. The final page has no cursor. Reaching `max_rows` ends the chain even if the table contains more rows.
 
@@ -571,7 +552,7 @@ Our testing presently focuses on Postgres 15, 16, and 17.
 We plan to support Postgres versions 13 through 17.
 
 *Who created this project?*
-pgscope is a fork of [postgres-mcp](https://github.com/crystaldba/postgres-mcp), created by [Crystal DBA](https://www.crystaldba.ai). This fork is maintained by Diaszano. See [NOTICE.md](NOTICE.md).
+pgscope is maintained by [Diaszano](https://github.com/Diaszano). It is based on [postgres-mcp](https://github.com/crystaldba/postgres-mcp), created by [Crystal DBA](https://www.crystaldba.ai) and released under the MIT license. See [NOTICE.md](NOTICE.md).
 
 ## Roadmap
 
@@ -579,7 +560,7 @@ pgscope is a fork of [postgres-mcp](https://github.com/crystaldba/postgres-mcp),
 
 You and your needs are a critical driver for what we build.
 Tell us what you want to see by opening an [issue](https://github.com/Diaszano/pgscope/issues) or a [pull request](https://github.com/Diaszano/pgscope/pulls).
-Questions about the upstream project can also go to its [Discord](https://discord.gg/4BEHC7ZM).
+Questions about the original project can go to the [upstream repository](https://github.com/crystaldba/postgres-mcp).
 
 ## Technical Notes
 
@@ -811,3 +792,5 @@ The instructions below are for developers who want to work on pgscope, or users 
    ```bash
    uv run pgscope "postgres://user:password@localhost:5432/dbname"
    ```
+
+Database health accepts `locks` to report up to 20 waiting and blocking process pairs in the selected database.

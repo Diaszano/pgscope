@@ -5,7 +5,7 @@ import logging
 import re
 from typing import Any
 from typing import ClassVar
-from typing import Optional
+from typing import LiteralString
 
 import pglast
 from pglast.ast import A_ArrayExpr
@@ -74,7 +74,6 @@ from pglast.enums import A_Expr_Kind
 from psycopg.sql import SQL
 from psycopg.sql import Composable
 from psycopg.sql import Literal
-from typing_extensions import LiteralString
 
 from ..query_limits.results import BoundedQueryResult
 from ..security.errors import PublicToolError
@@ -951,7 +950,7 @@ class SafeSqlDriver(SqlDriver):
         query: LiteralString,
         params: list[Any] | None = None,
         force_readonly: bool = True,  # do not use value passed in
-    ) -> Optional[list[SqlDriver.RowResult]]:  # noqa: UP007
+    ) -> list[SqlDriver.RowResult] | None:  # noqa: UP007
         """Execute a query after validating it is safe"""
         self.validate(query)
 

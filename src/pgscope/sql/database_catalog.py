@@ -89,7 +89,7 @@ class DatabaseCatalog:
             self._inflight = task
         await asyncio.shield(self._inflight)
 
-    def _fetch_done(self, task: "asyncio.Task[None]") -> None:
+    def _fetch_done(self, task: asyncio.Task[None]) -> None:
         self._inflight = None
         if not task.cancelled():
             task.exception()  # mark retrieved even if every waiter was cancelled

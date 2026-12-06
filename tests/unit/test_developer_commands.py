@@ -56,17 +56,17 @@ def test_lock_matches_pyproject():
 
 
 def test_python_and_ruff_consistency():
-    """Verify ruff and pyright target versions align with Python >=3.12 requirement."""
+    """Verify ruff and pyright target versions align with Python >=3.14 requirement."""
     pyproject_path = REPO_ROOT / "pyproject.toml"
     assert pyproject_path.exists()
     with open(pyproject_path, "rb") as f:
         data = tomllib.load(f)
 
     project = data.get("project", {})
-    assert project.get("requires-python") == ">=3.12"
+    assert project.get("requires-python") == ">=3.14"
 
     ruff_target = data.get("tool", {}).get("ruff", {}).get("target-version")
-    assert ruff_target == "py312", f"Ruff target-version should be 'py312', got '{ruff_target}'"
+    assert ruff_target == "py314", f"Ruff target-version should be 'py314', got '{ruff_target}'"
 
     pyright_version = data.get("tool", {}).get("pyright", {}).get("pythonVersion")
-    assert pyright_version == "3.12", f"Pyright pythonVersion should be '3.12', got '{pyright_version}'"
+    assert pyright_version == "3.14", f"Pyright pythonVersion should be '3.14', got '{pyright_version}'"

@@ -59,7 +59,7 @@ class HttpAuthConfig:
             raise ValueError("Invalid HTTP authentication configuration.")
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "HttpAuthConfig":
+    def from_env(cls, env: Mapping[str, str]) -> HttpAuthConfig:
         hosts = env.get("MCP_HTTP_ALLOWED_HOSTS")
         origins = env.get("MCP_HTTP_ALLOWED_ORIGINS")
         return cls(

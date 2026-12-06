@@ -1,7 +1,7 @@
 """MCPServer application factory with explicit lifespan and runtime isolation."""
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 from mcp.server.mcpserver import MCPServer
 

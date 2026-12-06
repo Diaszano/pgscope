@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM python:3.14-slim-bookworm
 # It is important to use the image that matches the builder, as the path to the
-# Python executable must be the same, e.g., using `python:3.12-slim-bookworm`
+# Python executable must be the same, e.g., using `python:3.13-slim-bookworm`
 # will fail.
 
 RUN groupadd -r app && useradd -r -g app app
@@ -43,12 +43,12 @@ LABEL org.opencontainers.image.source="https://github.com/diaszano/pgscope"
 LABEL org.opencontainers.image.revision="${REVISION}"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.licenses="MIT"
-LABEL org.opencontainers.image.authors="Johann Schleier-Smith <jssmith@crystal.cloud>"
-LABEL org.opencontainers.image.vendor="Crystal DBA"
-LABEL org.opencontainers.image.url="https://www.crystaldba.ai"
+LABEL org.opencontainers.image.authors="Diaszano (based on postgres-mcp by Johann Schleier-Smith, Crystal DBA)"
+LABEL org.opencontainers.image.vendor="Diaszano"
+LABEL org.opencontainers.image.url="https://github.com/diaszano/pgscope"
 
 # Install runtime system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
   libpq5 \
   iputils-ping \
   && rm -rf /var/lib/apt/lists/* \
