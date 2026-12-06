@@ -12,7 +12,7 @@ import pytest
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
-from mcp.server.fastmcp.tools import Tool
+from mcp.server.mcpserver.tools import Tool
 
 import pgscope.server as server
 from pgscope.pagination.cursors import InMemoryCursorStore
@@ -92,7 +92,7 @@ def test_fetch_page_accepts_only_cursor_and_page_size():
     assert set(tool.parameters["properties"]) == {"cursor", "page_size"}
     assert tool.parameters["required"] == ["cursor"]
     assert tool.parameters["properties"]["page_size"]["default"] is None
-    assert tool.annotations.readOnlyHint is True
+    assert tool.annotations.read_only_hint is True
     assert list(inspect.signature(server.fetch_query_page).parameters) == ["cursor", "page_size"]
 
 

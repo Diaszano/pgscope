@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
-from mcp.server.fastmcp import FastMCP
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
 
 import pgscope.server as app
 from pgscope.database_config import parse_database_config
@@ -20,7 +20,7 @@ from tests.type_helpers import text_at
 
 @pytest.mark.asyncio
 async def test_tool_error_is_error_on_wire():
-    server = FastMCP("test-wire-server")
+    server = MCPServer("test-wire-server")
 
     @server.tool()
     async def sample_fail():
@@ -29,29 +29,29 @@ async def test_tool_error_is_error_on_wire():
             request_id="trace-abc",
         )
 
-    async with create_connected_server_and_client_session(server._mcp_server) as client:
+    async with Client(server) as client:
         res = await client.call_tool("sample_fail", {})
-        assert res.isError is True
-        assert res.structuredContent is not None
-        assert res.structuredContent["error"]["code"] == "POOL_CAPACITY_EXCEEDED"
-        assert res.structuredContent["error"]["retryable"] is True
-        assert res.structuredContent["error"]["request_id"] == "trace-abc"
+        assert res.is_error is True
+        assert res.structured_content is not None
+        assert res.structured_content["error"]["code"] == "POOL_CAPACITY_EXCEEDED"
+        assert res.structured_content["error"]["retryable"] is True
+        assert res.structured_content["error"]["request_id"] == "trace-abc"
         assert len(res.content) >= 1
         assert "The database connection pool is at capacity." in text_at(res.content)
 
 
 @pytest.mark.asyncio
 async def test_structured_success_has_text_fallback():
-    server = FastMCP("test-wire-server-success")
+    server = MCPServer("test-wire-server-success")
 
     @server.tool()
     async def sample_success():
         return success_result({"database": "app_db", "total": 42})
 
-    async with create_connected_server_and_client_session(server._mcp_server) as client:
+    async with Client(server) as client:
         res = await client.call_tool("sample_success", {})
-        assert res.isError is False
-        assert res.structuredContent == {"database": "app_db", "total": 42}
+        assert res.is_error is False
+        assert res.structured_content == {"database": "app_db", "total": 42}
         assert len(res.content) == 1
         text_payload = json.loads(text_at(res.content))
         assert text_payload == {"database": "app_db", "total": 42}
@@ -59,7 +59,7 @@ async def test_structured_success_has_text_fallback():
 
 @pytest.mark.asyncio
 async def test_unexpected_exception_is_sanitized():
-    server = FastMCP("test-wire-server-error")
+    server = MCPServer("test-wire-server-error")
 
     @server.tool()
     async def sample_throw():
@@ -68,13 +68,13 @@ async def test_unexpected_exception_is_sanitized():
         except Exception as exc:
             return format_mcp_result(exc)
 
-    async with create_connected_server_and_client_session(server._mcp_server) as client:
+    async with Client(server) as client:
         res = await client.call_tool("sample_throw", {})
-        assert res.isError is True
-        assert res.structuredContent is not None
-        assert res.structuredContent["error"]["code"] == "INTERNAL_ERROR"
+        assert res.is_error is True
+        assert res.structured_content is not None
+        assert res.structured_content["error"]["code"] == "INTERNAL_ERROR"
         assert "supersecret" not in text_at(res.content)
-        assert "supersecret" not in str(res.structuredContent)
+        assert "supersecret" not in str(res.structured_content)
 
 
 @pytest.mark.asyncio
@@ -94,33 +94,32 @@ async def test_restricted_database_tools_work_over_mcp_wire(multidb_postgres, mo
     monkeypatch.setattr(app, "registry", registry)
     monkeypatch.setattr(app, "current_access_mode", app.AccessMode.RESTRICTED)
 
-    wire_server = FastMCP("pgscope-integration")
+    wire_server = MCPServer("pgscope-integration")
     wire_server.add_tool(app.list_databases)
     wire_server.add_tool(app.execute_sql)
     try:
-        async with create_connected_server_and_client_session(wire_server._mcp_server) as client:
+        async with Client(wire_server) as client:
             tools = await client.list_tools()
             assert {tool.name for tool in tools.tools} == {"list_databases", "execute_sql"}
 
             databases = await client.call_tool("list_databases", {})
-            assert databases.isError is False
+            assert databases.is_error is False
             assert "app_development" in text_at(databases.content)
 
             select = await client.call_tool("execute_sql", {"sql": "SELECT 1 AS value"})
-            assert select.isError is False
-            assert select.structuredContent is not None
-            assert "result" in select.structuredContent
+            assert select.is_error is False
+            # MCP 2.x passes list[ContentBlock] returns through as plain content (no {"result": ...} copy).
             assert "1" in text_at(select.content)
 
             write = await client.call_tool(
                 "execute_sql",
                 {"sql": "INSERT INTO development_marker (id, label) VALUES (2, 'blocked')"},
             )
-            assert write.isError is True
-            assert write.structuredContent is not None, write.model_dump_json()
-            assert write.structuredContent["error"]["code"] == "SQL_VALIDATION_FAILED"
-            assert write.structuredContent["result"][0]["type"] == "text"
-            assert multidb_postgres.mcp_password not in str(write.structuredContent)
+            assert write.is_error is True
+            assert write.structured_content is not None, write.model_dump_json()
+            assert write.structured_content["error"]["code"] == "SQL_VALIDATION_FAILED"
+            assert write.structured_content["result"][0]["type"] == "text"
+            assert multidb_postgres.mcp_password not in str(write.structured_content)
             assert multidb_postgres.mcp_password not in str(write.content)
             with multidb_postgres.admin("app_development") as conn:
                 assert conn.execute("SELECT count(*) FROM development_marker").fetchone()[0] == 1

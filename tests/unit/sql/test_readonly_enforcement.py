@@ -96,7 +96,7 @@ from pgscope.database_config import parse_database_config  # noqa: E402
 from pgscope.server import execute_sql  # noqa: E402
 from pgscope.server import explain_query  # noqa: E402
 
-# Direct calls bypass FastMCP, so explain_query's Field() defaults are passed explicitly.
+# Direct calls bypass MCPServer, so explain_query's Field() defaults are passed explicitly.
 DATABASES = pytest.mark.parametrize("database", [None, "app_testing"], ids=["default", "explicit"])
 
 

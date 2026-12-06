@@ -155,9 +155,9 @@ class PaginationService:
                 content = [types.TextContent(type="text", text=text)]
                 response = types.CallToolResult(
                     content=list(content),
-                    structuredContent={"result": [block.model_dump(mode="json", by_alias=True) for block in content]},
+                    structured_content={"result": [block.model_dump(mode="json", by_alias=True) for block in content]},
                 )
-                if len(response.model_dump_json(exclude_none=True).encode("utf-8")) <= self._max_result_bytes:
+                if len(response.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8")) <= self._max_result_bytes:
                     break
             except PublicToolError as exc:
                 if exc.code != "RESULT_TOO_LARGE":

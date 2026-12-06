@@ -58,7 +58,7 @@ async def test_explain_query_integration():
         with patch("pgscope.server.get_sql_driver", driver_context(driver)):
             # Patch the ExplainPlanTool
             with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query("SELECT * FROM users", hypothetical_indexes=None)
+                result = await explain_query("SELECT * FROM users", hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
                 tool_cls.assert_called_once_with(sql_driver=driver)
 
                 # Verify result matches our expected plan data
@@ -82,7 +82,7 @@ async def test_explain_query_with_analyze_integration():
         with patch("pgscope.server.get_sql_driver", driver_context(driver)):
             # Patch the ExplainPlanTool
             with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=None)
+                result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
                 tool_cls.assert_called_once_with(sql_driver=driver)
 
                 # Verify result matches our expected plan data

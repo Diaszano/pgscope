@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.asyncio
 async def test_stdio_mcp_initialize():
-    """Verify FastMCP app initializes and registers expected core tools."""
+    """Verify MCPServer app initializes and registers expected core tools."""
     tools = await mcp.list_tools()
     tool_names = {t.name for t in tools}
 
