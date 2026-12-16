@@ -20,7 +20,9 @@ class VacuumHealthCalc:
         sql_driver: SqlDriver,
         threshold: int = 10000000,
         max_value: int = 2146483648,
+        critical_threshold: int = 5_000_000,
     ):
+        self.critical_threshold = critical_threshold
         self.sql_driver = sql_driver
         self.threshold = threshold
         self.max_value = max_value
@@ -28,7 +30,7 @@ class VacuumHealthCalc:
     async def transaction_id_danger_check(self) -> HealthFinding:
         """Check if any tables are approaching transaction ID wraparound."""
         metrics = await self._get_transaction_id_metrics()
-        healthy_metrics = {"count": 0, "threshold": self.threshold}
+        healthy_metrics = {"count": 0, "threshold": self.threshold, "critical_threshold": self.critical_threshold}
 
         if not metrics:
             return make_finding("vacuum.wraparound", "ok", "No tables found with transaction ID wraparound danger.", metrics=healthy_metrics)
@@ -48,9 +50,9 @@ class VacuumHealthCalc:
             )
         return make_finding(
             "vacuum.wraparound",
-            "warning",
+            "critical" if any(m.transactions_left < self.critical_threshold for m in unhealthy) else "warning",
             "\n".join(result),
-            metrics={"count": len(unhealthy), "threshold": self.threshold},
+            metrics={"count": len(unhealthy), "threshold": self.threshold, "critical_threshold": self.critical_threshold},
             items=[{"schema": m.schema, "table": m.table, "transactions_left": m.transactions_left} for m in unhealthy],
         )
 

@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel
 from pydantic import Field
 
-Status = Literal["ok", "warning", "unavailable"]
+Status = Literal["ok", "warning", "critical", "unavailable"]
 Scope = Literal["database", "instance"]
 Scalar = bool | int | float | str | None
 
@@ -32,7 +32,7 @@ CHECKS: dict[str, tuple[str, Scope]] = {
     "constraint.invalid": ("Constraint health", "database"),
 }
 
-_SEVERITY: dict[str, int] = {"ok": 0, "unavailable": 1, "warning": 2}
+_SEVERITY: dict[str, int] = {"ok": 0, "unavailable": 1, "warning": 2, "critical": 3}
 
 
 class HealthFinding(BaseModel):

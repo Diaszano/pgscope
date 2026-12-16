@@ -4,6 +4,7 @@ from psycopg.errors import InsufficientPrivilege
 
 from ..sql import SqlDriver
 from .findings import HealthFinding
+from .findings import Status
 from .findings import make_finding
 
 
@@ -23,8 +24,10 @@ class ReplicationMetrics:
 
 
 class ReplicationCalc:
-    def __init__(self, sql_driver: SqlDriver):
+    def __init__(self, sql_driver: SqlDriver, lag_warning_seconds: float = 60, lag_critical_seconds: float = 600):
         self.sql_driver = sql_driver
+        self.lag_warning_seconds = lag_warning_seconds
+        self.lag_critical_seconds = lag_critical_seconds
         self._server_version: int | None = None
         self._feature_support: dict[str, bool] = {}
 
@@ -32,10 +35,12 @@ class ReplicationCalc:
         """Check replication health including lag and slots."""
         metrics = await self._get_replication_metrics()
         result = []
+        streaming = False
 
         if metrics.is_replica:
             result.append("This is a replica database.")
             receiver = await self.sql_driver.execute_query("SELECT status FROM pg_stat_wal_receiver")
+            streaming = bool(receiver)
             if receiver:
                 result.append(f"WAL receiver status: {receiver[0].cells['status']}")
             else:
@@ -74,7 +79,12 @@ class ReplicationCalc:
 
         inactive = sum(1 for s in metrics.replication_slots if not s.active)
         # A swallowed InsufficientPrivilege marks the feature unsupported: the text reads "none", the status must not.
-        if inactive:
+        # Without a streaming receiver the replay delay grows while the primary is idle, so it cannot judge health.
+        lag = metrics.replication_lag_seconds if streaming else None
+        status: Status
+        if lag is not None and lag >= self.lag_critical_seconds:
+            status = "critical"
+        elif inactive or (lag is not None and lag >= self.lag_warning_seconds):
             status = "warning"
         else:
             status = "unavailable" if False in self._feature_support.values() else "ok"
@@ -91,6 +101,8 @@ class ReplicationCalc:
                 "lag_visible": self._feature_supported("replication_lag"),
                 "slots_visible": self._feature_supported("replication_slots"),
                 "senders_visible": self._feature_supported("replicating"),
+                "lag_warning_seconds": self.lag_warning_seconds,
+                "lag_critical_seconds": self.lag_critical_seconds,
             },
             items=[{"slot_name": s.slot_name, "database": s.database, "active": s.active} for s in metrics.replication_slots],
         )
