@@ -145,8 +145,7 @@ async def test_health_report_is_structured_on_wire(multidb_postgres, monkeypatch
     await registry.start()
     monkeypatch.setattr(app, "database_config", config)
     monkeypatch.setattr(app, "registry", registry)
-    # Restricted mode rejects the replication lag query (pre-existing), so "all" is exercised unrestricted.
-    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.UNRESTRICTED)
+    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.RESTRICTED)
 
     wire_server = MCPServer("pgscope-health")
     wire_server.add_tool(app.analyze_db_health)
@@ -163,6 +162,15 @@ async def test_health_report_is_structured_on_wire(multidb_postgres, monkeypatch
             assert report.database == "app_development"
             assert {f.check for f in report.findings} == set(CHECKS)
             assert report.to_text() == text_at(health.content)
+            assert len(report.findings) == 17
+
+            subset = await client.call_tool("analyze_db_health", {"health_type": "transactions,checkpoint"})
+            assert subset.is_error is False, subset.model_dump_json()
+            assert [f["check"] for f in subset.structured_content["findings"]] == [
+                "transactions.long_running",
+                "transactions.xmin_holders",
+                "checkpoint.pressure",
+            ]
 
             invalid = await client.call_tool("analyze_db_health", {"health_type": "nope"})
             assert invalid.is_error is True
