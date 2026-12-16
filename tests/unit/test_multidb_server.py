@@ -766,6 +766,7 @@ async def test_health_does_not_swallow_unexpected_errors():
 @pytest.mark.asyncio
 async def test_replication_is_labeled_instance_wide():
     from pgscope.database_health import DatabaseHealthTool
+    from pgscope.database_health.findings import make_finding
 
     tool = DatabaseHealthTool(_extension_driver("db_a", True, True))
     with (
@@ -773,10 +774,10 @@ async def test_replication_is_labeled_instance_wide():
         patch("pgscope.database_health.database_health.IndexHealthCalc") as idx,
     ):
         rep.return_value.replication_health_check = AsyncMock(return_value="r")
-        idx.return_value.invalid_index_check = AsyncMock(return_value="i")
-        idx.return_value.duplicate_index_check = AsyncMock(return_value="i")
-        idx.return_value.index_bloat = AsyncMock(return_value="i")
-        idx.return_value.unused_indexes = AsyncMock(return_value="i")
+        idx.return_value.invalid_index_check = AsyncMock(return_value=make_finding("index.invalid", "ok", "i"))
+        idx.return_value.duplicate_index_check = AsyncMock(return_value=make_finding("index.duplicate", "ok", "i"))
+        idx.return_value.index_bloat = AsyncMock(return_value=make_finding("index.bloat", "ok", "i"))
+        idx.return_value.unused_indexes = AsyncMock(return_value=make_finding("index.unused", "ok", "i"))
         text = await tool.health("replication,index")
     assert "Replication health: [instance-wide] r" in text
     assert "Invalid index check: [database-scoped: db_a] i" in text

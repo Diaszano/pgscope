@@ -75,10 +75,10 @@ class DatabaseHealthTool:
 
             if HealthType.INDEX in health_types:
                 index_health = IndexHealthCalc(self.sql_driver)
-                result += "Invalid index check: " + db_scope + await index_health.invalid_index_check() + "\n"
-                result += "Duplicate index check: " + db_scope + await index_health.duplicate_index_check() + "\n"
-                result += "Index bloat: " + db_scope + await index_health.index_bloat() + "\n"
-                result += "Unused index check: " + db_scope + await index_health.unused_indexes() + "\n"
+                result += "Invalid index check: " + db_scope + (await index_health.invalid_index_check()).summary + "\n"
+                result += "Duplicate index check: " + db_scope + (await index_health.duplicate_index_check()).summary + "\n"
+                result += "Index bloat: " + db_scope + (await index_health.index_bloat()).summary + "\n"
+                result += "Unused index check: " + db_scope + (await index_health.unused_indexes()).summary + "\n"
 
             if HealthType.CONNECTION in health_types:
                 connection_health = ConnectionHealthCalc(self.sql_driver)
