@@ -2,12 +2,11 @@
 
 import json
 from contextlib import asynccontextmanager
-from typing import Any
-from typing import cast
 from unittest.mock import patch
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
 
 from pgscope.query_limits.config import QueryBudgetConfig
 from pgscope.query_limits.results import BoundedQueryResult
@@ -60,20 +59,18 @@ async def test_registered_tool_rejects_coercive_budget_inputs(monkeypatch):
 
     monkeypatch.setattr(server, "query_budget_config", QueryBudgetConfig(enabled=True))
     monkeypatch.setattr(server, "get_sql_driver", fake_get_sql_driver)
-    manager = server.mcp._tool_manager
-    name = "execute_sql_strict_test"
-    manager.add_tool(server.execute_sql, name=name)
-    try:
+    # Through a client: the tool has a server-resolved parameter, so it needs a real request context.
+    wire = MCPServer("strict-test")
+    wire.add_tool(server.execute_sql)
+    async with Client(wire) as client:
         for value in ("100", 1.2, True):
-            with pytest.raises(ToolError):
-                await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value}, cast(Any, None))
+            rejected = await client.call_tool("execute_sql", {"sql": "SELECT 1", "max_rows": value})
+            assert rejected.is_error is True
         assert calls == []
         for value in (100, None):
-            response = await manager.call_tool(name, {"sql": "SELECT 1", "max_rows": value}, cast(Any, None))
-            assert json.loads(text_at(response))["rows"] == []
+            response = await client.call_tool("execute_sql", {"sql": "SELECT 1", "max_rows": value})
+            assert json.loads(text_at(response.content))["rows"] == []
         assert calls == [None, None]
-    finally:
-        manager.remove_tool(name)
 
 
 @pytest.mark.parametrize("value", [True, 0, -1, 1.2, "100"])

@@ -20,7 +20,10 @@ from typing import cast
 import mcp.types as types
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.caching import CacheHint
+from mcp.server.elicitation import ElicitationResult
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.resolve import Resolve
 from mcp.types import ToolAnnotations
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import Field
@@ -33,6 +36,10 @@ from .application.health_service import HealthInspectionService
 from .application.query_service import QueryExecutionService
 from .artifacts import ErrorResult
 from .artifacts import ExplainPlanArtifact
+from .confirmation import NOT_NEEDED
+from .confirmation import Confirm
+from .confirmation import confirmation_request
+from .confirmation import require_confirmation
 from .database_config import DatabaseConfig
 from .database_config import parse_database_config
 from .database_health import DatabaseHealthTool
@@ -332,6 +339,33 @@ async def get_object_details(
         return format_exception_response("get_object_details", e)
 
 
+async def _confirm_explain_query(sql: str, analyze: bool, hypothetical_indexes: list[dict[str, Any]], database: str | None, ctx: Context) -> Any:
+    # The tool refuses analyze together with hypothetical indexes, so that call has nothing to confirm.
+    if current_access_mode != AccessMode.UNRESTRICTED or (analyze and hypothetical_indexes):
+        return NOT_NEEDED
+    # EXPLAIN ANALYZE really runs its statement; a plain EXPLAIN only plans it, but statements after a semicolon run either way.
+    return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive, first_statement_runs=analyze)
+
+
+async def _confirm_execute_sql(
+    sql: str,
+    database: str | None,
+    max_rows: int | None,
+    timeout_seconds: int | None,
+    page_size: int | None,
+    pagination: str,
+    ctx: Context,
+) -> Any:
+    # Mirrors the tool body: with guardrails or pagination only a single SELECT is accepted, and without guardrails
+    # the budget options are refused, so in those cases nothing destructive can run and there is nothing to ask.
+    refused_or_read_only = (
+        query_budget_config.enabled or pagination != "none" or page_size is not None or max_rows is not None or timeout_seconds is not None
+    )
+    if current_access_mode != AccessMode.UNRESTRICTED or refused_or_read_only:
+        return NOT_NEEDED
+    return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive)
+
+
 @mcp.tool(
     description="Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
     annotations=ToolAnnotations(
@@ -360,6 +394,8 @@ If there is no hypothetical index, you can pass an empty list.""",
         default=[],
     ),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
+    # Exactly this annotation makes the SDK hand over declines too; None is only the default for direct calls.
+    confirmation: Annotated[ElicitationResult[Confirm], Resolve(_confirm_explain_query)] = None,  # type: ignore[assignment]
 ) -> ResponseType:
     """
     Explains the execution plan for a SQL query.
@@ -370,6 +406,7 @@ If there is no hypothetical index, you can pass an empty list.""",
         hypothetical_indexes: Optional list of indexes to simulate
     """
     try:
+        require_confirmation(confirmation)
         use_hypopg = bool(hypothetical_indexes) and not analyze
         driver_context = (
             database_session(
@@ -441,9 +478,12 @@ async def execute_sql(
     timeout_seconds: Annotated[int | None, Field(strict=True)] = None,
     page_size: Annotated[int | None, Field(strict=True)] = None,
     pagination: str = "none",
+    # Exactly this annotation makes the SDK hand over declines too; None is only the default for direct calls.
+    confirmation: Annotated[ElicitationResult[Confirm], Resolve(_confirm_execute_sql)] = None,  # type: ignore[assignment]
 ) -> ResponseType:
     """Executes a SQL query against the database."""
     try:
+        require_confirmation(confirmation)
         if pagination not in ("none", "offset", "keyset"):
             raise PublicToolError("INVALID_QUERY_OPTIONS", "Query pagination must be 'none', 'offset', or 'keyset'.")
         if pagination != "none":
@@ -512,6 +552,16 @@ async def fetch_query_page(cursor: str, page_size: Annotated[int | None, Field(s
         return format_exception_response("fetch_query_page", e)
 
 
+async def _report_analysis_done(ctx: Context | None, index_tuning: Any) -> None:
+    total = getattr(index_tuning, "max_runtime_seconds", 0)
+    if ctx is None or total <= 0:
+        return
+    try:
+        await ctx.report_progress(total, total, "Analysis complete")
+    except Exception:
+        logger.debug("Progress notification failed", exc_info=True)
+
+
 @mcp.tool(
     description="Analyze frequently executed queries in the database and recommend optimal indexes",
     annotations=ToolAnnotations(
@@ -524,6 +574,7 @@ async def analyze_workload_indexes(
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
+    ctx: Context | None = None,
 ) -> ResponseType:
     """Analyze frequently executed queries in the database and recommend optimal indexes."""
     try:
@@ -536,11 +587,12 @@ async def analyze_workload_indexes(
             if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
             if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver)
+                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             else:
                 index_tuning = LLMOptimizerTool(sql_driver)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_workload(max_index_size_mb=max_index_size_mb)
+            await _report_analysis_done(ctx, index_tuning)
             return format_text_response(result)
     except Exception as e:
         return format_exception_response("analyze_workload_indexes", e)
@@ -559,6 +611,7 @@ async def analyze_query_indexes(
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
+    ctx: Context | None = None,
 ) -> ResponseType:
     """Analyze a list of SQL queries and recommend optimal indexes."""
     if len(queries) == 0:
@@ -576,11 +629,12 @@ async def analyze_query_indexes(
             if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
             if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver)
+                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             else:
                 index_tuning = LLMOptimizerTool(sql_driver)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_queries(queries=queries, max_index_size_mb=max_index_size_mb)
+            await _report_analysis_done(ctx, index_tuning)
             return format_text_response(result)
     except Exception as e:
         return format_exception_response("analyze_query_indexes", e)
@@ -741,7 +795,8 @@ async def main():
     if current_access_mode == AccessMode.UNRESTRICTED:
         mcp.add_tool(
             execute_sql,
-            description="Execute any SQL query",
+            description="Execute any SQL query. Statements that cannot be undone (DROP, TRUNCATE, DELETE or UPDATE without WHERE) "
+            "ask the user for confirmation first when the client supports it.",
             annotations=ToolAnnotations(
                 title="Execute SQL",
                 destructive_hint=True,

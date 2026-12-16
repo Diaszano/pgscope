@@ -39,7 +39,7 @@ def guarded(monkeypatch):
 
 def test_execute_sql_schema_adds_optional_args():
     parameters = inspect.signature(server.execute_sql).parameters
-    assert list(parameters) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination"]
+    assert list(parameters) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination", "confirmation"]
     assert parameters["sql"].default.default == "all"
     assert parameters["database"].default is None
     schema = Tool.from_function(server.execute_sql).parameters

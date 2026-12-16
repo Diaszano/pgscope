@@ -786,6 +786,31 @@ Restricted mode is limited to read-only operations, and we limit query execution
 We may add measures in the future to make sure that restricted mode is safe to use with production databases.
 
 
+### Confirmation Before Destructive SQL
+
+In unrestricted mode, `execute_sql` and `explain_query` with `analyze=true` ask the user for confirmation before running a statement that cannot be undone, when the client supports MCP elicitation. The question names the reason and shows the statement; anything other than an explicit yes returns `CONFIRMATION_DECLINED` and nothing runs.
+
+A statement asks when it contains a `DROP` of any kind, `TRUNCATE`, `DELETE` or `UPDATE` without `WHERE`, or `ALTER TABLE ... DROP COLUMN`, including inside a CTE, `COPY (...)`, `EXPLAIN ANALYZE`, or a later statement of a multi-statement call.
+
+`DATABASE_CONFIRM_DESTRUCTIVE` decides what happens when the client cannot show the question:
+
+| Value | Client supports elicitation | Client does not |
+|-------|-----------------------------|-----------------|
+| `when_supported` (default) | asks | runs, as before |
+| `required` | asks | refuses with `CONFIRMATION_UNAVAILABLE` |
+
+This protects against a model's mistake; it is not a security boundary. Use restricted mode and a least-privilege PostgreSQL role for that. Known limits:
+
+- Not inspected: `DO` blocks, function bodies, dynamic SQL, and functions that delete data.
+- A plain `explain_query` only plans its first statement, so it asks only about statements after a semicolon, which do run.
+- The question shows the first 2,000 characters of the statement; the reasons always cover all of it.
+- Not treated as destructive: `DELETE`/`UPDATE` with a `WHERE` that filters nothing (`WHERE true`), `MERGE`, `ALTER COLUMN TYPE`, `DROP CONSTRAINT`, `DETACH PARTITION`, `REINDEX`, `VACUUM FULL`, `CLUSTER`, `CREATE OR REPLACE`, `COPY ... FROM`, `REVOKE`, `ALTER ROLE/DATABASE/SYSTEM`, `REASSIGN OWNED`.
+- SQL the built-in parser cannot read is sent to the database without a question.
+- With query guardrails or pagination enabled, `execute_sql` only accepts a single `SELECT`, so there is nothing to confirm.
+- On protocol revision 2026-07-28 the answer is tied to the exact call for 10 minutes. If the server restarts, the retry reaches another replica, or the user takes longer, the confirmation fails without running anything and the statement must be requested again. Within those 10 minutes the client application can repeat an accepted call with the same arguments.
+
+The index analysis tools (`analyze_workload_indexes`, `analyze_query_indexes`) send progress notifications while they run: elapsed time over the 30-second budget, with the current stage.
+
 ## pgscope Development
 
 The instructions below are for developers who want to work on pgscope, or users who prefer to install pgscope from source.

@@ -602,13 +602,13 @@ def test_execute_sql_and_explain_signatures_keep_legacy_defaults():
     import inspect
 
     execute_params = inspect.signature(execute_sql).parameters
-    assert list(execute_params) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination"]
+    assert list(execute_params) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination", "confirmation"]
     assert execute_params["sql"].default.default == "all"
     assert execute_params["database"].default is None
     assert execute_params["max_rows"].default is None
     assert execute_params["timeout_seconds"].default is None
     explain_params = inspect.signature(explain_query).parameters
-    assert list(explain_params) == ["sql", "analyze", "hypothetical_indexes", "database"]
+    assert list(explain_params) == ["sql", "analyze", "hypothetical_indexes", "database", "confirmation"]
     assert explain_params["analyze"].default.default is False
     assert explain_params["hypothetical_indexes"].default.default == []
     assert explain_params["database"].default is None

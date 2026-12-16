@@ -94,7 +94,7 @@ def test_tool_parameter_contract():
         "list_schemas": (list_schemas, ["database"]),
         "list_objects": (list_objects, ["schema_name", "object_type", "database"]),
         "get_object_details": (get_object_details, ["schema_name", "object_name", "object_type", "database"]),
-        "execute_sql": (execute_sql, ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination"]),
+        "execute_sql": (execute_sql, ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination", "confirmation"]),
         "fetch_query_page": (fetch_query_page, ["cursor", "page_size"]),
         "get_top_queries": (get_top_queries, ["sort_by", "limit", "database"]),
         "analyze_db_health": (analyze_db_health, ["health_type", "database"]),

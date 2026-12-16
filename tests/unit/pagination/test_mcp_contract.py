@@ -71,7 +71,7 @@ async def test_legacy_call_is_not_paginated(monkeypatch, paging):
     driver.execute_bounded_query.assert_not_called()
     assert not errors
     parameters = inspect.signature(server.execute_sql).parameters
-    assert list(parameters) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination"]
+    assert list(parameters) == ["sql", "database", "max_rows", "timeout_seconds", "page_size", "pagination", "confirmation"]
     assert parameters["sql"].default.default == "all"
     assert parameters["pagination"].default == "none"
     assert "fetch_query_page" in {tool.name for tool in server.mcp._tool_manager.list_tools()}
