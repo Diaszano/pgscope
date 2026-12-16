@@ -16,7 +16,7 @@
    },
    "health_type": {
     "default": "all",
-    "description": "Optional. Valid values are: all, buffer, connection, constraint, index, locks, replication, sequence, vacuum.",
+    "description": "Optional. Valid values are: all, bloat, buffer, checkpoint, connection, constraint, database, index, locks, replication, sequence, transactions, vacuum.",
     "title": "Health Type",
     "type": "string"
    }
