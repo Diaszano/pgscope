@@ -114,6 +114,8 @@ async def test_identifiers_are_decoded():
         ("pgscope://app/public/extension", "INVALID_OBJECT_TYPE"),
         ("pgscope://app/public/bogus/orders", "INVALID_OBJECT_TYPE"),
         ("pgscope://app/public/table/", "INVALID_ARGUMENT"),
+        ("pgscope:///schemas", "INVALID_ARGUMENT"),
+        ("pgscope://app//table", "INVALID_ARGUMENT"),
     ],
 )
 async def test_invalid_uri_is_a_public_error(uri: str, code: str):
@@ -214,3 +216,9 @@ async def test_prompts_cite_only_existing_tools_and_health_types():
         cited = set(re.findall(r"`([^`]+)`", await prompt_text(server, name, arguments)))
         assert cited, name
         assert cited <= known, (name, cited - known)
+
+
+@pytest.mark.asyncio
+async def test_completion_survives_malformed_rows():
+    server, _ = catalog_server(rows=[{"name": 5}, {"name": "app"}])
+    assert (await complete(server, "database", "a")).values == []

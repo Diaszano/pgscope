@@ -27,8 +27,8 @@ MAX_COMPLETIONS = 100  # protocol limit for one completion result
 JSON = "application/json"
 
 
-def _check(object_type: str, **segments: str) -> None:
-    if object_type not in OBJECT_TYPES:
+def _check(object_type: str | None = None, **segments: str) -> None:
+    if object_type is not None and object_type not in OBJECT_TYPES:
         raise PublicToolError("INVALID_OBJECT_TYPE", f"Unsupported object type; use one of: {', '.join(OBJECT_TYPES)}.")
     for name, value in segments.items():
         if not value:
@@ -65,14 +65,19 @@ def register_catalog(
     @mcp.resource("pgscope://{database}/schemas", name="schemas", title="Schemas", mime_type=JSON)
     async def schemas(database: str) -> str:
         """Schemas of a database."""
-        return await _read("resource_schemas", lambda: inspection().list_schemas(database))
+
+        async def load() -> Any:
+            _check(database=database)
+            return await inspection().list_schemas(database)
+
+        return await _read("resource_schemas", load)
 
     @mcp.resource("pgscope://{database}/{schema}/{object_type}", name="objects", title="Schema Objects", mime_type=JSON)
     async def objects(database: str, schema: str, object_type: str) -> str:
         """Tables, views or sequences of a schema (object_type: table, view or sequence)."""
 
         async def load() -> Any:
-            _check(object_type, schema=schema)
+            _check(object_type, database=database, schema=schema)
             return await inspection().list_objects(schema, object_type, database)
 
         return await _read("resource_objects", load)
@@ -82,7 +87,7 @@ def register_catalog(
         """Columns, constraints and indexes of a table or view, or the definition of a sequence."""
 
         async def load() -> Any:
-            _check(object_type, schema=schema, name=name)
+            _check(object_type, database=database, schema=schema, name=name)
             return await inspection().get_object_details(schema, name, object_type, database)
 
         return await _read("resource_object_details", load)
@@ -102,13 +107,13 @@ def register_catalog(
     @mcp.completion()
     async def complete(ref: Any, argument: Any, context: Any) -> Completion:
         try:
+            prefix = argument.value.lower()
             values = await candidates(argument.name, (context.arguments if context else None) or {})
+            matches = [value for value in values if value.lower().startswith(prefix)]
         except Exception as exc:
             # Completion is a convenience: a failing database must not surface as an error while the user types.
             log_public_error(logger, "catalog_completion", exc, level=logging.DEBUG)
-            values = []
-        prefix = argument.value.lower()
-        matches = [value for value in values if value.lower().startswith(prefix)]
+            matches = []
         return Completion(values=matches[:MAX_COMPLETIONS], total=len(matches), has_more=len(matches) > MAX_COMPLETIONS)
 
     @mcp.prompt(title="Database Health Review", description="Review the health of a database and prioritise what to fix.")
@@ -130,8 +135,10 @@ def register_catalog(
             "1. Call `get_top_queries` to find the most expensive queries. If pg_stat_statements is not installed, "
             "say so and carry on with the next steps.\n"
             "2. Call `explain_query` on the worst ones and point out sequential scans, bad row estimates and sorts or hashes that spill to disk.\n"
-            "3. Call `analyze_db_health` with health_type `connection`, `buffer`, `vacuum` and `locks` to check for pressure outside the queries.\n"
-            "4. Call `analyze_workload_indexes` for index recommendations. If hypopg is not installed, say so and skip this step.\n"
+            "3. Call `analyze_db_health` once, with the health types `connection`, `buffer`, `vacuum` and `locks` "
+            "joined by commas, to check for pressure outside the queries.\n"
+            "4. Call `analyze_workload_indexes` for index recommendations. "
+            "If pg_stat_statements or hypopg is not installed, say so and skip this step.\n"
             "5. Report the most likely cause first, with the evidence for it, then the changes you recommend. "
             "Do not run anything that changes the database.",
             database,
@@ -145,6 +152,7 @@ def register_catalog(
             "2. Call `get_object_details` for each table it reads, to see the existing columns and indexes.\n"
             "3. Call `analyze_query_indexes` for index recommendations. If hypopg is not installed, say so and reason from the plan instead.\n"
             "4. Propose the smallest change that helps (an index or a rewrite), then call `explain_query` again "
-            "with the proposal to show the difference. Do not create anything in the database.",
+            "with the proposal to show the difference; testing an index this way needs hypopg, so without it "
+            "explain the expected effect instead. Do not create anything in the database.",
             database,
         )
