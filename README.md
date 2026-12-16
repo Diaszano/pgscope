@@ -495,6 +495,29 @@ pgscope Tools (all except `list_databases` and `fetch_query_page` accept an opti
 | `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, vacuum health, replication, blocked sessions (`locks`), long transactions and xmin holders (`transactions`), dead tuples (`bloat`), database counters (`database`), and checkpoint pressure (`checkpoint`). Besides the text report, the result carries structured content: an overall `status` (`ok`, `warning`, `critical` or `unavailable`) and one typed finding per check (`status`, `metrics`, affected `items`). |
 
 
+### Resources and Prompts
+
+Besides tools, the server publishes the catalog as MCP resources, so a client can attach a schema or a table to the conversation by URI. All of them return JSON and follow the same database filters and access mode as the tools; they expose catalog metadata only, never table rows.
+
+| URI | Content |
+|-----|---------|
+| `pgscope://databases` | Databases this server can use |
+| `pgscope://{database}/schemas` | Schemas of a database |
+| `pgscope://{database}/{schema}/{object_type}` | Tables, views or sequences of a schema (`object_type`: `table`, `view` or `sequence`) |
+| `pgscope://{database}/{schema}/{object_type}/{name}` | Columns, constraints and indexes of one object |
+
+Clients that support argument completion get suggestions for `database`, `schema`, `object_type` and `name`.
+
+Three prompts start common investigations with the existing tools: `health_review`, `diagnose_slow_database` and `tune_query` (takes the `sql` to tune). Each accepts an optional `database`.
+
+Limits:
+
+- In legacy (single-database) mode the `{database}` segment must be the database named in `DATABASE_URI`. If the URI names no database, only `pgscope://databases` can be read.
+- Percent-encode special characters in names. A few unusual identifiers are refused: names starting with `/` or `\`, names shaped like `x:...`, and `..`.
+- The database name sits in the host position of the URI; a client that lowercases hosts cannot address a database with uppercase letters in its name.
+
+On protocol revision 2026-07-28 the server sends cache hints: lists of tools, prompts and resources may be reused for 5 minutes, and resource reads for 60 seconds within the same authorization context.
+
 ## Related Projects
 
 **Postgres MCP Servers**

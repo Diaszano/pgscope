@@ -503,6 +503,29 @@ Ferramentas do pgscope (todas, exceto `list_databases` e `fetch_query_page`, ace
 
 
 <a id="related-projects"></a>
+### Resources e prompts
+
+Além das ferramentas, o servidor publica o catálogo como resources do MCP, de modo que um cliente pode anexar um schema ou uma tabela à conversa por URI. Todos devolvem JSON e seguem os mesmos filtros de banco e o mesmo modo de acesso das ferramentas; expõem apenas metadados de catálogo, nunca linhas de tabelas.
+
+| URI | Conteúdo |
+|-----|----------|
+| `pgscope://databases` | Bancos que este servidor pode usar |
+| `pgscope://{database}/schemas` | Schemas de um banco |
+| `pgscope://{database}/{schema}/{object_type}` | Tabelas, views ou sequences de um schema (`object_type`: `table`, `view` ou `sequence`) |
+| `pgscope://{database}/{schema}/{object_type}/{name}` | Colunas, restrições e índices de um objeto |
+
+Clientes com suporte a autocompletar de argumentos recebem sugestões para `database`, `schema`, `object_type` e `name`.
+
+Três prompts iniciam investigações comuns com as ferramentas existentes: `health_review`, `diagnose_slow_database` e `tune_query` (recebe o `sql` a otimizar). Cada um aceita um `database` opcional.
+
+Limites:
+
+- No modo legado (banco único), o segmento `{database}` precisa ser o banco indicado em `DATABASE_URI`. Se a URI não indicar banco, só `pgscope://databases` pode ser lido.
+- Codifique caracteres especiais dos nomes com `%`. Alguns identificadores incomuns são recusados: nomes que começam com `/` ou `\`, nomes no formato `x:...` e `..`.
+- O nome do banco fica na posição de host da URI; um cliente que converta o host para minúsculas não consegue endereçar um banco com maiúsculas no nome.
+
+Na revisão 2026-07-28 do protocolo o servidor envia dicas de cache: as listas de ferramentas, prompts e resources podem ser reutilizadas por 5 minutos, e as leituras de resources por 60 segundos dentro do mesmo contexto de autorização.
+
 ## Projetos relacionados
 
 **Servidores MCP para Postgres**
