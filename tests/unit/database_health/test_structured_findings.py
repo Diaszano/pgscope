@@ -448,3 +448,21 @@ def test_analyze_db_health_description_lists_every_health_type():
     assert tool is not None
     for health_type in HealthType:
         assert f"- {health_type.value} - " in tool.description
+
+
+@pytest.mark.asyncio
+async def test_replication_visible_inactive_slot_warns_even_when_privilege_is_limited():
+    from psycopg.errors import InsufficientPrivilege
+
+    from pgscope.database_health.replication_calc import ReplicationCalc
+
+    driver = driver_returning(
+        [row(pg_is_in_recovery=False)],
+        [row(server_version_num=160000)],
+        [row(replication_lag=0)],
+        InsufficientPrivilege(),
+        [row(slot_name="stale", database="app", active=False)],
+    )
+    f = await ReplicationCalc(driver).replication_health_check()
+    assert f.metrics["inactive_slots"] == 1
+    assert f.status == "warning"

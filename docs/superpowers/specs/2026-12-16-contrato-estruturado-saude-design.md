@@ -72,7 +72,7 @@ Um tipo `HealthFinding` em `src/pgscope/database_health/`:
 Regra geral de `status`: ele reflete apenas julgamentos que o código já faz hoje, sem limiar novo. Casos em que o código atual não separa saudável de problemático:
 
 - **Replicação.** `warning` quando existe slot inativo (o código já os separa em `inactive_slots`); caso contrário `ok`. Lag não gera `warning` neste projeto, porque não há limiar definido.
-- **Replicação sem privilégio.** Onde `InsufficientPrivilege` é engolido e vira "No active replicas connected.", o achado sai `unavailable`. O `summary` não muda.
+- **Replicação sem privilégio.** Onde `InsufficientPrivilege` é engolido e vira "No active replicas connected.", o achado sai `unavailable`. Um slot inativo visível continua valendo `warning`, mesmo com privilégio limitado. O `summary` não muda.
 - **Buffer sem estatísticas.** "No index cache statistics available." (e o equivalente de tabelas) sai `unavailable`.
 - **Sequences.** `warning` se alguma sequence passou do limiar; senão `unavailable` se alguma teve o valor ilegível; senão `ok`.
 - **Índices pouco usados.** O estado vem da lista já filtrada: se só sobraram chaves primárias, `ok` com `items` vazio, mesmo que o texto atual imprima o cabeçalho.

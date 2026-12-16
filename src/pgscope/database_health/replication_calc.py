@@ -74,10 +74,10 @@ class ReplicationCalc:
 
         inactive = sum(1 for s in metrics.replication_slots if not s.active)
         # A swallowed InsufficientPrivilege marks the feature unsupported: the text reads "none", the status must not.
-        if False in self._feature_support.values():
-            status = "unavailable"
+        if inactive:
+            status = "warning"
         else:
-            status = "warning" if inactive else "ok"
+            status = "unavailable" if False in self._feature_support.values() else "ok"
         return make_finding(
             "replication.status",
             status,
