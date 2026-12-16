@@ -514,6 +514,9 @@ class SafeSqlDriver(SqlDriver):
         "pg_postmaster_start_time",  # Shows server start time
         # Recovery Information Functions (safe ones)
         "pg_is_in_recovery",
+        "pg_last_wal_receive_lsn",  # Read-only; used by the replication lag health check
+        "pg_last_wal_replay_lsn",
+        "pg_last_xact_replay_timestamp",
         # Hypopg functions
         "hypopg_create_index",
         "hypopg_reset",
