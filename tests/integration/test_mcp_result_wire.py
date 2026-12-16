@@ -127,6 +127,51 @@ async def test_restricted_database_tools_work_over_mcp_wire(multidb_postgres, mo
         await registry.close_all()
 
 
+@pytest.mark.asyncio
+async def test_health_report_is_structured_on_wire(multidb_postgres, monkeypatch):
+    from pgscope.database_health import HealthReport
+    from pgscope.database_health.findings import CHECKS
+
+    config = parse_database_config(
+        {
+            "DATABASE_URI": multidb_postgres.mcp_bootstrap_uri,
+            "DATABASE_AUTO_DISCOVER": "true",
+            "DATABASE_DEFAULT_DATABASE": "app_development",
+        },
+        None,
+        None,
+    )
+    registry = DatabaseRegistry(config, DatabaseCatalog(config))
+    await registry.start()
+    monkeypatch.setattr(app, "database_config", config)
+    monkeypatch.setattr(app, "registry", registry)
+    # Restricted mode rejects the replication lag query (pre-existing), so "all" is exercised unrestricted.
+    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.UNRESTRICTED)
+
+    wire_server = MCPServer("pgscope-health")
+    wire_server.add_tool(app.analyze_db_health)
+    try:
+        async with Client(wire_server) as client:
+            tool = (await client.list_tools()).tools[0]
+            assert tool.output_schema is not None
+            assert {"database", "status", "findings"} <= set(tool.output_schema["properties"])
+
+            health = await client.call_tool("analyze_db_health", {"health_type": "all"})
+            assert health.is_error is False, health.model_dump_json()
+            assert text_at(health.content).startswith("Invalid index check: [database-scoped: app_development] ")
+            report = HealthReport.model_validate(health.structured_content)
+            assert report.database == "app_development"
+            assert {f.check for f in report.findings} == set(CHECKS)
+            assert report.to_text() == text_at(health.content)
+
+            invalid = await client.call_tool("analyze_db_health", {"health_type": "nope"})
+            assert invalid.is_error is True
+            assert invalid.structured_content is not None
+            assert invalid.structured_content["error"]["code"] == "INVALID_HEALTH_TYPE"
+    finally:
+        await registry.close_all()
+
+
 def test_sdk_compatibility_pinned():
     lock_file = Path(__file__).parents[2] / "uv.lock"
     assert lock_file.exists(), "uv.lock must exist"

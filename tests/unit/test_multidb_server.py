@@ -670,6 +670,7 @@ async def test_index_tools_use_database_specific_driver(method):
 
 # --- Task 14: health and extension checks keep database context ---
 
+from pgscope.database_health.findings import build_report  # noqa: E402
 from pgscope.server import analyze_db_health  # noqa: E402
 from pgscope.sql import check_hypopg_installation_status  # noqa: E402
 from pgscope.sql.database_catalog import DatabaseConfigurationError  # noqa: E402
@@ -703,7 +704,7 @@ def _extension_driver(db: str, installed: bool, available: bool):
 @pytest.mark.asyncio
 async def test_health_uses_selected_database(discovery):
     with patch("pgscope.server.DatabaseHealthTool") as tool:
-        tool.return_value.health = AsyncMock(return_value="ok")
+        tool.return_value.health = AsyncMock(return_value=build_report("x", []))
         await analyze_db_health("index", "app_testing")
         await analyze_db_health("index")
     assert discovery.requested == ["app_testing", None]
@@ -721,7 +722,7 @@ async def test_health_legacy_positional_order():
             yield MagicMock()
 
         gsd.side_effect = fake
-        tool.return_value.health = AsyncMock(return_value="ok")
+        tool.return_value.health = AsyncMock(return_value=build_report("x", []))
         await analyze_db_health("index,vacuum")
     assert gsd.seen is None
     tool.return_value.health.assert_awaited_once_with(health_type="index,vacuum")
@@ -745,7 +746,7 @@ async def test_health_reports_expected_errors_as_error_response(exc, expected):
         yield  # pragma: no cover
 
     with patch("pgscope.server.get_sql_driver", boom):
-        text = text_at(await analyze_db_health("all", "x"))
+        text = text_at(cast(Any, await analyze_db_health("all", "x")))
     assert text == f"Error: {expected}"
     assert str(exc) not in text
 
@@ -778,7 +779,7 @@ async def test_replication_is_labeled_instance_wide():
         idx.return_value.duplicate_index_check = AsyncMock(return_value=make_finding("index.duplicate", "ok", "i"))
         idx.return_value.index_bloat = AsyncMock(return_value=make_finding("index.bloat", "ok", "i"))
         idx.return_value.unused_indexes = AsyncMock(return_value=make_finding("index.unused", "ok", "i"))
-        text = await tool.health("replication,index")
+        text = (await tool.health("replication,index")).to_text()
     assert "Replication health: [instance-wide] r" in text
     assert "Invalid index check: [database-scoped: db_a] i" in text
 
@@ -791,7 +792,7 @@ async def test_connection_health_scope_is_declared():
     tool = DatabaseHealthTool(_extension_driver("db_a", True, True))
     with patch("pgscope.database_health.database_health.ConnectionHealthCalc") as conn:
         conn.return_value.connection_health_check = AsyncMock(return_value=make_finding("connection.usage", "ok", "c"))
-        text = await tool.health("connection")
+        text = (await tool.health("connection")).to_text()
     assert "Connection health: [instance-wide] c" in text
 
 

@@ -91,5 +91,8 @@ def make_finding(
 
 
 def build_report(database: str, findings: list[HealthFinding]) -> HealthReport:
-    status: Status = max((f.status for f in findings), key=_SEVERITY.__getitem__, default="ok")
+    status: Status = "ok"
+    for finding in findings:
+        if _SEVERITY[finding.status] > _SEVERITY[status]:
+            status = finding.status
     return HealthReport(database=database, status=status, findings=findings)

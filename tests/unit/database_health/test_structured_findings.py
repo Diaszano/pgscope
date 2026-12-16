@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from pgscope.database_health.index_health_calc import IndexHealthCalc
+from tests.type_helpers import text_at
 
 MB = 1024 * 1024
 
@@ -385,3 +386,65 @@ async def test_replication_without_privilege_is_unavailable_with_unchanged_text(
     f = await ReplicationCalc(driver).replication_health_check()
     assert f.status == "unavailable"
     assert f.summary == "This is a primary database.\nNo active replicas connected.\n\nNo replication slots found."
+
+
+# --- report orchestration and MCP boundary ---
+
+
+@pytest.mark.asyncio
+async def test_repeated_health_types_yield_each_finding_once_in_fixed_order():
+    from unittest.mock import patch
+
+    from pgscope.database_health import DatabaseHealthTool
+    from pgscope.database_health.findings import make_finding
+
+    tool = DatabaseHealthTool(driver_returning([row(current_database="db_a")]))
+    with (
+        patch("pgscope.database_health.database_health.IndexHealthCalc") as idx,
+        patch("pgscope.database_health.database_health.VacuumHealthCalc") as vac,
+    ):
+        idx.return_value.invalid_index_check = AsyncMock(return_value=make_finding("index.invalid", "ok", "i"))
+        idx.return_value.duplicate_index_check = AsyncMock(return_value=make_finding("index.duplicate", "warning", "i"))
+        idx.return_value.index_bloat = AsyncMock(return_value=make_finding("index.bloat", "ok", "i"))
+        idx.return_value.unused_indexes = AsyncMock(return_value=make_finding("index.unused", "ok", "i"))
+        vac.return_value.transaction_id_danger_check = AsyncMock(return_value=make_finding("vacuum.wraparound", "ok", "v"))
+        report = await tool.health("vacuum, index, index")
+    assert [f.check for f in report.findings] == ["index.invalid", "index.duplicate", "index.bloat", "index.unused", "vacuum.wraparound"]
+    assert (report.database, report.status) == ("db_a", "warning")
+
+
+@pytest.mark.asyncio
+async def test_analyze_db_health_returns_text_and_structured_report():
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    import mcp.types as types
+
+    from pgscope.database_health import HealthReport
+    from pgscope.server import analyze_db_health
+
+    driver = driver_returning([row(current_database="db_a")], [row(total=91, idle=2, capacity=95)])
+
+    @asynccontextmanager
+    async def fake_driver(database=None):
+        yield driver
+
+    with patch("pgscope.server.get_sql_driver", fake_driver):
+        result: Any = await analyze_db_health("connection")
+    assert isinstance(result, types.CallToolResult)
+    assert result.is_error is False
+    assert text_at(result.content) == "Connection health: [instance-wide] High connection usage: 91/95 clients (95.8%), 2 idle in transaction\n"
+    report = HealthReport.model_validate(result.structured_content)
+    assert (report.database, report.status) == ("db_a", "warning")
+    assert report.findings[0].metrics["clients"] == 91
+    assert "result" not in result.structured_content
+
+
+def test_analyze_db_health_description_lists_every_health_type():
+    from pgscope.database_health import HealthType
+    from pgscope.server import mcp
+
+    tool = mcp._tool_manager.get_tool("analyze_db_health")
+    assert tool is not None
+    for health_type in HealthType:
+        assert f"- {health_type.value} - " in tool.description

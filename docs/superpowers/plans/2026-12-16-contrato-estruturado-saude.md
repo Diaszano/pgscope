@@ -51,35 +51,53 @@
 from decimal import Decimal
 from pgscope.database_health.findings import MAX_ITEMS, build_report, make_finding
 
+
 def test_make_finding_fills_type_and_scope_from_check():
     f = make_finding("connection.usage", "ok", "s")
     assert (f.health_type, f.scope) == ("connection", "instance")
     assert make_finding("index.bloat", "ok", "s").scope == "database"
+
 
 def test_items_are_capped_and_count_stays_real():
     f = make_finding("index.unused", "warning", "long text", metrics={"count": 250}, items=[{"index": f"i{n}"} for n in range(250)])
     assert len(f.items) == MAX_ITEMS and f.truncated is True
     assert f.metrics["count"] == 250 and f.summary == "long text"
 
+
 def test_decimal_becomes_json_number():
     f = make_finding("buffer.index_hit_rate", "ok", "s", metrics={"hit_rate_percent": Decimal("99.5")}, items=[{"n": Decimal("3")}])
     dumped = f.model_dump(mode="json")
     assert dumped["metrics"]["hit_rate_percent"] == 99.5 and dumped["items"][0]["n"] == 3
 
+
 def test_report_status_is_worst_finding():
-    r = build_report("db", [make_finding("buffer.index_hit_rate", "unavailable", "a"), make_finding("locks.blocking", "warning", "b"), make_finding("index.invalid", "ok", "c")])
+    r = build_report(
+        "db",
+        [
+            make_finding("buffer.index_hit_rate", "unavailable", "a"),
+            make_finding("locks.blocking", "warning", "b"),
+            make_finding("index.invalid", "ok", "c"),
+        ],
+    )
     assert r.status == "warning"
-    assert build_report("db", [make_finding("index.invalid", "ok", "c"), make_finding("buffer.index_hit_rate", "unavailable", "a")]).status == "unavailable"
+    assert (
+        build_report("db", [make_finding("index.invalid", "ok", "c"), make_finding("buffer.index_hit_rate", "unavailable", "a")]).status
+        == "unavailable"
+    )
+
 
 def test_to_text_matches_current_format():
     r = build_report("app", [make_finding("index.invalid", "ok", "No invalid indexes found."), make_finding("replication.status", "ok", "r")])
     assert r.to_text() == "Invalid index check: [database-scoped: app] No invalid indexes found.\nReplication health: [instance-wide] r\n"
 
+
 def test_empty_report_text():
     assert build_report("app", []).to_text() == "No health checks were performed."
 
+
 def test_unknown_check_is_rejected():
     import pytest
+
     with pytest.raises(KeyError):
         make_finding("nope.nope", "ok", "s")
 ```
