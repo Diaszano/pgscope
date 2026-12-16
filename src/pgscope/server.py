@@ -520,6 +520,16 @@ async def fetch_query_page(cursor: str, page_size: Annotated[int | None, Field(s
         return format_exception_response("fetch_query_page", e)
 
 
+async def _report_analysis_done(ctx: Context | None, index_tuning: Any) -> None:
+    total = getattr(index_tuning, "max_runtime_seconds", 0)
+    if ctx is None or total <= 0:
+        return
+    try:
+        await ctx.report_progress(total, total, "Analysis complete")
+    except Exception:
+        logger.debug("Progress notification failed", exc_info=True)
+
+
 @mcp.tool(
     description="Analyze frequently executed queries in the database and recommend optimal indexes",
     annotations=ToolAnnotations(
@@ -532,6 +542,7 @@ async def analyze_workload_indexes(
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
+    ctx: Context | None = None,
 ) -> ResponseType:
     """Analyze frequently executed queries in the database and recommend optimal indexes."""
     try:
@@ -544,11 +555,12 @@ async def analyze_workload_indexes(
             if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
             if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver)
+                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             else:
                 index_tuning = LLMOptimizerTool(sql_driver)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_workload(max_index_size_mb=max_index_size_mb)
+            await _report_analysis_done(ctx, index_tuning)
             return format_text_response(result)
     except Exception as e:
         return format_exception_response("analyze_workload_indexes", e)
@@ -567,6 +579,7 @@ async def analyze_query_indexes(
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
+    ctx: Context | None = None,
 ) -> ResponseType:
     """Analyze a list of SQL queries and recommend optimal indexes."""
     if len(queries) == 0:
@@ -584,11 +597,12 @@ async def analyze_query_indexes(
             if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
             if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver)
+                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             else:
                 index_tuning = LLMOptimizerTool(sql_driver)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_queries(queries=queries, max_index_size_mb=max_index_size_mb)
+            await _report_analysis_done(ctx, index_tuning)
             return format_text_response(result)
     except Exception as e:
         return format_exception_response("analyze_query_indexes", e)

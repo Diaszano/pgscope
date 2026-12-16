@@ -1,5 +1,7 @@
 import logging
 import time
+from collections.abc import Awaitable
+from collections.abc import Callable
 from itertools import combinations
 from typing import Any
 from typing import override
@@ -36,6 +38,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         seed_columns_count: int = 3,  # how many single-col seeds to pick
         pareto_alpha: float = 2.0,
         min_time_improvement: float = 0.1,
+        progress: Callable[[float, float | None, str], Awaitable[None]] | None = None,
     ):
         """
         :param sql_driver: Database access
@@ -46,6 +49,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         :param seed_columns_count: how many top single-column indexes to pick as seeds
         :param pareto_alpha: stop when relative improvement falls below this threshold
         :param min_time_improvement: stop when relative improvement falls below this threshold
+        :param progress: optional async callback(progress, total, message) for the caller's progress display
         """
         super().__init__(sql_driver)
         self.budget_mb = budget_mb
@@ -56,6 +60,22 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         self._analysis_start_time = 0.0
         self.pareto_alpha = pareto_alpha
         self.min_time_improvement = min_time_improvement
+        self._progress = progress
+        self._last_progress = 0.0
+
+    async def _report(self, message: str) -> None:
+        """Tell the caller where the analysis is. The search is bounded by time, so progress is elapsed time over the budget."""
+        if self._progress is None:
+            return
+        total = float(self.max_runtime_seconds) if self.max_runtime_seconds > 0 else None
+        elapsed = time.time() - self._analysis_start_time
+        if total is not None:
+            elapsed = min(elapsed, total * 0.99)  # the budget is soft; only the caller knows when the work is really done
+        self._last_progress = max(self._last_progress, elapsed)
+        try:
+            await self._progress(self._last_progress, total, message)
+        except Exception:
+            logger.debug("Progress notification failed", exc_info=True)
 
     def _check_time(self) -> bool:
         """Return True if we have exceeded max_runtime_seconds."""
@@ -74,7 +94,9 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         logger.debug("Existing indexes: %d", len(existing_index_defs))
 
         # generate initial candidates
+        await self._report("Generating index candidates")
         all_candidates = await self.generate_candidates(query_weights, existing_index_defs)
+        await self._report(f"Evaluating {len(all_candidates)} candidates")
 
         self.dta_trace(f"All candidates ({len(all_candidates)}): {candidate_str(all_candidates)}")
 
@@ -234,6 +256,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         iteration = 1
 
         while True:
+            await self._report(f"Round {iteration}: {len(added_indexes)} indexes selected")
             self.dta_trace(f"\n[ITERATION {iteration}] Evaluating candidates")
             best_index = None
             best_time = current_time

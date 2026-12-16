@@ -773,6 +773,29 @@ O modo Restricted é limitado a operações somente leitura, e limitamos o tempo
 Podemos adicionar medidas no futuro para garantir que o modo Restricted seja seguro para uso com bancos de dados de produção.
 
 
+### Confirmação antes de SQL destrutivo
+
+No modo irrestrito, `execute_sql` e `explain_query` com `analyze=true` pedem confirmação ao usuário antes de rodar um comando que não tem volta, quando o cliente suporta elicitation do MCP. A pergunta diz o motivo e mostra o comando; qualquer resposta que não seja um sim explícito devolve `CONFIRMATION_DECLINED` e nada é executado.
+
+Um comando gera a pergunta quando contém um `DROP` de qualquer tipo, `TRUNCATE`, `DELETE` ou `UPDATE` sem `WHERE`, ou `ALTER TABLE ... DROP COLUMN`, inclusive dentro de uma CTE, de `COPY (...)`, de `EXPLAIN ANALYZE` ou num comando posterior de uma chamada com vários comandos.
+
+`DATABASE_CONFIRM_DESTRUCTIVE` decide o que acontece quando o cliente não consegue mostrar a pergunta:
+
+| Valor | Cliente suporta elicitation | Cliente não suporta |
+|-------|-----------------------------|---------------------|
+| `when_supported` (padrão) | pergunta | executa, como antes |
+| `required` | pergunta | recusa com `CONFIRMATION_UNAVAILABLE` |
+
+Isso protege contra um engano do modelo; não é uma barreira de segurança. Para isso use o modo restrito e um papel do PostgreSQL com o mínimo de privilégios. Limites conhecidos:
+
+- Não são inspecionados: blocos `DO`, corpos de função, SQL dinâmico e funções que apagam dados.
+- Não são tratados como destrutivos: `DELETE`/`UPDATE` com um `WHERE` que não filtra nada (`WHERE true`), `MERGE`, `ALTER COLUMN TYPE`, `DROP CONSTRAINT`, `DETACH PARTITION`, `REINDEX`, `VACUUM FULL`, `CLUSTER`, `CREATE OR REPLACE`, `COPY ... FROM`, `REVOKE`, `ALTER ROLE/DATABASE/SYSTEM`, `REASSIGN OWNED`.
+- SQL que o analisador embutido não consegue ler é enviado ao banco sem pergunta.
+- Com os limites de consulta ou a paginação ligados, `execute_sql` só aceita um único `SELECT`, então não há o que confirmar.
+- Na revisão 2026-07-28 do protocolo a resposta fica presa à chamada exata por 10 minutos. Se o servidor reiniciar, se a repetição cair em outra réplica ou se o usuário demorar mais, a confirmação falha sem executar nada e o comando precisa ser pedido de novo. Dentro desses 10 minutos o programa cliente pode repetir uma chamada aceita com os mesmos argumentos.
+
+As ferramentas de análise de índices (`analyze_workload_indexes`, `analyze_query_indexes`) enviam notificações de progresso enquanto rodam: tempo decorrido sobre o limite de 30 segundos, com o estágio atual.
+
 ## Desenvolvimento do pgscope
 
 As instruções abaixo são para desenvolvedores que querem trabalhar no pgscope, ou para usuários que preferem instalar o pgscope a partir do código-fonte.
