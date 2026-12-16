@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [0.11.0](https://github.com/Diaszano/pgscope/compare/v0.10.0...v0.11.0) (2026-12-16)
+
+
+### Features
+
+* confirm destructive sql and report index analysis progress ([#73](https://github.com/Diaszano/pgscope/issues/73)) ([99e6205](https://github.com/Diaszano/pgscope/commit/99e6205ad1b4370523531a5ec7ea4dd1d944e959))
+
 ## [0.10.0](https://github.com/Diaszano/pgscope/compare/v0.9.0...v0.10.0) (2026-12-16)
 
 
