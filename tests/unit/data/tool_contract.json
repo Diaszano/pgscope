@@ -1,0 +1,519 @@
+[
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "List Databases"
+  },
+  "description": "List the databases this server can use, with the default, connection state and whether the catalog is stale. Never opens connections. Pass refresh=true to re-query the catalog.",
+  "inputSchema": {
+   "properties": {
+    "refresh": {
+     "default": false,
+     "description": "Force a new catalog query",
+     "title": "Refresh",
+     "type": "boolean"
+    }
+   },
+   "title": "list_databasesArguments",
+   "type": "object"
+  },
+  "name": "list_databases"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "List Schemas"
+  },
+  "description": "List all schemas in the database",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    }
+   },
+   "title": "list_schemasArguments",
+   "type": "object"
+  },
+  "name": "list_schemas"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "List Objects"
+  },
+  "description": "List objects in a schema",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "object_type": {
+     "default": "table",
+     "description": "Object type: 'table', 'view', 'sequence', or 'extension'",
+     "title": "Object Type",
+     "type": "string"
+    },
+    "schema_name": {
+     "description": "Schema name",
+     "title": "Schema Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "schema_name"
+   ],
+   "title": "list_objectsArguments",
+   "type": "object"
+  },
+  "name": "list_objects"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Get Object Details"
+  },
+  "description": "Show detailed information about a database object",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "object_name": {
+     "description": "Object name",
+     "title": "Object Name",
+     "type": "string"
+    },
+    "object_type": {
+     "default": "table",
+     "description": "Object type: 'table', 'view', 'sequence', or 'extension'",
+     "title": "Object Type",
+     "type": "string"
+    },
+    "schema_name": {
+     "description": "Schema name",
+     "title": "Schema Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "schema_name",
+    "object_name"
+   ],
+   "title": "get_object_detailsArguments",
+   "type": "object"
+  },
+  "name": "get_object_details"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Explain Query"
+  },
+  "description": "Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
+  "inputSchema": {
+   "properties": {
+    "analyze": {
+     "default": false,
+     "description": "When True, actually runs the query to show real execution statistics instead of estimates. Takes longer but provides more accurate information.",
+     "title": "Analyze",
+     "type": "boolean"
+    },
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "hypothetical_indexes": {
+     "default": [],
+     "description": "A list of hypothetical indexes to simulate. Each index must be a dictionary with these keys:\n    - 'table': The table name to add the index to (e.g., 'users')\n    - 'columns': List of column names to include in the index (e.g., ['email'] or ['last_name', 'first_name'])\n    - 'using': Optional index method (default: 'btree', other options include 'hash', 'gist', etc.)\n\nExamples: [\n    {\"table\": \"users\", \"columns\": [\"email\"], \"using\": \"btree\"},\n    {\"table\": \"orders\", \"columns\": [\"user_id\", \"created_at\"]}\n]\nIf there is no hypothetical index, you can pass an empty list.",
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "title": "Hypothetical Indexes",
+     "type": "array"
+    },
+    "sql": {
+     "description": "SQL query to explain",
+     "title": "Sql",
+     "type": "string"
+    }
+   },
+   "required": [
+    "sql"
+   ],
+   "title": "explain_queryArguments",
+   "type": "object"
+  },
+  "name": "explain_query"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Fetch Query Page"
+  },
+  "description": "Fetch the next page of a query using its cursor; only the page size can change.",
+  "inputSchema": {
+   "properties": {
+    "cursor": {
+     "title": "Cursor",
+     "type": "string"
+    },
+    "page_size": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Page Size"
+    }
+   },
+   "required": [
+    "cursor"
+   ],
+   "title": "fetch_query_pageArguments",
+   "type": "object"
+  },
+  "name": "fetch_query_page"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Analyze Workload Indexes"
+  },
+  "description": "Analyze frequently executed queries in the database and recommend optimal indexes",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "max_index_size_mb": {
+     "default": 10000,
+     "description": "Max index size in MB",
+     "title": "Max Index Size Mb",
+     "type": "integer"
+    },
+    "method": {
+     "default": "dta",
+     "description": "Method to use for analysis",
+     "enum": [
+      "dta",
+      "llm"
+     ],
+     "title": "Method",
+     "type": "string"
+    }
+   },
+   "title": "analyze_workload_indexesArguments",
+   "type": "object"
+  },
+  "name": "analyze_workload_indexes"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Analyze Query Indexes"
+  },
+  "description": "Analyze a list of (up to 10) SQL queries and recommend optimal indexes",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "max_index_size_mb": {
+     "default": 10000,
+     "description": "Max index size in MB",
+     "title": "Max Index Size Mb",
+     "type": "integer"
+    },
+    "method": {
+     "default": "dta",
+     "description": "Method to use for analysis",
+     "enum": [
+      "dta",
+      "llm"
+     ],
+     "title": "Method",
+     "type": "string"
+    },
+    "queries": {
+     "description": "List of Query strings to analyze",
+     "items": {
+      "type": "string"
+     },
+     "title": "Queries",
+     "type": "array"
+    }
+   },
+   "required": [
+    "queries"
+   ],
+   "title": "analyze_query_indexesArguments",
+   "type": "object"
+  },
+  "name": "analyze_query_indexes"
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Analyze Database Health"
+  },
+  "description": "Analyzes database health. Here are the available health checks:\n- index - checks for invalid, duplicate, and bloated indexes\n- connection - checks the number of connection and their utilization\n- vacuum - checks vacuum health for transaction id wraparound\n- sequence - checks sequences at risk of exceeding their maximum value\n- replication - checks replication health including lag and slots\n- buffer - checks for buffer cache hit rates for indexes and tables\n- constraint - checks for invalid constraints\n- locks - checks for sessions blocked by other sessions\n- all - runs all checks\nYou can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\nThe structured result carries an overall status and one typed finding per check (status, metrics, affected items).",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "health_type": {
+     "default": "all",
+     "description": "Optional. Valid values are: all, buffer, connection, constraint, index, locks, replication, sequence, vacuum.",
+     "title": "Health Type",
+     "type": "string"
+    }
+   },
+   "title": "analyze_db_healthArguments",
+   "type": "object"
+  },
+  "name": "analyze_db_health",
+  "outputSchema": {
+   "$defs": {
+    "HealthFinding": {
+     "properties": {
+      "check": {
+       "title": "Check",
+       "type": "string"
+      },
+      "health_type": {
+       "title": "Health Type",
+       "type": "string"
+      },
+      "items": {
+       "items": {
+        "additionalProperties": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "integer"
+          },
+          {
+           "type": "number"
+          },
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "type": "object"
+       },
+       "title": "Items",
+       "type": "array"
+      },
+      "metrics": {
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "integer"
+         },
+         {
+          "type": "number"
+         },
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "title": "Metrics",
+       "type": "object"
+      },
+      "scope": {
+       "enum": [
+        "database",
+        "instance"
+       ],
+       "title": "Scope",
+       "type": "string"
+      },
+      "status": {
+       "enum": [
+        "ok",
+        "warning",
+        "unavailable"
+       ],
+       "title": "Status",
+       "type": "string"
+      },
+      "summary": {
+       "title": "Summary",
+       "type": "string"
+      },
+      "truncated": {
+       "default": false,
+       "title": "Truncated",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "check",
+      "health_type",
+      "scope",
+      "status",
+      "summary"
+     ],
+     "title": "HealthFinding",
+     "type": "object"
+    }
+   },
+   "properties": {
+    "database": {
+     "title": "Database",
+     "type": "string"
+    },
+    "findings": {
+     "items": {
+      "$ref": "#/$defs/HealthFinding"
+     },
+     "title": "Findings",
+     "type": "array"
+    },
+    "status": {
+     "enum": [
+      "ok",
+      "warning",
+      "unavailable"
+     ],
+     "title": "Status",
+     "type": "string"
+    }
+   },
+   "required": [
+    "database",
+    "status",
+    "findings"
+   ],
+   "title": "HealthReport",
+   "type": "object"
+  }
+ },
+ {
+  "annotations": {
+   "readOnlyHint": true,
+   "title": "Get Top Queries"
+  },
+  "description": "Reports the slowest or most resource-intensive queries using data from the 'pg_stat_statements' extension.",
+  "inputSchema": {
+   "properties": {
+    "database": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Database to use; omit for the default database",
+     "title": "Database"
+    },
+    "limit": {
+     "default": 10,
+     "description": "Number of queries to return when ranking based on mean_time or total_time",
+     "title": "Limit",
+     "type": "integer"
+    },
+    "sort_by": {
+     "default": "resources",
+     "description": "Ranking criteria: 'total_time' for total execution time or 'mean_time' for mean execution time per call, or 'resources' for resource-intensive queries",
+     "title": "Sort By",
+     "type": "string"
+    }
+   },
+   "title": "get_top_queriesArguments",
+   "type": "object"
+  },
+  "name": "get_top_queries"
+ }
+]
