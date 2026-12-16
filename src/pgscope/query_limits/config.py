@@ -1,5 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
+from typing import cast
 
 
 @dataclass(frozen=True)
@@ -11,6 +13,8 @@ class QueryBudgetConfig:
     hard_timeout_seconds: int = 60
     max_result_bytes: int = 2097152
     max_concurrency: int = 4
+    # What a destructive statement does when the client cannot show a confirmation: run it, or refuse it.
+    confirm_destructive: Literal["when_supported", "required"] = "when_supported"
 
 
 def parse_query_budget_config(env: Mapping[str, str]) -> QueryBudgetConfig:
@@ -27,6 +31,9 @@ def parse_query_budget_config(env: Mapping[str, str]) -> QueryBudgetConfig:
     if not isinstance(raw_enabled, str) or raw_enabled.lower() not in {"true", "false", "1", "0", "yes", "no"}:
         raise ValueError("DATABASE_QUERY_GUARDRAILS_ENABLED must be a boolean")
     enabled = raw_enabled.lower() in {"true", "1", "yes"}
+    confirm = env.get("DATABASE_CONFIRM_DESTRUCTIVE", "when_supported")
+    if not isinstance(confirm, str) or confirm.lower() not in {"when_supported", "required"}:
+        raise ValueError("DATABASE_CONFIRM_DESTRUCTIVE must be 'when_supported' or 'required'")
     hard_rows = positive_int("DATABASE_QUERY_HARD_MAX_ROWS", 5000, 10_000_000)
     default_rows = positive_int("DATABASE_QUERY_DEFAULT_MAX_ROWS", 200, 10_000_000)
     hard_timeout = positive_int("DATABASE_QUERY_HARD_TIMEOUT_SECONDS", 60, 3600)
@@ -44,4 +51,5 @@ def parse_query_budget_config(env: Mapping[str, str]) -> QueryBudgetConfig:
         hard_timeout_seconds=hard_timeout,
         max_result_bytes=positive_int("DATABASE_QUERY_MAX_RESULT_BYTES", 2097152, 67_108_864),
         max_concurrency=positive_int("DATABASE_QUERY_MAX_CONCURRENCY", 4, 256),
+        confirm_destructive=cast(Literal["when_supported", "required"], confirm.lower()),
     )
