@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [0.10.0](https://github.com/Diaszano/pgscope/compare/v0.9.0...v0.10.0) (2026-12-16)
+
+
+### Features
+
+* add catalog resources, prompts and cache hints ([#72](https://github.com/Diaszano/pgscope/issues/72)) ([4dfe9df](https://github.com/Diaszano/pgscope/commit/4dfe9dfcf2adad4df62decd896a88eb776771a6f))
+
 ## [0.9.0](https://github.com/Diaszano/pgscope/compare/v0.8.0...v0.9.0) (2026-12-16)
 
 
