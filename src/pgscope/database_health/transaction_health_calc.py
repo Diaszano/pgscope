@@ -25,16 +25,17 @@ class TransactionHealthCalc:
 
     async def long_running_check(self) -> HealthFinding:
         # Without pg_read_all_stats other users' sessions come back with NULL state and backend_type instead of an error.
+        # Background workers (autovacuum) have no user and are not sessions, so they are left out of the hidden count.
         rows = await self.sql_driver.execute_query("""
             SELECT a.pid, a.state, a.usename, a.application_name,
                    EXTRACT(EPOCH FROM now() - a.xact_start) AS xact_seconds,
                    EXTRACT(EPOCH FROM now() - a.state_change) AS state_seconds,
-                   (a.state IS NULL AND a.backend_type IS NULL) AS hidden
+                   (a.state IS NULL AND a.backend_type IS NULL AND a.usesysid IS NOT NULL) AS hidden
             FROM pg_catalog.pg_stat_activity a
             WHERE a.datname = current_database()
               AND a.pid <> pg_backend_pid()
               AND ((a.backend_type = 'client backend' AND a.xact_start IS NOT NULL)
-                   OR (a.state IS NULL AND a.backend_type IS NULL))
+                   OR (a.state IS NULL AND a.backend_type IS NULL AND a.usesysid IS NOT NULL))
             ORDER BY a.xact_start ASC NULLS LAST, a.pid
         """)
         sessions = [r.cells for r in rows or []]
@@ -85,6 +86,7 @@ class TransactionHealthCalc:
     async def xmin_holders_check(self) -> HealthFinding:
         try:
             prepared = await self.sql_driver.execute_query("""
+                -- xmin_age is the age of the prepared transaction's own xid, a lower bound on what it holds back
                 SELECT gid, database, age(transaction) AS xmin_age,
                        EXTRACT(EPOCH FROM now() - prepared) AS age_seconds
                 FROM pg_catalog.pg_prepared_xacts

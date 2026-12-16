@@ -42,7 +42,7 @@ class CheckpointHealthCalc:
         high = requested_percent is not None and total >= self.min_checkpoints and requested_percent >= self.requested_warning_percent
 
         share = "" if requested_percent is None else f" ({requested_percent:.1f}% requested)"
-        summary = f"Checkpoints: {c['timed']} timed, {c['requested']} requested{share} since {reset or 'statistics were last reset (unknown)'}."
+        summary = f"Checkpoints: {c['timed']} timed, {c['requested']} requested{share} since {reset or 'statistics were created (never reset)'}."
         if high:
             summary += " Checkpoints are often forced by WAL volume; consider raising max_wal_size."
         return make_finding(

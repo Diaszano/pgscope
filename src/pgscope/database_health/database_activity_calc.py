@@ -39,7 +39,7 @@ class DatabaseActivityCalc:
         )
         summary = (
             f"{d['deadlocks']} deadlocks, {d['temp_files']} temp files ({d['temp_bytes']} bytes), "
-            f"{rollbacks} since statistics were last reset ({reset or 'unknown'})."
+            f"{rollbacks} since statistics were {f'last reset ({reset})' if reset else 'created (never reset)'}."
         )
         if failures:
             summary = f"Data checksum failures detected: {failures}. " + summary

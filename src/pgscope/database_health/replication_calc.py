@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 
 from psycopg.errors import InsufficientPrivilege
@@ -24,8 +25,15 @@ class ReplicationMetrics:
 
 
 class ReplicationCalc:
-    def __init__(self, sql_driver: SqlDriver, lag_warning_seconds: float = 60, lag_critical_seconds: float = 600):
+    def __init__(
+        self,
+        sql_driver: SqlDriver,
+        lag_warning_seconds: float = 60,
+        lag_critical_seconds: float = 600,
+        lag_recheck_seconds: float = 1.0,
+    ):
         self.sql_driver = sql_driver
+        self.lag_recheck_seconds = lag_recheck_seconds
         self.lag_warning_seconds = lag_warning_seconds
         self.lag_critical_seconds = lag_critical_seconds
         self._server_version: int | None = None
@@ -81,6 +89,13 @@ class ReplicationCalc:
         # A swallowed InsufficientPrivilege marks the feature unsupported: the text reads "none", the status must not.
         # Without a streaming receiver the replay delay grows while the primary is idle, so it cannot judge health.
         lag = metrics.replication_lag_seconds if streaming else None
+        confirmed = None
+        if lag is not None and lag >= self.lag_warning_seconds:
+            # The value is time since the last replayed commit: after an idle primary, one fresh commit looks like
+            # a long lag until it is replayed. A second sample tells a standby that is behind from one catching up.
+            await asyncio.sleep(self.lag_recheck_seconds)
+            confirmed = await self._get_replication_lag()
+            lag = min(lag, confirmed) if confirmed is not None else None
         status: Status
         if lag is not None and lag >= self.lag_critical_seconds:
             status = "critical"
@@ -103,6 +118,7 @@ class ReplicationCalc:
                 "senders_visible": self._feature_supported("replicating"),
                 "lag_warning_seconds": self.lag_warning_seconds,
                 "lag_critical_seconds": self.lag_critical_seconds,
+                "lag_confirmed_seconds": confirmed,
             },
             items=[{"slot_name": s.slot_name, "database": s.database, "active": s.active} for s in metrics.replication_slots],
         )

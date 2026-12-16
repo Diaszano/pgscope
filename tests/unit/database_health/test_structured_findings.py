@@ -333,11 +333,14 @@ async def test_sequence_healthy_or_absent_is_ok():
     assert (none.status, none.summary) == ("ok", "No sequences found in the database.")
 
 
-def replication_calc(*, is_replica: bool, lag: float | None, replicating: bool, slots: list[Any], receiver: list[Any] | None = None):
+def replication_calc(
+    *, is_replica: bool, lag: float | None, replicating: bool, slots: list[Any], receiver: list[Any] | None = None, recheck_lag: float | None = -1
+):
     from pgscope.database_health.replication_calc import ReplicationCalc
     from pgscope.database_health.replication_calc import ReplicationMetrics
 
-    calc = ReplicationCalc(driver_returning(receiver or []))
+    calc = ReplicationCalc(driver_returning(receiver or []), lag_recheck_seconds=0)
+    calc._get_replication_lag = AsyncMock(return_value=lag if recheck_lag == -1 else recheck_lag)  # type: ignore[method-assign]
     calc._get_replication_metrics = AsyncMock(return_value=ReplicationMetrics(is_replica, lag, replicating, slots))  # type: ignore[method-assign]
     return calc
 
@@ -359,6 +362,7 @@ async def test_replication_inactive_slot_warns():
         "senders_visible": True,
         "lag_warning_seconds": 60,
         "lag_critical_seconds": 600,
+        "lag_confirmed_seconds": None,
     }
     assert f.items == [
         {"slot_name": "live", "database": "app", "active": True},
@@ -522,3 +526,29 @@ async def test_wraparound_critical_threshold(left, expected):
         "Tables approaching transaction ID wraparound:\n"
         f"Table 'public.old' has {left:,} transactions remaining before wraparound (threshold: 10,000,000)"
     )
+
+
+@pytest.mark.asyncio
+async def test_lag_that_clears_on_recheck_does_not_alarm():
+    # After an idle period the first new commit makes "time since last replayed commit" look like a long lag.
+    calc = replication_calc(is_replica=True, lag=700, replicating=False, slots=[], receiver=STREAMING, recheck_lag=0)
+    f = await calc.replication_health_check()
+    assert f.status == "ok"
+    assert (f.metrics["lag_seconds"], f.metrics["lag_confirmed_seconds"]) == (700, 0)
+    assert "Replication lag: 700.0 seconds" in f.summary
+
+
+@pytest.mark.asyncio
+async def test_lag_status_uses_the_smaller_of_two_samples():
+    calc = replication_calc(is_replica=True, lag=700, replicating=False, slots=[], receiver=STREAMING, recheck_lag=90)
+    f = await calc.replication_health_check()
+    assert f.status == "warning"
+    assert f.metrics["lag_confirmed_seconds"] == 90
+
+
+@pytest.mark.asyncio
+async def test_small_lag_is_not_rechecked():
+    calc = replication_calc(is_replica=True, lag=5, replicating=False, slots=[], receiver=STREAMING)
+    f = await calc.replication_health_check()
+    assert f.metrics["lag_confirmed_seconds"] is None
+    calc._get_replication_lag.assert_not_awaited()  # type: ignore[attr-defined]

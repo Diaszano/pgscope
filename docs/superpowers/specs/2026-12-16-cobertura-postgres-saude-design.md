@@ -68,7 +68,7 @@ Os limiares e nomes abaixo são propostas deste documento, não pedidos do dono 
 | `replication.status`, só em réplica | lag ≥ 60 s | lag ≥ 600 s |
 | `vacuum.wraparound` | como hoje (< 10.000.000 transações restantes) | alguma tabela com < 5.000.000 restantes |
 
-O lag só afeta o estado quando existe receptor de WAL em streaming (`pg_stat_wal_receiver` com linha). Em recuperação só por arquivo o valor cresce enquanto a primária está ociosa, então ele continua aparecendo no texto e em `metrics`, sem alterar o estado. Em replicação, slot inativo continua `warning`; `critical` por lag prevalece. Os limiares entram em `metrics` (`lag_warning_seconds`, `lag_critical_seconds`, `critical_threshold`).
+O lag só afeta o estado quando existe receptor de WAL em streaming (`pg_stat_wal_receiver` com linha). Como o valor mede o tempo desde o último commit reproduzido, um lag acima do limiar é medido de novo após 1 s e o estado usa o menor dos dois; assim um commit isolado depois de um período ocioso não vira alerta. Em recuperação só por arquivo o valor cresce enquanto a primária está ociosa, então ele continua aparecendo no texto e em `metrics`, sem alterar o estado. Em replicação, slot inativo continua `warning`; `critical` por lag prevalece. Os limiares entram em `metrics` (`lag_warning_seconds`, `lag_critical_seconds`, `critical_threshold`).
 
 **Tipos novos.** `HealthType` ganha os quatro valores; todos entram em `all`, depois dos atuais, nesta ordem.
 
@@ -89,7 +89,7 @@ O lag só afeta o estado quando existe receptor de WAL em streaming (`pg_stat_wa
 
 `transactions.xmin_holders`
 - Lista o que segura o horizonte de `xmin` além das sessões: transações preparadas e slots de replicação com `xmin` ou `catalog_xmin`.
-- `warning` se existe transação preparada com mais de 3600 s, ou slot inativo segurando `xmin`. Caso contrário `ok`. Não há limiar em número de XIDs, porque o valor certo depende da carga.
+- `warning` se existe transação preparada com 3600 s ou mais, ou slot inativo segurando `xmin`. Caso contrário `ok`. Não há limiar em número de XIDs, porque o valor certo depende da carga.
 - `items`: `kind` (`prepared` ou `slot`), `name`, `database`, `xmin_age` (em XIDs), `active` (slots) e `age_seconds` (preparadas).
 - `metrics`: `prepared_count`, `slot_count`, `oldest_xmin_age`.
 

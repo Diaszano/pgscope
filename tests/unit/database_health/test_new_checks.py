@@ -252,7 +252,7 @@ async def test_missing_stats_reset_is_reported_as_unknown():
     f = await activity([db_row(stats_reset=None, seconds_since_reset=None)])
     assert f.metrics["stats_reset"] is None
     assert f.metrics["seconds_since_reset"] is None
-    assert "since statistics were last reset (unknown)" in f.summary
+    assert f.summary.endswith("since statistics were created (never reset).")
 
 
 @pytest.mark.asyncio
@@ -311,10 +311,33 @@ async def test_zero_checkpoints_has_no_percentage():
     f, _ = await checkpoints(160000, [cp_row(0, 0, stats_reset=None, seconds_since_reset=None)])
     assert f.status == "ok"
     assert f.metrics["requested_percent"] is None
-    assert f.summary == "Checkpoints: 0 timed, 0 requested since statistics were last reset (unknown)."
+    assert f.summary == "Checkpoints: 0 timed, 0 requested since statistics were created (never reset)."
 
 
 @pytest.mark.asyncio
 async def test_checkpoint_stats_unavailable():
     f, _ = await checkpoints(160000, InsufficientPrivilege())
     assert f.status == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_hidden_sessions_exclude_background_workers():
+    from pgscope.database_health.transaction_health_calc import TransactionHealthCalc
+
+    driver = driver_returning([])
+    await TransactionHealthCalc(driver).long_running_check()
+    # Autovacuum and other workers have no user; without this they look like masked client sessions.
+    assert driver.execute_query.await_args.args[0].count("a.usesysid IS NOT NULL") == 2
+
+
+@pytest.mark.asyncio
+async def test_dead_tuple_text_lists_twenty_tables_and_counts_the_rest():
+    rows = [
+        row(schema="public", table=f"t{n:02d}", dead_tuples=20000, live_tuples=0, dead_percent=100.0, seconds_since_vacuum=None) for n in range(25)
+    ]
+    f = await dead_tuples(rows)
+    assert len(f.items) == 25
+    assert f.metrics["count"] == 25
+    assert "Table 'public.t19'" in f.summary
+    assert "Table 'public.t20'" not in f.summary
+    assert f.summary.endswith("5 more tables omitted.\nCounts are statistics estimates, not page measurements.")

@@ -90,3 +90,22 @@ async def test_open_transaction_and_dead_tuples_are_reported(multidb_postgres):
     churned = next(item for item in dead.items if item["table"] == "churned")
     assert isinstance(churned["dead_tuples"], int) and churned["dead_tuples"] >= 1000
     assert churned["dead_percent"] == 100.0
+
+
+@pytest.mark.asyncio
+async def test_role_without_stats_access_reports_hidden_sessions(multidb_postgres):
+    from pgscope.database_health.transaction_health_calc import TransactionHealthCalc
+
+    with multidb_postgres.admin() as conn:
+        conn.execute("CREATE ROLE health_lowpriv LOGIN PASSWORD 'lowpriv-test'")
+        conn.execute("GRANT CONNECT ON DATABASE app_development TO health_lowpriv")
+    lowpriv_dsn = f"postgresql://health_lowpriv:lowpriv-test@{multidb_postgres.host}:{multidb_postgres.port}/app_development"
+
+    async with await psycopg.AsyncConnection.connect(multidb_postgres.uri("postgres", "app_development")) as holder:
+        await holder.execute("SELECT 1")
+        finding = await TransactionHealthCalc(SqlDriver(engine_url=lowpriv_dsn), warning_seconds=0).long_running_check()
+        await holder.rollback()
+
+    assert finding.status == "unavailable"
+    assert isinstance(finding.metrics["hidden_sessions"], int) and finding.metrics["hidden_sessions"] >= 1
+    assert finding.items == []

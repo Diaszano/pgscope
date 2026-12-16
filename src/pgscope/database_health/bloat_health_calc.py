@@ -7,6 +7,9 @@ from ..sql import SqlDriver
 from .findings import HealthFinding
 from .findings import make_finding
 
+# The text names the worst tables; the structured items carry up to MAX_ITEMS.
+MAX_TEXT_TABLES = 20
+
 
 class BloatHealthCalc:
     def __init__(self, sql_driver: SqlDriver, min_dead_tuples: int = 10_000, min_dead_percent: float = 20.0):
@@ -38,12 +41,14 @@ class BloatHealthCalc:
 
         tables = [r.cells for r in rows]
         lines = ["Tables with many dead tuples:"]
-        for t in tables:
+        for t in tables[:MAX_TEXT_TABLES]:
             since = t["seconds_since_vacuum"]
             vacuumed = "never vacuumed" if since is None else f"last vacuumed {float(since):.0f}s ago"
             lines.append(
                 f"Table '{t['schema']}.{t['table']}' has {t['dead_tuples']:,} dead tuples ({float(t['dead_percent']):.1f}% of rows), {vacuumed}"
             )
+        if len(tables) > MAX_TEXT_TABLES:
+            lines.append(f"{len(tables) - MAX_TEXT_TABLES} more tables omitted.")
         lines.append("Counts are statistics estimates, not page measurements.")
         return make_finding(
             "bloat.dead_tuples",
