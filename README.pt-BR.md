@@ -499,7 +499,7 @@ Ferramentas do pgscope (todas, exceto `list_databases` e `fetch_query_page`, ace
 | `get_top_queries` | Informa as consultas SQL mais lentas com base no tempo total de execução, usando dados de `pg_stat_statements`. |
 | `analyze_workload_indexes` | Analisa a carga de trabalho do banco de dados para identificar consultas que consomem muitos recursos e, em seguida, recomenda os índices ideais para elas. |
 | `analyze_query_indexes` | Analisa uma lista de consultas SQL específicas (até 10) e recomenda os índices ideais para elas. |
-| `analyze_db_health` | Executa verificações de saúde abrangentes, incluindo: taxas de acerto do cache de buffers, saúde das conexões, validação de restrições, saúde dos índices (duplicados/não utilizados/inválidos), limites de sequências, saúde do vacuum, replicação e sessões bloqueadas (`locks`). Além do relatório em texto, o resultado traz conteúdo estruturado: um `status` geral e um achado tipado por verificação (`status`, `metrics`, `items` afetados). |
+| `analyze_db_health` | Executa verificações de saúde abrangentes, incluindo: taxas de acerto do cache de buffers, saúde das conexões, validação de restrições, saúde dos índices (duplicados/não utilizados/inválidos), limites de sequências, saúde do vacuum, replicação, sessões bloqueadas (`locks`), transações longas e quem segura o xmin (`transactions`), tuplas mortas (`bloat`), contadores do banco (`database`) e pressão de checkpoint (`checkpoint`). Além do relatório em texto, o resultado traz conteúdo estruturado: um `status` geral (`ok`, `warning`, `critical` ou `unavailable`) e um achado tipado por verificação (`status`, `metrics`, `items` afetados). |
 
 
 <a id="related-projects"></a>

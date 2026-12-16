@@ -6,9 +6,12 @@ from enum import StrEnum
 import mcp.types as types
 
 from ..security.errors import PublicToolError
+from .bloat_health_calc import BloatHealthCalc
 from .buffer_health_calc import BufferHealthCalc
+from .checkpoint_health_calc import CheckpointHealthCalc
 from .connection_health_calc import ConnectionHealthCalc
 from .constraint_health_calc import ConstraintHealthCalc
+from .database_activity_calc import DatabaseActivityCalc
 from .findings import HealthFinding
 from .findings import HealthReport
 from .findings import build_report
@@ -16,6 +19,7 @@ from .index_health_calc import IndexHealthCalc
 from .lock_health_calc import LockHealthCalc
 from .replication_calc import ReplicationCalc
 from .sequence_health_calc import SequenceHealthCalc
+from .transaction_health_calc import TransactionHealthCalc
 from .vacuum_health_calc import VacuumHealthCalc
 
 ResponseType = list[types.TextContent | types.ImageContent | types.EmbeddedResource]
@@ -32,6 +36,10 @@ class HealthType(StrEnum):
     BUFFER = "buffer"
     CONSTRAINT = "constraint"
     LOCKS = "locks"
+    TRANSACTIONS = "transactions"
+    BLOAT = "bloat"
+    DATABASE = "database"
+    CHECKPOINT = "checkpoint"
     ALL = "all"
 
 
@@ -102,5 +110,19 @@ class DatabaseHealthTool:
 
         if HealthType.CONSTRAINT in health_types:
             findings.append(await ConstraintHealthCalc(self.sql_driver).invalid_constraints_check())
+
+        if HealthType.TRANSACTIONS in health_types:
+            transaction_health = TransactionHealthCalc(self.sql_driver)
+            findings.append(await transaction_health.long_running_check())
+            findings.append(await transaction_health.xmin_holders_check())
+
+        if HealthType.BLOAT in health_types:
+            findings.append(await BloatHealthCalc(self.sql_driver).dead_tuples_check())
+
+        if HealthType.DATABASE in health_types:
+            findings.append(await DatabaseActivityCalc(self.sql_driver).activity_check())
+
+        if HealthType.CHECKPOINT in health_types:
+            findings.append(await CheckpointHealthCalc(self.sql_driver).pressure_check())
 
         return build_report(database, findings)

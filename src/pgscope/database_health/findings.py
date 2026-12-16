@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel
 from pydantic import Field
 
-Status = Literal["ok", "warning", "unavailable"]
+Status = Literal["ok", "warning", "critical", "unavailable"]
 Scope = Literal["database", "instance"]
 Scalar = bool | int | float | str | None
 
@@ -30,9 +30,14 @@ CHECKS: dict[str, tuple[str, Scope]] = {
     "buffer.table_hit_rate": ("Buffer health for tables", "database"),
     "locks.blocking": ("Lock health", "database"),
     "constraint.invalid": ("Constraint health", "database"),
+    "transactions.long_running": ("Long transactions", "database"),
+    "transactions.xmin_holders": ("Xmin holders", "instance"),
+    "bloat.dead_tuples": ("Dead tuples", "database"),
+    "database.activity": ("Database activity", "database"),
+    "checkpoint.pressure": ("Checkpoint pressure", "instance"),
 }
 
-_SEVERITY: dict[str, int] = {"ok": 0, "unavailable": 1, "warning": 2}
+_SEVERITY: dict[str, int] = {"ok": 0, "unavailable": 1, "warning": 2, "critical": 3}
 
 
 class HealthFinding(BaseModel):

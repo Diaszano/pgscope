@@ -630,6 +630,10 @@ _HEALTH_TYPE_DESCRIPTIONS: dict[HealthType, str] = {
     HealthType.BUFFER: "checks for buffer cache hit rates for indexes and tables",
     HealthType.CONSTRAINT: "checks for invalid constraints",
     HealthType.LOCKS: "checks for sessions blocked by other sessions",
+    HealthType.TRANSACTIONS: "checks for long-running transactions and for prepared transactions or slots holding back xmin",
+    HealthType.BLOAT: "checks for tables with many dead tuples",
+    HealthType.DATABASE: "checks database counters: deadlocks, temp files, rollbacks, checksum failures",
+    HealthType.CHECKPOINT: "checks how often checkpoints are forced by WAL volume",
     HealthType.ALL: "runs all checks",
 }
 
@@ -639,7 +643,8 @@ _HEALTH_TYPE_DESCRIPTIONS: dict[HealthType, str] = {
     # Indexing by HealthType fails at import when a new type has no description.
     + "".join(f"- {t.value} - {_HEALTH_TYPE_DESCRIPTIONS[t]}\n" for t in HealthType)
     + "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\n"
-    "The structured result carries an overall status and one typed finding per check (status, metrics, affected items).",
+    "The structured result carries an overall status (ok, warning, critical or unavailable) and one typed finding per check "
+    "(status, metrics, affected items).",
     annotations=ToolAnnotations(
         title="Analyze Database Health",
         read_only_hint=True,
