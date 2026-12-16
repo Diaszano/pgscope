@@ -62,7 +62,7 @@ Um tipo `HealthFinding` em `src/pgscope/database_health/`:
 | `status` | `"ok"`, `"warning"` ou `"unavailable"` | `unavailable` cobre o que hoje vira frase de "indisponível": privilégio insuficiente, versão sem o recurso |
 | `summary` | str | Exatamente a string que o método devolve hoje |
 | `metrics` | dict de escalares | Valores numéricos crus e o limiar aplicado, por exemplo `{"clients": 91, "capacity": 95, "percent": 95.8, "idle_in_transaction": 2, "threshold_percent": 90}` |
-| `items` | lista de dicts | Objetos afetados, por exemplo `{"waiting_pid": 1, "blocking_pid": 2, "wait_seconds": 3.4}` ou `{"schema": "public", "index": "idx_a", "duplicate_of": "idx_b"}` |
+| `items` | lista de dicts | Objetos afetados, por exemplo `{"waiting_pid": 1, "blocking_pid": 2, "wait_seconds": 3.4}` ou `{"schema": "public", "index": "idx_a", "covered_by": "idx_b"}` |
 | `truncated` | bool | Verdadeiro quando `items` foi cortada |
 
 `items` leva no máximo 100 entradas por achado; acima disso corta e marca `truncated`. O corte vale só para `items`: o `summary` continua com o texto completo de hoje. Em locks, o limite de 20 pares já existente continua.

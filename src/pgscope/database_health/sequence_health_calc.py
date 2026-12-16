@@ -65,12 +65,12 @@ class SequenceHealthCalc:
             LEFT JOIN pg_catalog.pg_sequences ps ON ps.schemaname = ns.nspname AND ps.sequencename = sq.relname
             WHERE NOT att.attisdropped
         """)
-        metrics: dict[str, float] = {"count": 0, "threshold_percent": self.threshold * 100}
+        metrics: dict[str, float] = {"count": 0, "over_threshold": 0, "unreadable": 0, "threshold_percent": self.threshold * 100}
         if not rows:
             return make_finding("sequence.capacity", "ok", "No sequences found in the database.", metrics=metrics)
         messages = []
         items = []
-        over_threshold = False
+        over_threshold = 0
         for row in rows:
             value = row.cells
             name = f"{value['schema']}.{value['sequence']}"
@@ -91,14 +91,14 @@ class SequenceHealthCalc:
                     f"Sequence '{name}' used for {value['table']}.{value['column']}: {used * 100:.1f}% used, {remaining:,} advances remaining{cycle}."
                 )
                 items.append({**identity, "percent_used": used * 100, "advances_remaining": remaining})
-                over_threshold = True
+                over_threshold += 1
         if messages:
             messages.append("Values may include preallocated sequence cache entries.")
             return make_finding(
                 "sequence.capacity",
                 "warning" if over_threshold else "unavailable",
                 "\n".join(messages),
-                metrics={**metrics, "count": len(items)},
+                metrics={**metrics, "count": len(items), "over_threshold": over_threshold, "unreadable": len(items) - over_threshold},
                 items=items,
             )
         return make_finding("sequence.capacity", "ok", "All sequences have healthy usage levels.", metrics=metrics)

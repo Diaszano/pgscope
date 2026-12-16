@@ -258,6 +258,7 @@ async def test_locks_pair_with_and_without_wait_duration():
     rows = [row(waiting_pid=12, blocking_pid=34, wait_seconds=Decimal("2.5")), row(waiting_pid=13, blocking_pid=34, wait_seconds=None)]
     f = await LockHealthCalc(driver_returning(rows)).lock_health_check()
     assert f.status == "warning"
+    assert f.metrics == {"count": 2}
     assert f.items == [
         {"waiting_pid": 12, "blocking_pid": 34, "wait_seconds": 2.5},
         {"waiting_pid": 13, "blocking_pid": 34, "wait_seconds": None},
@@ -273,6 +274,7 @@ async def test_locks_truncated_at_twenty_pairs():
     f = await LockHealthCalc(driver_returning(rows)).lock_health_check()
     assert len(f.items) == 20
     assert f.truncated is True
+    assert f.metrics == {"count": None}
     assert f.summary.endswith("Additional blocking pairs omitted.")
 
 
@@ -296,7 +298,7 @@ async def sequence_finding(*rows):
 async def test_sequence_over_threshold_wins_over_unreadable():
     f = await sequence_finding(seq_row("full_seq", 9900), seq_row("hidden_seq", None), seq_row("fine_seq", 10))
     assert (f.check, f.status) == ("sequence.capacity", "warning")
-    assert f.metrics == {"count": 2, "threshold_percent": 90.0}
+    assert f.metrics == {"count": 2, "over_threshold": 1, "unreadable": 1, "threshold_percent": 90.0}
     assert f.items == [
         {
             "schema": "public",
@@ -320,6 +322,7 @@ async def test_sequence_only_unreadable_is_unavailable():
     f = await sequence_finding(seq_row("hidden_seq", None))
     assert f.status == "unavailable"
     assert len(f.items) == 1
+    assert (f.metrics["over_threshold"], f.metrics["unreadable"]) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -346,7 +349,15 @@ async def test_replication_inactive_slot_warns():
     slots = [ReplicationSlot("live", "app", True), ReplicationSlot("stale", "app", False)]
     f = await replication_calc(is_replica=False, lag=0, replicating=True, slots=slots).replication_health_check()
     assert (f.check, f.status, f.scope) == ("replication.status", "warning", "instance")
-    assert f.metrics == {"is_replica": False, "lag_seconds": 0.0, "active_slots": 1, "inactive_slots": 1}
+    assert f.metrics == {
+        "is_replica": False,
+        "lag_seconds": 0.0,
+        "active_slots": 1,
+        "inactive_slots": 1,
+        "lag_visible": True,
+        "slots_visible": True,
+        "senders_visible": True,
+    }
     assert f.items == [
         {"slot_name": "live", "database": "app", "active": True},
         {"slot_name": "stale", "database": "app", "active": False},
@@ -448,6 +459,7 @@ def test_analyze_db_health_description_lists_every_health_type():
     assert tool is not None
     for health_type in HealthType:
         assert f"- {health_type.value} - " in tool.description
+    assert tool.description.index("- index - ") < tool.description.index("- locks - ") < tool.description.index("- all - ")
 
 
 @pytest.mark.asyncio
@@ -466,3 +478,4 @@ async def test_replication_visible_inactive_slot_warns_even_when_privilege_is_li
     f = await ReplicationCalc(driver).replication_health_check()
     assert f.metrics["inactive_slots"] == 1
     assert f.status == "warning"
+    assert (f.metrics["lag_visible"], f.metrics["slots_visible"], f.metrics["senders_visible"]) == (True, True, False)

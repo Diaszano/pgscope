@@ -50,3 +50,17 @@ def test_empty_report_text():
 def test_unknown_check_is_rejected():
     with pytest.raises(KeyError):
         make_finding("nope.nope", "ok", "s")
+
+
+def test_non_finite_decimal_becomes_none():
+    f = make_finding(
+        "buffer.index_hit_rate", "ok", "s", metrics={"a": Decimal("Infinity"), "b": Decimal("NaN"), "c": float("nan"), "d": float("inf")}
+    )
+    assert f.metrics == {"a": None, "b": None, "c": None, "d": None}
+
+
+def test_non_scalar_value_is_rejected_instead_of_stringified():
+    from datetime import timedelta
+
+    with pytest.raises(TypeError, match="wait"):
+        make_finding("locks.blocking", "warning", "s", items=[{"wait": timedelta(seconds=3)}])

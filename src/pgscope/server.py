@@ -567,18 +567,24 @@ async def analyze_query_indexes(
         return format_exception_response("analyze_query_indexes", e)
 
 
+_HEALTH_TYPE_DESCRIPTIONS: dict[HealthType, str] = {
+    HealthType.INDEX: "checks for invalid, duplicate, and bloated indexes",
+    HealthType.CONNECTION: "checks the number of connection and their utilization",
+    HealthType.VACUUM: "checks vacuum health for transaction id wraparound",
+    HealthType.SEQUENCE: "checks sequences at risk of exceeding their maximum value",
+    HealthType.REPLICATION: "checks replication health including lag and slots",
+    HealthType.BUFFER: "checks for buffer cache hit rates for indexes and tables",
+    HealthType.CONSTRAINT: "checks for invalid constraints",
+    HealthType.LOCKS: "checks for sessions blocked by other sessions",
+    HealthType.ALL: "runs all checks",
+}
+
+
 @mcp.tool(
     description="Analyzes database health. Here are the available health checks:\n"
-    "- index - checks for invalid, duplicate, and bloated indexes\n"
-    "- connection - checks the number of connection and their utilization\n"
-    "- vacuum - checks vacuum health for transaction id wraparound\n"
-    "- sequence - checks sequences at risk of exceeding their maximum value\n"
-    "- replication - checks replication health including lag and slots\n"
-    "- buffer - checks for buffer cache hit rates for indexes and tables\n"
-    "- constraint - checks for invalid constraints\n"
-    "- locks - checks for sessions blocked by other sessions\n"
-    "- all - runs all checks\n"
-    "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\n"
+    # Indexing by HealthType fails at import when a new type has no description.
+    + "".join(f"- {t.value} - {_HEALTH_TYPE_DESCRIPTIONS[t]}\n" for t in HealthType)
+    + "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\n"
     "The structured result carries an overall status and one typed finding per check (status, metrics, affected items).",
     annotations=ToolAnnotations(
         title="Analyze Database Health",

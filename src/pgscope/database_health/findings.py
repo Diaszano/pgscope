@@ -1,5 +1,6 @@
 """Typed health findings; the text report is rendered from them."""
 
+import math
 from collections.abc import Mapping
 from collections.abc import Sequence
 from decimal import Decimal
@@ -60,12 +61,17 @@ class HealthReport(BaseModel):
         return text
 
 
-def _scalar(value: Any) -> Scalar:
+def _scalar(key: str, value: Any) -> Scalar:
     if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
         return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    return str(value)
+    # Fail loudly: a stringified interval or timestamp would be a display value posing as data.
+    raise TypeError(f"Health finding value {key!r} must be a JSON scalar, got {type(value).__name__}")
 
 
 def make_finding(
@@ -84,8 +90,8 @@ def make_finding(
         scope=scope,
         status=status,
         summary=summary,
-        metrics={k: _scalar(v) for k, v in (metrics or {}).items()},
-        items=[{k: _scalar(v) for k, v in item.items()} for item in items[:MAX_ITEMS]],
+        metrics={k: _scalar(k, v) for k, v in (metrics or {}).items()},
+        items=[{k: _scalar(k, v) for k, v in item.items()} for item in items[:MAX_ITEMS]],
         truncated=truncated or len(items) > MAX_ITEMS,
     )
 

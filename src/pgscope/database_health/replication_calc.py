@@ -87,6 +87,10 @@ class ReplicationCalc:
                 "lag_seconds": metrics.replication_lag_seconds,
                 "active_slots": len(metrics.replication_slots) - inactive,
                 "inactive_slots": inactive,
+                # False means the role may not read that view, so the value above is not an observation.
+                "lag_visible": self._feature_supported("replication_lag"),
+                "slots_visible": self._feature_supported("replication_slots"),
+                "senders_visible": self._feature_supported("replicating"),
             },
             items=[{"slot_name": s.slot_name, "database": s.database, "active": s.active} for s in metrics.replication_slots],
         )

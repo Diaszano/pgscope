@@ -37,7 +37,8 @@ class LockHealthCalc:
             "locks.blocking",
             "warning",
             "\n".join(lines),
-            metrics={"count": len(rows[:20])},
+            # LIMIT 21 only proves "more than 20": the real total is unknown when truncated.
+            metrics={"count": None if len(rows) > 20 else len(rows)},
             items=[
                 {"waiting_pid": r.cells["waiting_pid"], "blocking_pid": r.cells["blocking_pid"], "wait_seconds": r.cells["wait_seconds"]}
                 for r in rows[:20]
