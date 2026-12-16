@@ -320,7 +320,7 @@
    "readOnlyHint": true,
    "title": "Analyze Database Health"
   },
-  "description": "Analyzes database health. Here are the available health checks:\n- index - checks for invalid, duplicate, and bloated indexes\n- connection - checks the number of connection and their utilization\n- vacuum - checks vacuum health for transaction id wraparound\n- sequence - checks sequences at risk of exceeding their maximum value\n- replication - checks replication health including lag and slots\n- buffer - checks for buffer cache hit rates for indexes and tables\n- constraint - checks for invalid constraints\n- locks - checks for sessions blocked by other sessions\n- all - runs all checks\nYou can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\nThe structured result carries an overall status and one typed finding per check (status, metrics, affected items).",
+  "description": "Analyzes database health. Here are the available health checks:\n- index - checks for invalid, duplicate, and bloated indexes\n- connection - checks the number of connection and their utilization\n- vacuum - checks vacuum health for transaction id wraparound\n- sequence - checks sequences at risk of exceeding their maximum value\n- replication - checks replication health including lag and slots\n- buffer - checks for buffer cache hit rates for indexes and tables\n- constraint - checks for invalid constraints\n- locks - checks for sessions blocked by other sessions\n- transactions - checks for long-running transactions and for prepared transactions or slots holding back xmin\n- bloat - checks for tables with many dead tuples\n- database - checks database counters: deadlocks, temp files, rollbacks, checksum failures\n- checkpoint - checks how often checkpoints are forced by WAL volume\n- all - runs all checks\nYou can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\nThe structured result carries an overall status (ok, warning, critical or unavailable) and one typed finding per check (status, metrics, affected items).",
   "inputSchema": {
    "properties": {
     "database": {
@@ -338,7 +338,7 @@
     },
     "health_type": {
      "default": "all",
-     "description": "Optional. Valid values are: all, buffer, connection, constraint, index, locks, replication, sequence, vacuum.",
+     "description": "Optional. Valid values are: all, bloat, buffer, checkpoint, connection, constraint, database, index, locks, replication, sequence, transactions, vacuum.",
      "title": "Health Type",
      "type": "string"
     }
@@ -420,6 +420,7 @@
        "enum": [
         "ok",
         "warning",
+        "critical",
         "unavailable"
        ],
        "title": "Status",
@@ -462,6 +463,7 @@
      "enum": [
       "ok",
       "warning",
+      "critical",
       "unavailable"
      ],
      "title": "Status",
