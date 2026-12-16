@@ -55,3 +55,38 @@ async def test_sequences_connections_locks_and_descending_pagination(multidb_pos
             seen.extend(row[0] for row in rows)
             last_key = rows[-1][0]
     assert seen == [5, 4, 3, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_open_transaction_and_dead_tuples_are_reported(multidb_postgres):
+    from pgscope.database_health.bloat_health_calc import BloatHealthCalc
+    from pgscope.database_health.transaction_health_calc import TransactionHealthCalc
+
+    dsn = multidb_postgres.uri("postgres", "app_development")
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as setup:
+        await setup.execute("CREATE TABLE churned (id int, note text) WITH (autovacuum_enabled = false)")
+        await setup.execute("INSERT INTO churned SELECT g, 'x' FROM generate_series(1, 20000) g")
+        await setup.execute("DELETE FROM churned")
+        await setup.execute("ANALYZE churned")
+
+    driver = SqlDriver(engine_url=dsn)
+    async with await psycopg.AsyncConnection.connect(dsn) as holder:
+        cursor = await holder.execute("SELECT pg_backend_pid()")
+        fetched = await cursor.fetchone()
+        assert fetched is not None
+        holder_pid = fetched[0]
+        finding = await TransactionHealthCalc(driver, warning_seconds=0).long_running_check()
+        assert finding.status == "warning"
+        assert holder_pid in [item["pid"] for item in finding.items]
+        await holder.rollback()
+
+    dead = None
+    for _ in range(50):
+        dead = await BloatHealthCalc(driver, min_dead_tuples=1000).dead_tuples_check()
+        if dead.status == "warning":
+            break
+        await asyncio.sleep(0.1)
+    assert dead is not None and dead.status == "warning", dead
+    churned = next(item for item in dead.items if item["table"] == "churned")
+    assert isinstance(churned["dead_tuples"], int) and churned["dead_tuples"] >= 1000
+    assert churned["dead_percent"] == 100.0

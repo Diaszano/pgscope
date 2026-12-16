@@ -162,6 +162,15 @@ async def test_health_report_is_structured_on_wire(multidb_postgres, monkeypatch
             assert report.database == "app_development"
             assert {f.check for f in report.findings} == set(CHECKS)
             assert report.to_text() == text_at(health.content)
+            assert len(report.findings) == 17
+
+            subset = await client.call_tool("analyze_db_health", {"health_type": "transactions,checkpoint"})
+            assert subset.is_error is False, subset.model_dump_json()
+            assert [f["check"] for f in subset.structured_content["findings"]] == [
+                "transactions.long_running",
+                "transactions.xmin_holders",
+                "checkpoint.pressure",
+            ]
 
             invalid = await client.call_tool("analyze_db_health", {"health_type": "nope"})
             assert invalid.is_error is True

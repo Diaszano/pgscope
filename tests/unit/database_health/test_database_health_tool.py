@@ -178,6 +178,9 @@ async def test_database_health_all(local_sql_driver):
         assert "Buffer health for indexes:" in health_report
         assert "Buffer health for tables:" in health_report
         assert "Constraint health:" in health_report
+        for label in ("Long transactions:", "Xmin holders:", "Dead tuples:", "Database activity:", "Checkpoint pressure:"):
+            assert label in health_report
+        assert len(result.findings) == 17
 
         # Verify specific health issues we know should be detected
         assert "idx_orders_customer_dup" in health_report  # Should detect duplicate index
