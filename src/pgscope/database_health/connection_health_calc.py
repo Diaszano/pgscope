@@ -1,4 +1,6 @@
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 class ConnectionHealthCalc:
@@ -28,7 +30,7 @@ class ConnectionHealthCalc:
             return f"Idle connections healthy: {idle}"
         return f"High number of idle connections: {idle} (max: {self.max_idle_connections})"
 
-    async def connection_health_check(self) -> str:
+    async def connection_health_check(self) -> HealthFinding:
         """Run all connection health checks and return combined results."""
         rows = await self.sql_driver.execute_query("""
             SELECT COUNT(*) FILTER (WHERE backend_type = 'client backend') AS total,
@@ -44,9 +46,22 @@ class ConnectionHealthCalc:
         percent = 100 * total / capacity if capacity > 0 else 100.0
         high = percent >= 90 or (self.max_total_connections is not None and total > self.max_total_connections)
         status = "High connection usage" if high else "Connections healthy"
-        if idle > self.max_idle_connections:
+        idle_high = idle > self.max_idle_connections
+        if idle_high:
             status += "; high idle in transaction"
-        return f"{status}: {total}/{capacity} clients ({percent:.1f}%), {idle} idle in transaction"
+        return make_finding(
+            "connection.usage",
+            "warning" if high or idle_high else "ok",
+            f"{status}: {total}/{capacity} clients ({percent:.1f}%), {idle} idle in transaction",
+            metrics={
+                "clients": total,
+                "capacity": capacity,
+                "percent": percent,
+                "idle_in_transaction": idle,
+                "threshold_percent": 90,
+                "max_idle_in_transaction": self.max_idle_connections,
+            },
+        )
 
     async def _get_total_connections(self) -> int:
         """Get the total number of database connections."""

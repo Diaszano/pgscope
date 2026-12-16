@@ -35,11 +35,13 @@ from .artifacts import ExplainPlanArtifact
 from .database_config import DatabaseConfig
 from .database_config import parse_database_config
 from .database_health import DatabaseHealthTool
+from .database_health import HealthReport
 from .database_health import HealthType
 from .explain import ExplainPlanTool
 from .index.index_opt_base import MAX_NUM_INDEX_TUNING_QUERIES
 from .index.llm_opt import LLMOptimizerTool
 from .index.presentation import TextPresentation
+from .mcp_response import ToolResult
 from .mcp_response import error_result
 from .pagination.cursors import InMemoryCursorStore
 from .pagination.service import PaginationService
@@ -565,17 +567,25 @@ async def analyze_query_indexes(
         return format_exception_response("analyze_query_indexes", e)
 
 
+_HEALTH_TYPE_DESCRIPTIONS: dict[HealthType, str] = {
+    HealthType.INDEX: "checks for invalid, duplicate, and bloated indexes",
+    HealthType.CONNECTION: "checks the number of connection and their utilization",
+    HealthType.VACUUM: "checks vacuum health for transaction id wraparound",
+    HealthType.SEQUENCE: "checks sequences at risk of exceeding their maximum value",
+    HealthType.REPLICATION: "checks replication health including lag and slots",
+    HealthType.BUFFER: "checks for buffer cache hit rates for indexes and tables",
+    HealthType.CONSTRAINT: "checks for invalid constraints",
+    HealthType.LOCKS: "checks for sessions blocked by other sessions",
+    HealthType.ALL: "runs all checks",
+}
+
+
 @mcp.tool(
     description="Analyzes database health. Here are the available health checks:\n"
-    "- index - checks for invalid, duplicate, and bloated indexes\n"
-    "- connection - checks the number of connection and their utilization\n"
-    "- vacuum - checks vacuum health for transaction id wraparound\n"
-    "- sequence - checks sequences at risk of exceeding their maximum value\n"
-    "- replication - checks replication health including lag and slots\n"
-    "- buffer - checks for buffer cache hit rates for indexes and tables\n"
-    "- constraint - checks for invalid constraints\n"
-    "- all - runs all checks\n"
-    "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.",
+    # Indexing by HealthType fails at import when a new type has no description.
+    + "".join(f"- {t.value} - {_HEALTH_TYPE_DESCRIPTIONS[t]}\n" for t in HealthType)
+    + "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\n"
+    "The structured result carries an overall status and one typed finding per check (status, metrics, affected items).",
     annotations=ToolAnnotations(
         title="Analyze Database Health",
         read_only_hint=True,
@@ -587,19 +597,24 @@ async def analyze_db_health(
         default="all",
     ),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
-) -> ResponseType:
+) -> Annotated[types.CallToolResult, HealthReport]:
     """Analyze database health for specified components.
 
     Args:
-        health_type: Comma-separated list of health check types to perform.
-                    Valid values: index, connection, vacuum, sequence, replication, buffer, constraint, all
+        health_type: Comma-separated list of health check types to perform (see HealthType).
         database: Database to analyze; connection and replication results stay instance-wide.
     """
     try:
-        result = await health_inspection_service().check_health(health_type=health_type, database=database)
-        return format_text_response(result)
+        report: HealthReport = await health_inspection_service().check_health(health_type=health_type, database=database)
+        # ToolResult keeps the result indexable like the list-returning tools.
+        return ToolResult(
+            content=[types.TextContent(type="text", text=report.to_text())],
+            structured_content=report.model_dump(mode="json"),
+            is_error=False,
+        )
     except Exception as e:
-        return format_exception_response("analyze_db_health", e)
+        # Error results are CallToolResult instances; the SDK skips output validation when is_error is set.
+        return cast(types.CallToolResult, format_exception_response("analyze_db_health", e))
 
 
 @mcp.tool(

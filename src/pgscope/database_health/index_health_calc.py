@@ -2,6 +2,8 @@ from typing import Any
 
 from ..sql import SafeSqlDriver
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 class IndexHealthCalc:
@@ -10,16 +12,22 @@ class IndexHealthCalc:
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
 
-    async def invalid_index_check(self) -> str:
+    async def invalid_index_check(self) -> HealthFinding:
         indexes = await self._indexes()
         # Check for invalid indexes being created
         invalid_indexes = [idx for idx in indexes if not idx["valid"]]
         if not invalid_indexes:
-            return "No invalid indexes found."
+            return make_finding("index.invalid", "ok", "No invalid indexes found.", metrics={"count": 0})
 
-        return "Invalid indexes found: " + "\n".join([f"{idx['name']} on {idx['table']} is invalid." for idx in invalid_indexes])
+        return make_finding(
+            "index.invalid",
+            "warning",
+            "Invalid indexes found: " + "\n".join([f"{idx['name']} on {idx['table']} is invalid." for idx in invalid_indexes]),
+            metrics={"count": len(invalid_indexes)},
+            items=[{"index": idx["name"], "table": idx["table"]} for idx in invalid_indexes],
+        )
 
-    async def duplicate_index_check(self) -> str:
+    async def duplicate_index_check(self) -> HealthFinding:
         indexes = await self._indexes()
         dup_indexes = []
 
@@ -56,7 +64,7 @@ class IndexHealthCalc:
                         break
 
         if not dup_indexes:
-            return "No duplicate indexes found."
+            return make_finding("index.duplicate", "ok", "No duplicate indexes found.", metrics={"count": 0})
 
         # Sort by table and columns and format the output
         sorted_dups = sorted(
@@ -74,9 +82,18 @@ class IndexHealthCalc:
                 f"is covered by index '{dup['covering_index']['name']}'"
             )
 
-        return "\n".join(result)
+        return make_finding(
+            "index.duplicate",
+            "warning",
+            "\n".join(result),
+            metrics={"count": len(sorted_dups)},
+            items=[
+                {"index": dup["unneeded_index"]["name"], "table": dup["unneeded_index"]["table"], "covered_by": dup["covering_index"]["name"]}
+                for dup in sorted_dups
+            ],
+        )
 
-    async def index_bloat(self, min_size: int = 104857600) -> str:
+    async def index_bloat(self, min_size: int = 104857600) -> HealthFinding:
         """Check for bloated indexes that are larger than min_size bytes.
 
         Args:
@@ -222,7 +239,7 @@ class IndexHealthCalc:
         )
 
         if not bloated_indexes:
-            return "No bloated indexes found."
+            return make_finding("index.bloat", "ok", "No bloated indexes found.", metrics={"count": 0, "min_size_bytes": min_size})
 
         result = ["Bloated indexes found:"]
         # Convert RowResults to dicts first
@@ -232,7 +249,16 @@ class IndexHealthCalc:
             total_mb = int(idx["index_bytes"]) / (1024 * 1024)
             result.append(f"Index '{idx['index']}' on table '{idx['table']}' has {bloat_mb:.1f}MB bloat out of {total_mb:.1f}MB total size")
 
-        return "\n".join(result)
+        return make_finding(
+            "index.bloat",
+            "warning",
+            "\n".join(result),
+            metrics={"count": len(bloated_indexes_dicts), "min_size_bytes": min_size},
+            items=[
+                {"index": idx["index"], "table": idx["table"], "bloat_bytes": int(idx["bloat_bytes"]), "total_bytes": int(idx["index_bytes"])}
+                for idx in bloated_indexes_dicts
+            ],
+        )
 
     async def _indexes(self) -> list[dict[str, Any]]:
         if self._cached_indexes:
@@ -294,7 +320,7 @@ class IndexHealthCalc:
         """
         return indexed_columns[: len(columns)] == columns
 
-    async def unused_indexes(self, max_scans: int = 50) -> str:
+    async def unused_indexes(self, max_scans: int = 50) -> HealthFinding:
         """Check for unused or rarely used indexes.
 
         Args:
@@ -329,17 +355,24 @@ class IndexHealthCalc:
         )
 
         if not unused:
-            return "No unused indexes found."
+            return make_finding("index.unused", "ok", "No unused indexes found.", metrics={"count": 0, "max_scans": max_scans})
 
-        indexes = [dict(idx.cells) for idx in unused]
+        indexes = [idx for idx in (dict(row.cells) for row in unused) if not idx["primary"]]
 
         result = ["Rarely used indexes found:"]
         for idx in indexes:
-            if idx["primary"]:
-                continue
             size_mb = int(idx["size_bytes"]) / (1024 * 1024)
             result.append(
                 f"Index '{idx['index']}' on table '{idx['table']}' has only been scanned {idx['index_scans']} times and uses {size_mb:.1f}MB of space"
             )
 
-        return "\n".join(result)
+        return make_finding(
+            "index.unused",
+            "warning" if indexes else "ok",
+            "\n".join(result),
+            metrics={"count": len(indexes), "max_scans": max_scans},
+            items=[
+                {"index": idx["index"], "table": idx["table"], "index_scans": idx["index_scans"], "size_bytes": int(idx["size_bytes"])}
+                for idx in indexes
+            ],
+        )

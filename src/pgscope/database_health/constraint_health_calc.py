@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 @dataclass
@@ -16,7 +18,7 @@ class ConstraintHealthCalc:
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
 
-    async def invalid_constraints_check(self) -> str:
+    async def invalid_constraints_check(self) -> HealthFinding:
         """Check for any invalid constraints in the database.
 
         Returns:
@@ -25,7 +27,7 @@ class ConstraintHealthCalc:
         metrics = await self._get_invalid_constraints()
 
         if not metrics:
-            return "No invalid constraints found."
+            return make_finding("constraint.invalid", "ok", "No invalid constraints found.", metrics={"count": 0})
 
         result = ["Invalid constraints found:"]
         for metric in metrics:
@@ -36,7 +38,22 @@ class ConstraintHealthCalc:
                 )
             else:
                 result.append(f"Constraint '{metric.name}' on table '{metric.schema}.{metric.table}' is invalid")
-        return "\n".join(result)
+        return make_finding(
+            "constraint.invalid",
+            "warning",
+            "\n".join(result),
+            metrics={"count": len(metrics)},
+            items=[
+                {
+                    "name": m.name,
+                    "schema": m.schema,
+                    "table": m.table,
+                    "referenced_schema": m.referenced_schema,
+                    "referenced_table": m.referenced_table,
+                }
+                for m in metrics
+            ],
+        )
 
     async def _get_invalid_constraints(self) -> list[ConstraintMetrics]:
         """Get all invalid constraints in the database."""

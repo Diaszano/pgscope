@@ -8,6 +8,7 @@ import pytest
 from pgscope.application.database_service import DatabaseInspectionService
 from pgscope.application.health_service import HealthInspectionService
 from pgscope.database_health import DatabaseHealthTool
+from pgscope.database_health.findings import build_report
 from pgscope.server import analyze_db_health
 from pgscope.server import execute_sql
 from pgscope.server import fetch_query_page
@@ -81,9 +82,9 @@ async def test_health_and_top_queries_service():
     driver_factory = FakeDriverContext()
     service = HealthInspectionService(driver_factory)
 
-    with patch.object(DatabaseHealthTool, "health", AsyncMock(return_value="Health: OK")):
+    with patch.object(DatabaseHealthTool, "health", AsyncMock(return_value=build_report("custom_db", []))):
         res = await service.check_health("all", database="custom_db")
-        assert res == "Health: OK"
+        assert res == build_report("custom_db", [])
         assert driver_factory.database == "custom_db"
 
 

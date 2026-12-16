@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass
 
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 @dataclass
@@ -33,7 +35,7 @@ class SequenceHealthCalc:
         self.sql_driver = sql_driver
         self.threshold = threshold
 
-    async def sequence_danger_check(self) -> str:
+    async def sequence_danger_check(self) -> HealthFinding:
         """Report capacity using PostgreSQL sequence definitions and visible values."""
         rows = await self.sql_driver.execute_query("""
             WITH associations AS (
@@ -63,15 +65,20 @@ class SequenceHealthCalc:
             LEFT JOIN pg_catalog.pg_sequences ps ON ps.schemaname = ns.nspname AND ps.sequencename = sq.relname
             WHERE NOT att.attisdropped
         """)
+        metrics: dict[str, float] = {"count": 0, "over_threshold": 0, "unreadable": 0, "threshold_percent": self.threshold * 100}
         if not rows:
-            return "No sequences found in the database."
+            return make_finding("sequence.capacity", "ok", "No sequences found in the database.", metrics=metrics)
         messages = []
+        items = []
+        over_threshold = 0
         for row in rows:
             value = row.cells
             name = f"{value['schema']}.{value['sequence']}"
             last = value["last_value"]
+            identity = {"schema": value["schema"], "sequence": value["sequence"], "table": value["table"], "column": value["column"]}
             if last is None:
                 messages.append(f"Sequence '{name}': last value unavailable or not yet called.")
+                items.append({**identity, "percent_used": None, "advances_remaining": None})
                 continue
             increment = value["increment"]
             limit = value["max_value"] if increment > 0 else value["min_value"]
@@ -83,10 +90,18 @@ class SequenceHealthCalc:
                 messages.append(
                     f"Sequence '{name}' used for {value['table']}.{value['column']}: {used * 100:.1f}% used, {remaining:,} advances remaining{cycle}."
                 )
+                items.append({**identity, "percent_used": used * 100, "advances_remaining": remaining})
+                over_threshold += 1
         if messages:
             messages.append("Values may include preallocated sequence cache entries.")
-            return "\n".join(messages)
-        return "All sequences have healthy usage levels."
+            return make_finding(
+                "sequence.capacity",
+                "warning" if over_threshold else "unavailable",
+                "\n".join(messages),
+                metrics={**metrics, "count": len(items), "over_threshold": over_threshold, "unreadable": len(items) - over_threshold},
+                items=items,
+            )
+        return make_finding("sequence.capacity", "ok", "All sequences have healthy usage levels.", metrics=metrics)
 
     def _parse_sequence_name(self, default_value: str) -> tuple[str, str]:
         """Parse schema and sequence name from default value expression.

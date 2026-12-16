@@ -29,7 +29,7 @@ async def test_replica_reports_receiver_without_false_alert():
             ]
         )
     )
-    result = await ReplicationCalc(driver).replication_health_check()
+    result = (await ReplicationCalc(driver).replication_health_check()).summary
     assert "streaming" in result
     assert "not actively replicating" not in result
 
@@ -37,7 +37,7 @@ async def test_replica_reports_receiver_without_false_alert():
 @pytest.mark.asyncio
 async def test_connection_capacity_uses_server_settings():
     driver: Any = SimpleNamespace(execute_query=AsyncMock(return_value=[row(total=86, idle=2, capacity=95)]))
-    result = await ConnectionHealthCalc(driver).connection_health_check()
+    result = (await ConnectionHealthCalc(driver).connection_health_check()).summary
     assert "86" in result and "95" in result
     assert "90" in result or "warning" in result.lower() or "high" in result.lower()
 
@@ -62,7 +62,7 @@ async def test_sequence_uses_real_maximum():
             ]
         )
     )
-    result = await SequenceHealthCalc(driver).sequence_danger_check()
+    result = (await SequenceHealthCalc(driver).sequence_danger_check()).summary
     assert "100" in result
     assert "seq" in result
 
@@ -72,7 +72,7 @@ async def test_lock_report_identifies_waiter_and_blocker():
     from pgscope.database_health.lock_health_calc import LockHealthCalc
 
     driver: Any = SimpleNamespace(execute_query=AsyncMock(return_value=[row(waiting_pid=12, blocking_pid=34, wait_seconds=2)]))
-    result = await LockHealthCalc(driver).lock_health_check()
+    result = (await LockHealthCalc(driver).lock_health_check()).summary
     assert "12" in result and "34" in result
 
 

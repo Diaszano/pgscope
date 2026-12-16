@@ -2,6 +2,8 @@ from dataclasses import dataclass
 
 from ..sql import SafeSqlDriver
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 @dataclass
@@ -23,19 +25,20 @@ class VacuumHealthCalc:
         self.threshold = threshold
         self.max_value = max_value
 
-    async def transaction_id_danger_check(self) -> str:
+    async def transaction_id_danger_check(self) -> HealthFinding:
         """Check if any tables are approaching transaction ID wraparound."""
         metrics = await self._get_transaction_id_metrics()
+        healthy_metrics = {"count": 0, "threshold": self.threshold}
 
         if not metrics:
-            return "No tables found with transaction ID wraparound danger."
+            return make_finding("vacuum.wraparound", "ok", "No tables found with transaction ID wraparound danger.", metrics=healthy_metrics)
 
         # Sort by transactions left ascending to show most critical first
         metrics.sort(key=lambda x: x.transactions_left)
 
         unhealthy = [m for m in metrics if not m.is_healthy]
         if not unhealthy:
-            return "All tables have healthy transaction ID age."
+            return make_finding("vacuum.wraparound", "ok", "All tables have healthy transaction ID age.", metrics=healthy_metrics)
 
         result = ["Tables approaching transaction ID wraparound:"]
         for metric in unhealthy:
@@ -43,7 +46,13 @@ class VacuumHealthCalc:
                 f"Table '{metric.schema}.{metric.table}' has {metric.transactions_left:,} transactions "
                 f"remaining before wraparound (threshold: {self.threshold:,})"
             )
-        return "\n".join(result)
+        return make_finding(
+            "vacuum.wraparound",
+            "warning",
+            "\n".join(result),
+            metrics={"count": len(unhealthy), "threshold": self.threshold},
+            items=[{"schema": m.schema, "table": m.table, "transactions_left": m.transactions_left} for m in unhealthy],
+        )
 
     async def _get_transaction_id_metrics(self) -> list[TransactionIdMetrics]:
         """Get transaction ID metrics for all tables."""

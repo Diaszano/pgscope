@@ -1,11 +1,13 @@
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 class BufferHealthCalc:
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
 
-    async def index_hit_rate(self, threshold: float = 0.95) -> str:
+    async def index_hit_rate(self, threshold: float = 0.95) -> HealthFinding:
         """Calculate the index cache hit rate.
 
         Returns:
@@ -19,19 +21,28 @@ class BufferHealthCalc:
         """)
 
         result_list = [dict(x.cells) for x in result] if result else []
-
-        if not result_list or result_list[0]["rate"] is None:
-            return "No index cache statistics available."
-
-        hit_rate = float(result_list[0]["rate"]) * 100
         threshold_pct = threshold * 100
 
-        if hit_rate >= threshold_pct:
-            return f"Index cache hit rate: {hit_rate:.1f}% (above {threshold_pct:.1f}% threshold)"
-        else:
-            return f"Index cache hit rate: {hit_rate:.1f}% (below {threshold_pct:.1f}% threshold)"
+        if not result_list or result_list[0]["rate"] is None:
+            return make_finding(
+                "buffer.index_hit_rate",
+                "unavailable",
+                "No index cache statistics available.",
+                metrics={"hit_rate_percent": None, "threshold_percent": threshold_pct},
+            )
 
-    async def table_hit_rate(self, threshold: float = 0.95) -> str:
+        hit_rate = float(result_list[0]["rate"]) * 100
+        metrics = {"hit_rate_percent": hit_rate, "threshold_percent": threshold_pct}
+
+        if hit_rate >= threshold_pct:
+            return make_finding(
+                "buffer.index_hit_rate", "ok", f"Index cache hit rate: {hit_rate:.1f}% (above {threshold_pct:.1f}% threshold)", metrics=metrics
+            )
+        return make_finding(
+            "buffer.index_hit_rate", "warning", f"Index cache hit rate: {hit_rate:.1f}% (below {threshold_pct:.1f}% threshold)", metrics=metrics
+        )
+
+    async def table_hit_rate(self, threshold: float = 0.95) -> HealthFinding:
         """Calculate the table cache hit rate.
 
         Returns:
@@ -45,14 +56,23 @@ class BufferHealthCalc:
         """)
 
         result_list = [dict(x.cells) for x in result] if result else []
-
-        if not result_list or result_list[0]["rate"] is None:
-            return "No table cache statistics available."
-
-        hit_rate = float(result_list[0]["rate"]) * 100
         threshold_pct = threshold * 100
 
+        if not result_list or result_list[0]["rate"] is None:
+            return make_finding(
+                "buffer.table_hit_rate",
+                "unavailable",
+                "No table cache statistics available.",
+                metrics={"hit_rate_percent": None, "threshold_percent": threshold_pct},
+            )
+
+        hit_rate = float(result_list[0]["rate"]) * 100
+        metrics = {"hit_rate_percent": hit_rate, "threshold_percent": threshold_pct}
+
         if hit_rate >= threshold_pct:
-            return f"Table cache hit rate: {hit_rate:.1f}% (above {threshold_pct:.1f}% threshold)"
-        else:
-            return f"Table cache hit rate: {hit_rate:.1f}% (below {threshold_pct:.1f}% threshold)"
+            return make_finding(
+                "buffer.table_hit_rate", "ok", f"Table cache hit rate: {hit_rate:.1f}% (above {threshold_pct:.1f}% threshold)", metrics=metrics
+            )
+        return make_finding(
+            "buffer.table_hit_rate", "warning", f"Table cache hit rate: {hit_rate:.1f}% (below {threshold_pct:.1f}% threshold)", metrics=metrics
+        )

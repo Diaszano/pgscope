@@ -492,7 +492,7 @@ pgscope Tools (all except `list_databases` and `fetch_query_page` accept an opti
 | `get_top_queries` | Reports the slowest SQL queries based on total execution time using `pg_stat_statements` data. |
 | `analyze_workload_indexes` | Analyzes the database workload to identify resource-intensive queries, then recommends optimal indexes for them. |
 | `analyze_query_indexes` | Analyzes a list of specific SQL queries (up to 10) and recommends optimal indexes for them. |
-| `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, and vacuum health. |
+| `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, vacuum health, replication, and blocked sessions (`locks`). Besides the text report, the result carries structured content: an overall `status` and one typed finding per check (`status`, `metrics`, affected `items`). |
 
 
 ## Related Projects

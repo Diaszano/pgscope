@@ -3,6 +3,8 @@ import logging
 import pytest
 
 from pgscope.database_health import DatabaseHealthTool
+from pgscope.database_health import HealthReport
+from pgscope.database_health.findings import CHECKS
 from pgscope.sql import SqlDriver
 
 logger = logging.getLogger(__name__)
@@ -159,8 +161,10 @@ async def test_database_health_all(local_sql_driver):
         result = await health_tool.health(health_type="all")
 
         # Verify the result
-        assert isinstance(result, str)
-        health_report = result
+        assert isinstance(result, HealthReport)
+        health_report = result.to_text()
+        assert [f.check for f in result.findings] == list(dict.fromkeys(f.check for f in result.findings))
+        assert {f.check for f in result.findings} == set(CHECKS)
 
         # Check that all health components are present
         assert "Invalid index check:" in health_report
@@ -177,6 +181,9 @@ async def test_database_health_all(local_sql_driver):
 
         # Verify specific health issues we know should be detected
         assert "idx_orders_customer_dup" in health_report  # Should detect duplicate index
+        duplicates = next(f for f in result.findings if f.check == "index.duplicate")
+        assert duplicates.status == "warning"
+        assert any(item["index"] == "idx_orders_customer_dup" for item in duplicates.items)
 
     finally:
         await cleanup_test_tables(local_sql_driver)
