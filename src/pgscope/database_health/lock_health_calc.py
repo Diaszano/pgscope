@@ -1,13 +1,15 @@
 """Report blocked sessions in the current database."""
 
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 class LockHealthCalc:
     def __init__(self, sql_driver: SqlDriver):
         self.sql_driver = sql_driver
 
-    async def lock_health_check(self) -> str:
+    async def lock_health_check(self) -> HealthFinding:
         rows = await self.sql_driver.execute_query("""
             SELECT a.pid AS waiting_pid, blocker.pid AS blocking_pid,
                    EXTRACT(EPOCH FROM now() - locks.waitstart) AS wait_seconds
@@ -22,7 +24,7 @@ class LockHealthCalc:
             LIMIT 21
         """)
         if not rows:
-            return "No blocking sessions found."
+            return make_finding("locks.blocking", "ok", "No blocking sessions found.", metrics={"count": 0})
         lines = [
             f"Waiting PID {r.cells['waiting_pid']} blocked by PID {r.cells['blocking_pid']} (wait {float(r.cells['wait_seconds']):.1f}s)"
             if r.cells["wait_seconds"] is not None
@@ -31,4 +33,14 @@ class LockHealthCalc:
         ]
         if len(rows) > 20:
             lines.append("Additional blocking pairs omitted.")
-        return "\n".join(lines)
+        return make_finding(
+            "locks.blocking",
+            "warning",
+            "\n".join(lines),
+            metrics={"count": len(rows[:20])},
+            items=[
+                {"waiting_pid": r.cells["waiting_pid"], "blocking_pid": r.cells["blocking_pid"], "wait_seconds": r.cells["wait_seconds"]}
+                for r in rows[:20]
+            ],
+            truncated=len(rows) > 20,
+        )

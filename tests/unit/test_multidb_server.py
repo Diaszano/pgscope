@@ -786,10 +786,11 @@ async def test_replication_is_labeled_instance_wide():
 @pytest.mark.asyncio
 async def test_connection_health_scope_is_declared():
     from pgscope.database_health import DatabaseHealthTool
+    from pgscope.database_health.findings import make_finding
 
     tool = DatabaseHealthTool(_extension_driver("db_a", True, True))
     with patch("pgscope.database_health.database_health.ConnectionHealthCalc") as conn:
-        conn.return_value.connection_health_check = AsyncMock(return_value="c")
+        conn.return_value.connection_health_check = AsyncMock(return_value=make_finding("connection.usage", "ok", "c"))
         text = await tool.health("connection")
     assert "Connection health: [instance-wide] c" in text
 

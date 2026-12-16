@@ -27,7 +27,7 @@ async def test_sequences_connections_locks_and_descending_pagination(multidb_pos
     driver = SqlDriver(engine_url=dsn)
     sequence_report = await SequenceHealthCalc(driver).sequence_danger_check()
     assert "100 advances remaining" in sequence_report
-    assert "clients" in await ConnectionHealthCalc(driver).connection_health_check()
+    assert "clients" in (await ConnectionHealthCalc(driver).connection_health_check()).summary
     query = await inspect_pageable_select("SELECT id FROM review_items ORDER BY id DESC", "keyset", driver)
     async with await psycopg.AsyncConnection.connect(dsn) as first, await psycopg.AsyncConnection.connect(dsn) as second:
         await first.execute("UPDATE review_items SET note = note WHERE id = 5")
@@ -35,7 +35,7 @@ async def test_sequences_connections_locks_and_descending_pagination(multidb_pos
         try:
             report = ""
             for _ in range(50):
-                report = await LockHealthCalc(driver).lock_health_check()
+                report = (await LockHealthCalc(driver).lock_health_check()).summary
                 if "blocked by PID" in report:
                     break
                 await asyncio.sleep(0.1)

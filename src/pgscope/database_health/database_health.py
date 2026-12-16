@@ -82,11 +82,11 @@ class DatabaseHealthTool:
 
             if HealthType.CONNECTION in health_types:
                 connection_health = ConnectionHealthCalc(self.sql_driver)
-                result += "Connection health: " + instance_scope + await connection_health.connection_health_check() + "\n"
+                result += "Connection health: " + instance_scope + (await connection_health.connection_health_check()).summary + "\n"
 
             if HealthType.VACUUM in health_types:
                 vacuum_health = VacuumHealthCalc(self.sql_driver)
-                result += "Vacuum health: " + db_scope + await vacuum_health.transaction_id_danger_check() + "\n"
+                result += "Vacuum health: " + db_scope + (await vacuum_health.transaction_id_danger_check()).summary + "\n"
 
             if HealthType.SEQUENCE in health_types:
                 sequence_health = SequenceHealthCalc(self.sql_driver)
@@ -98,15 +98,15 @@ class DatabaseHealthTool:
 
             if HealthType.BUFFER in health_types:
                 buffer_health = BufferHealthCalc(self.sql_driver)
-                result += "Buffer health for indexes: " + db_scope + await buffer_health.index_hit_rate() + "\n"
-                result += "Buffer health for tables: " + db_scope + await buffer_health.table_hit_rate() + "\n"
+                result += "Buffer health for indexes: " + db_scope + (await buffer_health.index_hit_rate()).summary + "\n"
+                result += "Buffer health for tables: " + db_scope + (await buffer_health.table_hit_rate()).summary + "\n"
 
             if HealthType.LOCKS in health_types:
-                result += "Lock health: " + db_scope + await LockHealthCalc(self.sql_driver).lock_health_check() + "\n"
+                result += "Lock health: " + db_scope + (await LockHealthCalc(self.sql_driver).lock_health_check()).summary + "\n"
 
             if HealthType.CONSTRAINT in health_types:
                 constraint_health = ConstraintHealthCalc(self.sql_driver)
-                result += "Constraint health: " + db_scope + await constraint_health.invalid_constraints_check() + "\n"
+                result += "Constraint health: " + db_scope + (await constraint_health.invalid_constraints_check()).summary + "\n"
 
             return result if result else "No health checks were performed."
         except Exception:
