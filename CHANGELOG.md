@@ -2,6 +2,13 @@
 
 <!-- version list -->
 
+## [0.8.0](https://github.com/Diaszano/pgscope/compare/v0.7.2...v0.8.0) (2026-12-16)
+
+
+### Features
+
+* publish structured health findings in analyze_db_health ([#67](https://github.com/Diaszano/pgscope/issues/67)) ([bd53c8a](https://github.com/Diaszano/pgscope/commit/bd53c8ad36dbca529dfe49b51baacbcfce0cb268))
+
 ## [0.7.2](https://github.com/Diaszano/pgscope/compare/v0.7.1...v0.7.2) (2026-12-03)
 
 
