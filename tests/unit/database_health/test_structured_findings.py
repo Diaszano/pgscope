@@ -168,7 +168,7 @@ async def test_vacuum_wraparound_healthy():
     f = await vacuum_calc([TransactionIdMetrics("public", "t", 2_000_000_000, True)]).transaction_id_danger_check()
     assert (f.check, f.status, f.items) == ("vacuum.wraparound", "ok", [])
     assert f.summary == "All tables have healthy transaction ID age."
-    assert f.metrics == {"count": 0, "threshold": 10000000}
+    assert f.metrics == {"count": 0, "threshold": 10000000, "critical_threshold": 5_000_000}
     assert (await vacuum_calc([]).transaction_id_danger_check()).summary == "No tables found with transaction ID wraparound danger."
 
 
@@ -333,11 +333,14 @@ async def test_sequence_healthy_or_absent_is_ok():
     assert (none.status, none.summary) == ("ok", "No sequences found in the database.")
 
 
-def replication_calc(*, is_replica: bool, lag: float | None, replicating: bool, slots: list[Any], receiver: list[Any] | None = None):
+def replication_calc(
+    *, is_replica: bool, lag: float | None, replicating: bool, slots: list[Any], receiver: list[Any] | None = None, recheck_lag: float | None = -1
+):
     from pgscope.database_health.replication_calc import ReplicationCalc
     from pgscope.database_health.replication_calc import ReplicationMetrics
 
-    calc = ReplicationCalc(driver_returning(receiver or []))
+    calc = ReplicationCalc(driver_returning(receiver or []), lag_recheck_seconds=0)
+    calc._get_replication_lag = AsyncMock(return_value=lag if recheck_lag == -1 else recheck_lag)  # type: ignore[method-assign]
     calc._get_replication_metrics = AsyncMock(return_value=ReplicationMetrics(is_replica, lag, replicating, slots))  # type: ignore[method-assign]
     return calc
 
@@ -357,6 +360,9 @@ async def test_replication_inactive_slot_warns():
         "lag_visible": True,
         "slots_visible": True,
         "senders_visible": True,
+        "lag_warning_seconds": 60,
+        "lag_critical_seconds": 600,
+        "lag_confirmed_seconds": None,
     }
     assert f.items == [
         {"slot_name": "live", "database": "app", "active": True},
@@ -374,15 +380,6 @@ async def test_replication_streaming_replica_is_ok():
     f = await calc.replication_health_check()
     assert f.status == "ok"
     assert f.metrics["is_replica"] is True
-
-
-@pytest.mark.asyncio
-async def test_replication_lag_alone_does_not_warn():
-    calc = replication_calc(is_replica=True, lag=300.0, replicating=False, slots=[], receiver=[row(status="streaming")])
-    f = await calc.replication_health_check()
-    assert f.status == "ok"
-    assert f.metrics["lag_seconds"] == 300.0
-    assert "Replication lag: 300.0 seconds" in f.summary
 
 
 @pytest.mark.asyncio
@@ -479,3 +476,79 @@ async def test_replication_visible_inactive_slot_warns_even_when_privilege_is_li
     assert f.metrics["inactive_slots"] == 1
     assert f.status == "warning"
     assert (f.metrics["lag_visible"], f.metrics["slots_visible"], f.metrics["senders_visible"]) == (True, True, False)
+
+
+# --- critical status ---
+
+STREAMING = [SimpleNamespace(cells={"status": "streaming"})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lag", "expected"), [(59, "ok"), (60, "warning"), (599, "warning"), (600, "critical"), (700, "critical")])
+async def test_replica_lag_sets_status_when_streaming(lag, expected):
+    calc = replication_calc(is_replica=True, lag=lag, replicating=False, slots=[], receiver=STREAMING)
+    f = await calc.replication_health_check()
+    assert f.status == expected
+    assert f"Replication lag: {lag:.1f} seconds" in f.summary
+
+
+@pytest.mark.asyncio
+async def test_replica_lag_without_streaming_receiver_does_not_change_status():
+    f = await replication_calc(is_replica=True, lag=700, replicating=False, slots=[]).replication_health_check()
+    assert f.status == "ok"
+    assert f.metrics["lag_seconds"] == 700
+    assert "No streaming WAL receiver; recovery may use archived WAL." in f.summary
+
+
+@pytest.mark.asyncio
+async def test_primary_lag_value_does_not_change_status():
+    f = await replication_calc(is_replica=False, lag=700, replicating=True, slots=[]).replication_health_check()
+    assert f.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_critical_lag_wins_over_inactive_slot():
+    from pgscope.database_health.replication_calc import ReplicationSlot
+
+    calc = replication_calc(is_replica=True, lag=700, replicating=False, slots=[ReplicationSlot("stale", "app", False)], receiver=STREAMING)
+    assert (await calc.replication_health_check()).status == "critical"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("left", "expected"), [(6_000_000, "warning"), (5_000_000, "warning"), (4_999_999, "critical")])
+async def test_wraparound_critical_threshold(left, expected):
+    from pgscope.database_health.vacuum_health_calc import TransactionIdMetrics
+
+    f = await vacuum_calc([TransactionIdMetrics("public", "old", left, False)]).transaction_id_danger_check()
+    assert f.status == expected
+    assert f.metrics["critical_threshold"] == 5_000_000
+    assert f.summary == (
+        "Tables approaching transaction ID wraparound:\n"
+        f"Table 'public.old' has {left:,} transactions remaining before wraparound (threshold: 10,000,000)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_lag_that_clears_on_recheck_does_not_alarm():
+    # After an idle period the first new commit makes "time since last replayed commit" look like a long lag.
+    calc = replication_calc(is_replica=True, lag=700, replicating=False, slots=[], receiver=STREAMING, recheck_lag=0)
+    f = await calc.replication_health_check()
+    assert f.status == "ok"
+    assert (f.metrics["lag_seconds"], f.metrics["lag_confirmed_seconds"]) == (700, 0)
+    assert "Replication lag: 700.0 seconds" in f.summary
+
+
+@pytest.mark.asyncio
+async def test_lag_status_uses_the_smaller_of_two_samples():
+    calc = replication_calc(is_replica=True, lag=700, replicating=False, slots=[], receiver=STREAMING, recheck_lag=90)
+    f = await calc.replication_health_check()
+    assert f.status == "warning"
+    assert f.metrics["lag_confirmed_seconds"] == 90
+
+
+@pytest.mark.asyncio
+async def test_small_lag_is_not_rechecked():
+    calc = replication_calc(is_replica=True, lag=5, replicating=False, slots=[], receiver=STREAMING)
+    f = await calc.replication_health_check()
+    assert f.metrics["lag_confirmed_seconds"] is None
+    calc._get_replication_lag.assert_not_awaited()  # type: ignore[attr-defined]
