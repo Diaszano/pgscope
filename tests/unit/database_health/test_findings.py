@@ -64,3 +64,12 @@ def test_non_scalar_value_is_rejected_instead_of_stringified():
 
     with pytest.raises(TypeError, match="wait"):
         make_finding("locks.blocking", "warning", "s", items=[{"wait": timedelta(seconds=3)}])
+
+
+def test_critical_outranks_every_other_status():
+    findings = [
+        make_finding("locks.blocking", "warning", "b"),
+        make_finding("vacuum.wraparound", "critical", "c"),
+        make_finding("buffer.index_hit_rate", "unavailable", "a"),
+    ]
+    assert build_report("db", findings).status == "critical"

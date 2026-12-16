@@ -437,7 +437,7 @@ class SafeSqlDriver(SqlDriver):
         "pg_ts_template_is_visible",
         "pg_type_is_visible",
         # Date/Time Functions
-        "age",  # When used with timestamp arguments (not transaction IDs)
+        "age",  # Timestamps, and xid age in the health checks (read-only either way)
         "clock_timestamp",
         "current_date",
         "current_time",
@@ -514,6 +514,9 @@ class SafeSqlDriver(SqlDriver):
         "pg_postmaster_start_time",  # Shows server start time
         # Recovery Information Functions (safe ones)
         "pg_is_in_recovery",
+        "pg_last_wal_receive_lsn",  # Read-only; used by the replication lag health check
+        "pg_last_wal_replay_lsn",
+        "pg_last_xact_replay_timestamp",
         # Hypopg functions
         "hypopg_create_index",
         "hypopg_reset",
