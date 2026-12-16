@@ -273,3 +273,115 @@ async def test_locks_truncated_at_twenty_pairs():
     assert len(f.items) == 20
     assert f.truncated is True
     assert f.summary.endswith("Additional blocking pairs omitted.")
+
+
+# --- sequences and replication ---
+
+
+def seq_row(sequence: str, last_value: int | None):
+    return row(
+        schema="public", sequence=sequence, table="orders", column="id", last_value=last_value,
+        start_value=1, min_value=1, max_value=10000, increment=1, cycle=False,
+    )  # fmt: skip
+
+
+async def sequence_finding(*rows):
+    from pgscope.database_health.sequence_health_calc import SequenceHealthCalc
+
+    return await SequenceHealthCalc(driver_returning(list(rows))).sequence_danger_check()
+
+
+@pytest.mark.asyncio
+async def test_sequence_over_threshold_wins_over_unreadable():
+    f = await sequence_finding(seq_row("full_seq", 9900), seq_row("hidden_seq", None), seq_row("fine_seq", 10))
+    assert (f.check, f.status) == ("sequence.capacity", "warning")
+    assert f.metrics == {"count": 2, "threshold_percent": 90.0}
+    assert f.items == [
+        {
+            "schema": "public",
+            "sequence": "full_seq",
+            "table": "orders",
+            "column": "id",
+            "percent_used": pytest.approx(99.0),
+            "advances_remaining": 100,
+        },
+        {"schema": "public", "sequence": "hidden_seq", "table": "orders", "column": "id", "percent_used": None, "advances_remaining": None},
+    ]
+    assert f.summary == (
+        "Sequence 'public.full_seq' used for orders.id: 99.0% used, 100 advances remaining.\n"
+        "Sequence 'public.hidden_seq': last value unavailable or not yet called.\n"
+        "Values may include preallocated sequence cache entries."
+    )
+
+
+@pytest.mark.asyncio
+async def test_sequence_only_unreadable_is_unavailable():
+    f = await sequence_finding(seq_row("hidden_seq", None))
+    assert f.status == "unavailable"
+    assert len(f.items) == 1
+
+
+@pytest.mark.asyncio
+async def test_sequence_healthy_or_absent_is_ok():
+    healthy = await sequence_finding(seq_row("fine_seq", 10))
+    assert (healthy.status, healthy.items, healthy.summary) == ("ok", [], "All sequences have healthy usage levels.")
+    none = await sequence_finding()
+    assert (none.status, none.summary) == ("ok", "No sequences found in the database.")
+
+
+def replication_calc(*, is_replica: bool, lag: float | None, replicating: bool, slots: list[Any], receiver: list[Any] | None = None):
+    from pgscope.database_health.replication_calc import ReplicationCalc
+    from pgscope.database_health.replication_calc import ReplicationMetrics
+
+    calc = ReplicationCalc(driver_returning(receiver or []))
+    calc._get_replication_metrics = AsyncMock(return_value=ReplicationMetrics(is_replica, lag, replicating, slots))  # type: ignore[method-assign]
+    return calc
+
+
+@pytest.mark.asyncio
+async def test_replication_inactive_slot_warns():
+    from pgscope.database_health.replication_calc import ReplicationSlot
+
+    slots = [ReplicationSlot("live", "app", True), ReplicationSlot("stale", "app", False)]
+    f = await replication_calc(is_replica=False, lag=0, replicating=True, slots=slots).replication_health_check()
+    assert (f.check, f.status, f.scope) == ("replication.status", "warning", "instance")
+    assert f.metrics == {"is_replica": False, "lag_seconds": 0.0, "active_slots": 1, "inactive_slots": 1}
+    assert f.items == [
+        {"slot_name": "live", "database": "app", "active": True},
+        {"slot_name": "stale", "database": "app", "active": False},
+    ]
+    assert f.summary == (
+        "This is a primary database.\nHas active replicas connected.\n\nActive replication slots:\n- live (database: app)\n"
+        "\nInactive replication slots:\n- stale (database: app)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_replication_streaming_replica_is_ok():
+    calc = replication_calc(is_replica=True, lag=0, replicating=False, slots=[], receiver=[row(status="streaming")])
+    f = await calc.replication_health_check()
+    assert f.status == "ok"
+    assert f.metrics["is_replica"] is True
+
+
+@pytest.mark.asyncio
+async def test_replication_lag_alone_does_not_warn():
+    calc = replication_calc(is_replica=True, lag=300.0, replicating=False, slots=[], receiver=[row(status="streaming")])
+    f = await calc.replication_health_check()
+    assert f.status == "ok"
+    assert f.metrics["lag_seconds"] == 300.0
+    assert "Replication lag: 300.0 seconds" in f.summary
+
+
+@pytest.mark.asyncio
+async def test_replication_without_privilege_is_unavailable_with_unchanged_text():
+    from psycopg.errors import InsufficientPrivilege
+
+    from pgscope.database_health.replication_calc import ReplicationCalc
+
+    driver = driver_returning(
+        [row(pg_is_in_recovery=False)], [row(server_version_num=160000)], [row(replication_lag=0)], InsufficientPrivilege(), InsufficientPrivilege()
+    )
+    f = await ReplicationCalc(driver).replication_health_check()
+    assert f.status == "unavailable"
+    assert f.summary == "This is a primary database.\nNo active replicas connected.\n\nNo replication slots found."

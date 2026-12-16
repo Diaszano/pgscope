@@ -29,7 +29,7 @@ async def test_replica_reports_receiver_without_false_alert():
             ]
         )
     )
-    result = await ReplicationCalc(driver).replication_health_check()
+    result = (await ReplicationCalc(driver).replication_health_check()).summary
     assert "streaming" in result
     assert "not actively replicating" not in result
 
@@ -62,7 +62,7 @@ async def test_sequence_uses_real_maximum():
             ]
         )
     )
-    result = await SequenceHealthCalc(driver).sequence_danger_check()
+    result = (await SequenceHealthCalc(driver).sequence_danger_check()).summary
     assert "100" in result
     assert "seq" in result
 

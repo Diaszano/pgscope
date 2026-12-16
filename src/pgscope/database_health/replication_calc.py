@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from psycopg.errors import InsufficientPrivilege
 
 from ..sql import SqlDriver
+from .findings import HealthFinding
+from .findings import make_finding
 
 
 @dataclass
@@ -26,7 +28,7 @@ class ReplicationCalc:
         self._server_version: int | None = None
         self._feature_support: dict[str, bool] = {}
 
-    async def replication_health_check(self) -> str:
+    async def replication_health_check(self) -> HealthFinding:
         """Check replication health including lag and slots."""
         metrics = await self._get_replication_metrics()
         result = []
@@ -70,7 +72,24 @@ class ReplicationCalc:
         else:
             result.append("\nNo replication slots found.")
 
-        return "\n".join(result)
+        inactive = sum(1 for s in metrics.replication_slots if not s.active)
+        # A swallowed InsufficientPrivilege marks the feature unsupported: the text reads "none", the status must not.
+        if False in self._feature_support.values():
+            status = "unavailable"
+        else:
+            status = "warning" if inactive else "ok"
+        return make_finding(
+            "replication.status",
+            status,
+            "\n".join(result),
+            metrics={
+                "is_replica": metrics.is_replica,
+                "lag_seconds": metrics.replication_lag_seconds,
+                "active_slots": len(metrics.replication_slots) - inactive,
+                "inactive_slots": inactive,
+            },
+            items=[{"slot_name": s.slot_name, "database": s.database, "active": s.active} for s in metrics.replication_slots],
+        )
 
     async def _get_replication_metrics(self) -> ReplicationMetrics:
         """Get comprehensive replication metrics."""

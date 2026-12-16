@@ -25,7 +25,7 @@ async def test_sequences_connections_locks_and_descending_pagination(multidb_pos
         await setup.execute("SELECT setval(pg_get_serial_sequence('review_items', 'id'), 9900)")
 
     driver = SqlDriver(engine_url=dsn)
-    sequence_report = await SequenceHealthCalc(driver).sequence_danger_check()
+    sequence_report = (await SequenceHealthCalc(driver).sequence_danger_check()).summary
     assert "100 advances remaining" in sequence_report
     assert "clients" in (await ConnectionHealthCalc(driver).connection_health_check()).summary
     query = await inspect_pageable_select("SELECT id FROM review_items ORDER BY id DESC", "keyset", driver)

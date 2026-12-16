@@ -25,6 +25,6 @@ async def test_replica_with_unavailable_replay_timestamp_reports_health():
         )
     )
 
-    report = await ReplicationCalc(driver).replication_health_check()
+    report = (await ReplicationCalc(driver).replication_health_check()).summary
     assert "streaming" in report
     assert "Replication lag:" not in report

@@ -26,7 +26,7 @@ async def test_last_available_value_is_reported_exhausted(start, minimum, maximu
         cycle=False,
     )
     driver: Any = SimpleNamespace(execute_query=AsyncMock(return_value=[SimpleNamespace(cells=values)]))
-    result = await SequenceHealthCalc(driver).sequence_danger_check()
+    result = (await SequenceHealthCalc(driver).sequence_danger_check()).summary
     assert "100.0% used" in result
     assert "0 advances remaining" in result
 
@@ -50,5 +50,5 @@ async def test_value_before_start_in_sequence_direction_is_healthy(start, minimu
         cycle=False,
     )
     driver: Any = SimpleNamespace(execute_query=AsyncMock(return_value=[SimpleNamespace(cells=values)]))
-    result = await SequenceHealthCalc(driver).sequence_danger_check()
+    result = (await SequenceHealthCalc(driver).sequence_danger_check()).summary
     assert result == "All sequences have healthy usage levels."

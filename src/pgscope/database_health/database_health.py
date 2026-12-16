@@ -90,11 +90,11 @@ class DatabaseHealthTool:
 
             if HealthType.SEQUENCE in health_types:
                 sequence_health = SequenceHealthCalc(self.sql_driver)
-                result += "Sequence health: " + db_scope + await sequence_health.sequence_danger_check() + "\n"
+                result += "Sequence health: " + db_scope + (await sequence_health.sequence_danger_check()).summary + "\n"
 
             if HealthType.REPLICATION in health_types:
                 replication_health = ReplicationCalc(self.sql_driver)
-                result += "Replication health: " + instance_scope + await replication_health.replication_health_check() + "\n"
+                result += "Replication health: " + instance_scope + (await replication_health.replication_health_check()).summary + "\n"
 
             if HealthType.BUFFER in health_types:
                 buffer_health = BufferHealthCalc(self.sql_driver)

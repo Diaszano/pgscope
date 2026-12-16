@@ -773,7 +773,7 @@ async def test_replication_is_labeled_instance_wide():
         patch("pgscope.database_health.database_health.ReplicationCalc") as rep,
         patch("pgscope.database_health.database_health.IndexHealthCalc") as idx,
     ):
-        rep.return_value.replication_health_check = AsyncMock(return_value="r")
+        rep.return_value.replication_health_check = AsyncMock(return_value=make_finding("replication.status", "ok", "r"))
         idx.return_value.invalid_index_check = AsyncMock(return_value=make_finding("index.invalid", "ok", "i"))
         idx.return_value.duplicate_index_check = AsyncMock(return_value=make_finding("index.duplicate", "ok", "i"))
         idx.return_value.index_bloat = AsyncMock(return_value=make_finding("index.bloat", "ok", "i"))
