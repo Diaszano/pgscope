@@ -6,11 +6,13 @@ set -euo pipefail
 
 PG_VERSION="${1:-16}"
 IMAGE_TAG="postgres-hypopg:${PG_VERSION}"
+# Override to pull the official image from a mirror when Docker Hub rate-limits the runner.
+BASE_IMAGE="${POSTGRES_BASE_IMAGE:-postgres}"
 
 echo "==> Building PostgreSQL ${PG_VERSION} image with HypoPG (${IMAGE_TAG})..."
 
 docker build -t "${IMAGE_TAG}" - <<EOF
-FROM postgres:${PG_VERSION}
+FROM ${BASE_IMAGE}:${PG_VERSION}
 RUN apt-get update && \
     apt-get install -y --no-install-recommends postgresql-${PG_VERSION}-hypopg && \
     rm -rf /var/lib/apt/lists/*
