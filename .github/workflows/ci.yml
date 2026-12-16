@@ -188,12 +188,17 @@ jobs:
         run: uv sync --locked --group dev
 
       - name: Build PostgreSQL container image with HypoPG
+        env:
+          # Docker Hub rate-limits anonymous pulls from shared runner addresses; ECR Public mirrors the official image.
+          POSTGRES_BASE_IMAGE: public.ecr.aws/docker/library/postgres
         run: bash scripts/ci/build_hypopg_image.sh ${{ matrix.postgres-version }}
 
       - name: Run Integration test suite
         env:
           MULTIDB_PG_IMAGE: "postgres-hypopg:${{ matrix.postgres-version }}"
           NO_PROXY: "*"
+          # Ryuk is another Docker Hub pull; the runner is discarded after the job, so nothing is left to reap.
+          TESTCONTAINERS_RYUK_DISABLED: "true"
         run: |
           export no_proxy="*"
           uv run pytest -q tests/integration

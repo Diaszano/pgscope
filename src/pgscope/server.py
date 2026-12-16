@@ -19,6 +19,7 @@ from typing import cast
 
 import mcp.types as types
 from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.caching import CacheHint
 from mcp.server.elicitation import ElicitationResult
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver import MCPServer
@@ -48,6 +49,7 @@ from .explain import ExplainPlanTool
 from .index.index_opt_base import MAX_NUM_INDEX_TUNING_QUERIES
 from .index.llm_opt import LLMOptimizerTool
 from .index.presentation import TextPresentation
+from .mcp_catalog import register_catalog
 from .mcp_response import ToolResult
 from .mcp_response import error_result
 from .pagination.cursors import InMemoryCursorStore
@@ -74,7 +76,18 @@ from .sql.database_session import database_session
 from .top_queries import TopQueriesCalc
 
 # Initialize MCPServer with default settings
-mcp = MCPServer("pgscope")
+# Lists are the same for every caller and fixed for the life of the process; reads depend on the database credentials.
+_LIST_HINT = CacheHint(ttl_ms=300_000, scope="public")
+mcp = MCPServer(
+    "pgscope",
+    cache_hints={
+        "tools/list": _LIST_HINT,
+        "prompts/list": _LIST_HINT,
+        "resources/list": _LIST_HINT,
+        "resources/templates/list": _LIST_HINT,
+        "resources/read": CacheHint(ttl_ms=60_000, scope="private"),
+    },
+)
 
 # Constants
 PG_STAT_STATEMENTS = "pg_stat_statements"
@@ -236,21 +249,27 @@ def format_exception_response(operation: str, exc: BaseException) -> ResponseTyp
 async def list_databases(refresh: Annotated[bool, Field(description="Force a new catalog query")] = False) -> ResponseType:
     """List available databases without opening any pool."""
     try:
-        if database_config is not None and database_config.auto_discover:
-            if registry is None:
-                raise RuntimeError("Database registry is not initialized")
-            rows = [asdict(info) for info in await registry.list_databases(refresh=refresh)]
-        else:
-            # Legacy: only the DATABASE_URI database; name is None when the URI has no dbname (none is invented).
-            state = "connected" if db_connection.is_valid else "unavailable"
-            rows = [{"name": _bootstrap_database(), "is_default": True, "connection_state": state, "catalog_stale": False}]
-        return format_text_response(json.dumps(rows))
+        return format_text_response(json.dumps(await list_database_rows(refresh)))
     except Exception as e:
         return format_exception_response("list_databases", e)
 
 
+async def list_database_rows(refresh: bool = False) -> list[dict[str, Any]]:
+    if database_config is not None and database_config.auto_discover:
+        if registry is None:
+            raise RuntimeError("Database registry is not initialized")
+        return [asdict(info) for info in await registry.list_databases(refresh=refresh)]
+    # Legacy: only the DATABASE_URI database; name is None when the URI has no dbname (none is invented).
+    state = "connected" if db_connection.is_valid else "unavailable"
+    return [{"name": _bootstrap_database(), "is_default": True, "connection_state": state, "catalog_stale": False}]
+
+
 def database_inspection_service() -> DatabaseInspectionService:
     return DatabaseInspectionService(get_sql_driver)
+
+
+# Lambdas, so the globals set in main() and patched in tests are read on each request.
+register_catalog(mcp, inspection=lambda: database_inspection_service(), list_databases=lambda: list_database_rows())
 
 
 def health_inspection_service() -> HealthInspectionService:
