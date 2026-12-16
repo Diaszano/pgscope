@@ -92,20 +92,3 @@ class VacuumHealthCalc:
             )
             for row in result_list
         ]
-
-    async def _get_vacuum_stats(self) -> dict[str, dict[str, str | None]]:
-        """Get vacuum statistics for the database."""
-        result = await self.sql_driver.execute_query("""
-            SELECT relname, last_vacuum, last_autovacuum
-            FROM pg_stat_user_tables
-        """)
-        if not result:
-            return {}
-        result_list = [dict(x.cells) for x in result]
-        return {
-            row["relname"]: {
-                "last_vacuum": row["last_vacuum"],
-                "last_autovacuum": row["last_autovacuum"],
-            }
-            for row in result_list
-        }

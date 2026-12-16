@@ -145,8 +145,7 @@ async def test_health_report_is_structured_on_wire(multidb_postgres, monkeypatch
     await registry.start()
     monkeypatch.setattr(app, "database_config", config)
     monkeypatch.setattr(app, "registry", registry)
-    # Restricted mode rejects the replication lag query (pre-existing), so "all" is exercised unrestricted.
-    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.UNRESTRICTED)
+    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.RESTRICTED)
 
     wire_server = MCPServer("pgscope-health")
     wire_server.add_tool(app.analyze_db_health)
