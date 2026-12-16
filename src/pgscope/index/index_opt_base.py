@@ -378,6 +378,10 @@ class IndexTuningBase(ABC):
             if not parsed:
                 logger.debug("Skipping non-parseable workload query")
                 continue
+            if len(parsed) != 1:
+                # The text is sent to the database as a whole, so a second statement would really run.
+                logger.debug("Skipping workload entry with more than one statement")
+                continue
             stmt = parsed[0].stmt
             if not self._is_analyzable_stmt(stmt):
                 logger.debug("Skipping non-analyzable workload query")
