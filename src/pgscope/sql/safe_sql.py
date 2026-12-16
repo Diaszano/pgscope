@@ -437,7 +437,7 @@ class SafeSqlDriver(SqlDriver):
         "pg_ts_template_is_visible",
         "pg_type_is_visible",
         # Date/Time Functions
-        "age",  # When used with timestamp arguments (not transaction IDs)
+        "age",  # Timestamps, and xid age in the health checks (read-only either way)
         "clock_timestamp",
         "current_date",
         "current_time",
