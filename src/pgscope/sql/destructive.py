@@ -41,20 +41,24 @@ class _Finder(Visitor):
             self._add(f"{name.removesuffix('Stmt').upper()} without WHERE")
         elif name == "AlterTableCmd" and node.subtype == AlterTableType.AT_DropColumn:
             self._add("ALTER TABLE DROP COLUMN")
-        elif name in ("PrepareStmt", "CreateFunctionStmt", "RuleStmt"):
-            return Skip  # defines a statement, does not run it
+        elif name == "CreateFunctionStmt":
+            return Skip  # a function body runs only when called, which is a declared limit
         elif name == "ExplainStmt" and not any(option.defname == "analyze" for option in node.options or ()):
             return Skip  # plain EXPLAIN only plans
         return None
 
 
-def destructive_reasons(sql: str) -> list[str]:
-    """Reasons to confirm `sql`, in order of appearance; empty when there are none or the SQL does not parse."""
+def destructive_reasons(sql: str, *, first_statement_runs: bool = True) -> list[str]:
+    """Reasons to confirm `sql`, in order of appearance; empty when there are none or the SQL does not parse.
+
+    `first_statement_runs=False` is for a caller that only plans the first statement (EXPLAIN without ANALYZE):
+    whatever follows a semicolon still executes.
+    """
     try:
         statements = pglast.parse_sql(sql)
-    except pglast.Error:
-        return []  # a syntax error or psql meta-command: the database decides
+    except pglast.Error, ValueError:
+        return []  # a syntax error, psql meta-command or unencodable text: the database decides
     finder = _Finder()
-    for statement in statements:
+    for statement in statements if first_statement_runs else statements[1:]:
         finder(statement)
     return finder.reasons

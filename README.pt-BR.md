@@ -789,6 +789,8 @@ Um comando gera a pergunta quando contém um `DROP` de qualquer tipo, `TRUNCATE`
 Isso protege contra um engano do modelo; não é uma barreira de segurança. Para isso use o modo restrito e um papel do PostgreSQL com o mínimo de privilégios. Limites conhecidos:
 
 - Não são inspecionados: blocos `DO`, corpos de função, SQL dinâmico e funções que apagam dados.
+- Um `explain_query` simples só planeja o primeiro comando, então pergunta apenas sobre os comandos depois de um ponto e vírgula, que executam de verdade.
+- A pergunta mostra os primeiros 2.000 caracteres do comando; os motivos sempre cobrem o comando inteiro.
 - Não são tratados como destrutivos: `DELETE`/`UPDATE` com um `WHERE` que não filtra nada (`WHERE true`), `MERGE`, `ALTER COLUMN TYPE`, `DROP CONSTRAINT`, `DETACH PARTITION`, `REINDEX`, `VACUUM FULL`, `CLUSTER`, `CREATE OR REPLACE`, `COPY ... FROM`, `REVOKE`, `ALTER ROLE/DATABASE/SYSTEM`, `REASSIGN OWNED`.
 - SQL que o analisador embutido não consegue ler é enviado ao banco sem pergunta.
 - Com os limites de consulta ou a paginação ligados, `execute_sql` só aceita um único `SELECT`, então não há o que confirmar.

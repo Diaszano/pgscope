@@ -61,8 +61,11 @@ async def test_declined_statements_leave_the_data_alone(unrestricted, multidb_po
     async with Client(unrestricted, mode=mode, elicitation_callback=answer("decline")) as client:
         dropped = await client.call_tool("execute_sql", {"sql": "DROP TABLE scratch"})
         explained = await client.call_tool("explain_query", {"sql": "DELETE FROM scratch", "analyze": True})
+        planned = await client.call_tool("explain_query", {"sql": "SELECT 1; DROP TABLE scratch"})
+        prepared = await client.call_tool("execute_sql", {"sql": "PREPARE wipe AS DELETE FROM scratch; EXECUTE wipe"})
         kept = await client.call_tool("execute_sql", {"sql": "DELETE FROM scratch WHERE id = 1"})
     assert dropped.is_error is True and explained.is_error is True
+    assert planned.is_error is True and prepared.is_error is True
     assert dropped.structured_content["error"]["code"] == "CONFIRMATION_DECLINED"  # type: ignore[index]
     assert kept.is_error is False
     assert rows(multidb_postgres) == 1

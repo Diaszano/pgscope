@@ -5,6 +5,7 @@ tool body calls `require_confirmation` on what it receives and the public error 
 error handling.
 """
 
+import json
 from typing import Any
 from typing import Literal
 
@@ -35,18 +36,24 @@ def _can_ask(capabilities: ClientCapabilities | None) -> bool:
     return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
-def confirmation_request(sql: str, database: str | None, capabilities: ClientCapabilities | None, mode: ConfirmMode) -> Elicit[Confirm] | str:
-    reasons = destructive_reasons(sql)
+def confirmation_request(
+    sql: str,
+    database: str | None,
+    capabilities: ClientCapabilities | None,
+    mode: ConfirmMode,
+    *,
+    first_statement_runs: bool = True,
+) -> Elicit[Confirm] | str:
+    reasons = destructive_reasons(sql, first_statement_runs=first_statement_runs)
     if not reasons:
         return NOT_NEEDED
     if not _can_ask(capabilities):
         return UNAVAILABLE if mode == "required" else NOT_NEEDED
     shown = sql if len(sql) <= MAX_SQL_SHOWN else f"{sql[:MAX_SQL_SHOWN]}\n... ({len(sql) - MAX_SQL_SHOWN} more characters omitted)"
     # Reasons come from the whole statement and go first, so nothing past the cut is hidden.
-    return Elicit(
-        f"This statement cannot be undone ({', '.join(reasons)}). Run it on {database or 'the default database'}?\n\n{shown}",
-        Confirm,
-    )
+    # The database name is quoted so a crafted value cannot add lines of its own to the question.
+    target = json.dumps(database) if database else "the default database"
+    return Elicit(f"This statement cannot be undone ({', '.join(reasons)}). Run it on {target}?\n\n{shown}", Confirm)
 
 
 def require_confirmation(outcome: Any) -> None:

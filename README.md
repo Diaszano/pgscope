@@ -779,6 +779,8 @@ A statement asks when it contains a `DROP` of any kind, `TRUNCATE`, `DELETE` or 
 This protects against a model's mistake; it is not a security boundary. Use restricted mode and a least-privilege PostgreSQL role for that. Known limits:
 
 - Not inspected: `DO` blocks, function bodies, dynamic SQL, and functions that delete data.
+- A plain `explain_query` only plans its first statement, so it asks only about statements after a semicolon, which do run.
+- The question shows the first 2,000 characters of the statement; the reasons always cover all of it.
 - Not treated as destructive: `DELETE`/`UPDATE` with a `WHERE` that filters nothing (`WHERE true`), `MERGE`, `ALTER COLUMN TYPE`, `DROP CONSTRAINT`, `DETACH PARTITION`, `REINDEX`, `VACUUM FULL`, `CLUSTER`, `CREATE OR REPLACE`, `COPY ... FROM`, `REVOKE`, `ALTER ROLE/DATABASE/SYSTEM`, `REASSIGN OWNED`.
 - SQL the built-in parser cannot read is sent to the database without a question.
 - With query guardrails or pagination enabled, `execute_sql` only accepts a single `SELECT`, so there is nothing to confirm.

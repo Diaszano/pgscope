@@ -48,7 +48,7 @@ O SQL é analisado com `pglast` (o mesmo analisador que o modo restrito já usa)
 
 "Em qualquer ponto da árvore" cobre um `DELETE` dentro de uma CTE, de `COPY (...)`, de `EXPLAIN ANALYZE`, e o segundo comando de `SELECT 1; DROP TABLE t` (o caminho sem limites de consulta aceita vários comandos).
 
-Para não perguntar sobre o que não executa, a busca não entra em: `EXPLAIN` sem `ANALYZE`, `PREPARE`, e corpos de `CREATE FUNCTION`/`CREATE PROCEDURE`/`CREATE RULE`.
+Para não perguntar sobre o que não executa, a busca não entra em `EXPLAIN` sem `ANALYZE` nem em corpos de `CREATE FUNCTION`/`CREATE PROCEDURE`. `PREPARE` e `CREATE RULE` com comando destrutivo perguntam (correção da revisão final: `PREPARE ...; EXECUTE ...` na mesma chamada rodava sem pergunta).
 
 Nós do `pglast`: `DropStmt`, `DropdbStmt`, `DropRoleStmt`, `DropOwnedStmt`, `DropTableSpaceStmt`, `DropSubscriptionStmt`, `DropUserMappingStmt`, `TruncateStmt`, `DeleteStmt`/`UpdateStmt` com `whereClause` ausente, e `AlterTableCmd` com subtipo `AT_DropColumn` (que também cobre `ALTER TYPE ... DROP ATTRIBUTE`).
 
@@ -62,7 +62,9 @@ Limites declarados, que vão para o README:
 ### A confirmação
 
 - Só pergunta quando o comando realmente seria executado: modo irrestrito e, em `execute_sql`, limites de consulta desligados e `pagination="none"` (com limites ou paginação a ferramenta só aceita um `SELECT`, e o `DROP` é recusado pela validação existente). Nos outros casos o resolvedor devolve o sentinela "não precisa" sem perguntar.
-- `explain_query` usa o mesmo resolvedor, e só pergunta com `analyze=true`. Hoje, em modo irrestrito, `explain_query(sql="DELETE FROM t", analyze=true)` executa e confirma o `DELETE` sem validação, apesar da anotação de somente leitura; sem isto o modelo teria um caminho sem pergunta para os mesmos comandos. A anotação de `explain_query` não muda neste projeto.
+- `explain_query` usa o mesmo detector. Com `analyze=true` vale o SQL inteiro; sem `analyze`, o primeiro comando só é planejado, mas os comandos depois de um ponto e vírgula executam de verdade, então a pergunta considera do segundo em diante (correção da revisão final). A combinação `analyze=true` com índices hipotéticos é recusada pela ferramenta e não pergunta.
+- Em `execute_sql`, `page_size`, `max_rows` ou `timeout_seconds` informados sem limites de consulta fazem a chamada ser recusada, então também não perguntam. Um banco inexistente ou bloqueado ainda gera a pergunta antes da recusa: conferir isso exigiria consultar o catálogo antes de perguntar (limite aceito).
+- O texto original era: só pergunta com `analyze=true`. Hoje, em modo irrestrito, `explain_query(sql="DELETE FROM t", analyze=true)` executa e confirma o `DELETE` sem validação, apesar da anotação de somente leitura; sem isto o modelo teria um caminho sem pergunta para os mesmos comandos. A anotação de `explain_query` não muda neste projeto.
 - Mensagem (em inglês, como o resto da ferramenta): o banco alvo, os motivos (por exemplo "DROP TABLE", "DELETE without WHERE") e o SQL. Os motivos são calculados sobre o SQL inteiro e vêm antes dele, para que um `DROP` no fim de um texto longo não fique escondido. O SQL entra até 2.000 caracteres; acima disso, os primeiros 2.000 e a contagem do que foi omitido.
 - Formulário com um campo booleano estrito `confirm` (o SDK aceitaria `"yes"` como verdadeiro num booleano comum).
 - Roda apenas com ação "accept" e `confirm = true`. Recusa, cancelamento ou `confirm = false` devolvem erro `CONFIRMATION_DECLINED` ("The statement was not confirmed and was not run."), sem executar nada.

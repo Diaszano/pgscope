@@ -320,16 +320,29 @@ async def get_object_details(
         return format_exception_response("get_object_details", e)
 
 
-async def _confirm_explain_query(sql: str, analyze: bool, database: str | None, ctx: Context) -> Any:
-    # EXPLAIN ANALYZE really runs the statement; a plain EXPLAIN only plans it.
-    if current_access_mode != AccessMode.UNRESTRICTED or not analyze:
+async def _confirm_explain_query(sql: str, analyze: bool, hypothetical_indexes: list[dict[str, Any]], database: str | None, ctx: Context) -> Any:
+    # The tool refuses analyze together with hypothetical indexes, so that call has nothing to confirm.
+    if current_access_mode != AccessMode.UNRESTRICTED or (analyze and hypothetical_indexes):
         return NOT_NEEDED
-    return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive)
+    # EXPLAIN ANALYZE really runs its statement; a plain EXPLAIN only plans it, but statements after a semicolon run either way.
+    return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive, first_statement_runs=analyze)
 
 
-async def _confirm_execute_sql(sql: str, database: str | None, pagination: str, ctx: Context) -> Any:
-    # With guardrails or pagination only a single SELECT is accepted, so there is nothing to ask about.
-    if current_access_mode != AccessMode.UNRESTRICTED or query_budget_config.enabled or pagination != "none":
+async def _confirm_execute_sql(
+    sql: str,
+    database: str | None,
+    max_rows: int | None,
+    timeout_seconds: int | None,
+    page_size: int | None,
+    pagination: str,
+    ctx: Context,
+) -> Any:
+    # Mirrors the tool body: with guardrails or pagination only a single SELECT is accepted, and without guardrails
+    # the budget options are refused, so in those cases nothing destructive can run and there is nothing to ask.
+    refused_or_read_only = (
+        query_budget_config.enabled or pagination != "none" or page_size is not None or max_rows is not None or timeout_seconds is not None
+    )
+    if current_access_mode != AccessMode.UNRESTRICTED or refused_or_read_only:
         return NOT_NEEDED
     return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive)
 

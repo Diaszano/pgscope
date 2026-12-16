@@ -26,6 +26,9 @@ from pgscope.sql.destructive import destructive_reasons
         ("SELECT 1; DROP TABLE orders", ["DROP TABLE"]),
         ("BEGIN; DELETE FROM orders; ROLLBACK", ["DELETE without WHERE"]),
         ("TRUNCATE a; DROP TABLE b; TRUNCATE c", ["TRUNCATE", "DROP TABLE"]),
+        # Preparing or installing a rule is one step away from running it in the same call.
+        ("PREPARE wipe AS DELETE FROM orders; EXECUTE wipe", ["DELETE without WHERE"]),
+        ("CREATE RULE r AS ON INSERT TO orders DO INSTEAD DELETE FROM orders", ["DELETE without WHERE"]),
         ("SELECT 1 /* " + "x" * 5000 + " */; DROP TABLE orders", ["DROP TABLE"]),
     ],
 )
@@ -45,9 +48,7 @@ def test_destructive_statements(sql: str, reasons: list[str]):
         "ALTER TABLE orders DROP CONSTRAINT orders_pkey",
         # Nothing below executes the statement it contains.
         "EXPLAIN DELETE FROM orders",
-        "PREPARE wipe AS DELETE FROM orders",
         "CREATE FUNCTION wipe() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM orders; END",
-        "CREATE RULE r AS ON INSERT TO orders DO INSTEAD DELETE FROM orders",
         # Declared limits of the detector.
         "DELETE FROM orders WHERE true",
         "DO $$ BEGIN DELETE FROM orders; END $$",
@@ -57,7 +58,21 @@ def test_destructive_statements(sql: str, reasons: list[str]):
         "\\d orders",
         "",
         "-- just a comment",
+        "SELECT '\ud800'",
     ],
 )
 def test_statements_that_do_not_ask(sql: str):
     assert destructive_reasons(sql) == []
+
+
+@pytest.mark.parametrize(
+    ("sql", "reasons"),
+    [
+        ("DELETE FROM orders", []),
+        ("SELECT 1; DROP TABLE orders", ["DROP TABLE"]),
+        ("DELETE FROM orders; TRUNCATE orders", ["TRUNCATE"]),
+        ("SELECT 1; SELECT 2", []),
+    ],
+)
+def test_only_later_statements_count_when_the_first_is_merely_planned(sql: str, reasons: list[str]):
+    assert destructive_reasons(sql, first_statement_runs=False) == reasons

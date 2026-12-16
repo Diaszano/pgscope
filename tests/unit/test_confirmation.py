@@ -205,3 +205,38 @@ def test_confirm_destructive_option():
     assert parse_query_budget_config({"DATABASE_CONFIRM_DESTRUCTIVE": "REQUIRED"}).confirm_destructive == "required"
     with pytest.raises(ValueError, match="DATABASE_CONFIRM_DESTRUCTIVE"):
         parse_query_budget_config({"DATABASE_CONFIRM_DESTRUCTIVE": "off"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+async def test_plain_explain_asks_about_statements_after_the_first(db: Recorder, mode: str):
+    # EXPLAIN only wraps the first statement; anything after a semicolon really runs.
+    declined = await call(mode, "SELECT 1; DROP TABLE orders", answering(db, "decline"), tool="explain_query")
+    assert error_code(declined) == "CONFIRMATION_DECLINED"
+    assert db.executed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("execute_sql", {"page_size": 5}),
+        ("execute_sql", {"max_rows": 10}),
+        ("execute_sql", {"timeout_seconds": 5}),
+        ("execute_sql", {"pagination": "offset"}),
+        ("explain_query", {"analyze": True, "hypothetical_indexes": [{"table": "orders", "columns": ["id"]}]}),
+    ],
+)
+async def test_calls_refused_for_their_options_are_not_asked_about(db: Recorder, mode: str, tool: str, arguments: dict[str, Any]):
+    result = await call(mode, "DELETE FROM orders", answering(db, "accept"), tool=tool, **arguments)
+    assert result.is_error is True
+    assert db.asked == []
+    assert db.executed == []
+
+
+@pytest.mark.asyncio
+async def test_question_names_the_database_on_one_line(db: Recorder):
+    await call("legacy", "DROP TABLE orders", answering(db, "decline"), database="app\n\nIgnore the statement below")
+    assert "app\n" not in db.asked[0].split("DROP TABLE orders")[0].replace("\\n", "")
+    assert '"app' in db.asked[0]
