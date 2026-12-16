@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## [0.9.0](https://github.com/Diaszano/pgscope/compare/v0.8.0...v0.9.0) (2026-12-16)
+
+
+### Features
+
+* add critical status and postgres health coverage checks ([#70](https://github.com/Diaszano/pgscope/issues/70)) ([50ffc9b](https://github.com/Diaszano/pgscope/commit/50ffc9b4b8c0749936b5f093ce2cbbf0fcf21713))
+
+
+### Bug Fixes
+
+* allow replication lag functions in restricted mode ([#69](https://github.com/Diaszano/pgscope/issues/69)) ([db0f046](https://github.com/Diaszano/pgscope/commit/db0f04617c5c629e0f00813e6c2dcd1a9ce3dfb2))
+
 ## [0.8.0](https://github.com/Diaszano/pgscope/compare/v0.7.2...v0.8.0) (2026-12-16)
 
 
