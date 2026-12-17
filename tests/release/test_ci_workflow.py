@@ -38,29 +38,31 @@ def test_pr_jobs_have_read_only_permissions() -> None:
     # Verify no job escalates to contents: write or packages: write during PR validation
     jobs = content.get("jobs", {})
     for job_name, job_def in jobs.items():
-        if job_name in ("conventions", "lint", "typecheck", "unit", "integration"):
+        if job_name in ("pr-checks", "quality", "integration"):
             job_perms = job_def.get("permissions", {})
             assert job_perms.get("contents") != "write", f"Job '{job_name}' must not have 'contents: write'"
             assert job_perms.get("packages") != "write", f"Job '{job_name}' must not have 'packages: write'"
 
 
-def test_conventions_job_runs_safe_validation() -> None:
+def test_pr_checks_job_uses_the_shared_action() -> None:
     root = Path(__file__).resolve().parents[2]
-    ci_path = root / ".github" / "workflows" / "ci.yml"
+    content = yaml.load((root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
-    raw_text = ci_path.read_text(encoding="utf-8")
-    assert "scripts/ci/check_pr_metadata.py" in raw_text, "Conventions job must call check_pr_metadata.py"
+    job = content["jobs"]["pr-checks"]
+    assert job["if"] == "github.event_name == 'pull_request'"
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert [step["uses"] for step in job["steps"]] == ["Diaszano/workflows/actions/pr-checks@v2"]
+    # The shared action reads the pull request itself; nothing from it is interpolated here
+    assert "github.event.pull_request" not in yaml.dump(job)
 
-    content = yaml.load(raw_text, Loader=yaml.BaseLoader)
-    conventions_job = content.get("jobs", {}).get("conventions")
-    assert conventions_job is not None, "Workflow must have a 'conventions' job"
 
-    # Verify env is used rather than unsafe shell interpolation
-    raw_conventions = yaml.dump(conventions_job)
-    assert "PR_TITLE:" in raw_conventions or "PR_HEAD_REF:" in raw_conventions, "Metadata must be passed via env vars"
-    assert "${{ github.event.pull_request.title }}" not in raw_conventions.replace("PR_TITLE: ${{ github.event.pull_request.title }}", ""), (
-        "Unsanitized PR title must not be interpolated directly in shell commands"
-    )
+def test_required_check_jobs_keep_their_ids_as_names() -> None:
+    root = Path(__file__).resolve().parents[2]
+    jobs = yaml.load((root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+
+    # The main ruleset requires "pr-checks" and "quality": a name would rename the check
+    for job_id in ("pr-checks", "quality"):
+        assert "name" not in jobs[job_id]
 
 
 def test_ci_revalidates_edited_pr_title() -> None:
@@ -69,10 +71,6 @@ def test_ci_revalidates_edited_pr_title() -> None:
 
     pull_request = content["on"]["pull_request"]
     assert set(pull_request["types"]) >= {"opened", "synchronize", "reopened", "edited"}
-    validation = next(step for step in content["jobs"]["conventions"]["steps"] if step.get("name") == "Validate PR metadata")
-    env = validation["env"]
-    assert env["PR_AUTHOR"] == "${{ github.event.pull_request.user.login }}"
-    assert "GITHUB_ACTOR" not in env
 
 
 def test_workflows_use_the_uv_version_pinned_in_mise() -> None:
@@ -90,4 +88,5 @@ def test_workflows_use_the_uv_version_pinned_in_mise() -> None:
         for step in job.get("steps", [])
         if step.get("uses", "").startswith("astral-sh/setup-uv@")
     }
+    # Only binaries.yml still installs uv itself; the other jobs get it from mise.toml
     assert versions == {mise_uv}

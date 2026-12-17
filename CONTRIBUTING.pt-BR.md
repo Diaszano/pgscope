@@ -21,8 +21,8 @@ Todas as branches de trabalho devem seguir a convenção de nomenclatura estrutu
 `<category>/<short-description>`
 
 Categorias permitidas:
-- `feature/`: Novas funcionalidades ou capacidades (ex.: `feature/query-pagination`)
-- `bugfix/`: Correções de bugs não críticos (ex.: `bugfix/pool-connection-leak`)
+- `feat/`: Novas funcionalidades ou capacidades (ex.: `feat/query-pagination`)
+- `fix/`: Correções de bugs não críticos (ex.: `fix/pool-connection-leak`)
 - `hotfix/`: Correções críticas para defeitos em produção, aplicadas imediatamente
 - `docs/`: Adições e melhorias na documentação
 - `test/`: Adição ou melhoria de suítes de testes
@@ -30,10 +30,11 @@ Categorias permitidas:
 - `build/`: Empacotamento, gerenciamento de dependências ou configuração de build
 - `perf/`: Otimizações de desempenho
 - `refactor/`: Refatoração de código sem alterar o comportamento externo
+- `style/`: Mudanças apenas de formatação
 - `chore/`: Tarefas rotineiras de manutenção
 - `revert/`: Reversão de uma mudança anterior
 
-Branches automatizadas de dependências criadas por ferramentas de bot devem usar `dependabot/...`.
+A descrição fica em kebab-case minúsculo (palavras `[a-z0-9]` unidas por `-`). Branches automatizadas de dependências criadas por ferramentas de bot devem usar `dependabot/...`.
 
 ---
 
@@ -57,7 +58,7 @@ Tipos permitidos:
 
 Breaking changes devem indicar o impacto de quebra usando `!` imediatamente antes dos dois-pontos (ex.: `feat(api)!: remove deprecated flags`) e documentar a breaking change no rodapé.
 
-Os títulos de pull requests devem seguir o mesmo formato do Conventional Commits, pois o squash merge usa o título como mensagem do commit resultante. O CI valida os títulos quando um PR é aberto, recebe novos commits, é reaberto ou é editado. A autorização de branches do Dependabot é baseada no autor do PR, portanto uma pessoa editando ou reexecutando um PR de bot não altera o autor dele.
+Os títulos de pull requests devem seguir o mesmo formato do Conventional Commits, pois o squash merge usa o título como mensagem do commit resultante. O job de CI `pr-checks` valida o nome da branch, o título e o assunto de cada commit (até 100 caracteres) quando um PR é aberto, recebe novos commits, é reaberto ou é editado. Um commit `feat`, `fix` ou incompatível na `main` faz o semantic-release publicar uma nova versão; não existe pull request de release.
 
 ---
 
@@ -74,7 +75,7 @@ Os títulos de pull requests devem seguir o mesmo formato do Conventional Commit
    uv run python scripts/ci/check_version.py
    uv build
    ```
-   As receitas `just lock-check`, `just lint`, `just typecheck`, `just test-unit` e `just build` oferecem os atalhos equivalentes. O CI executa os testes de integração com PostgreSQL separadamente, com sua matriz PG16/17; consulte [CI/CD](docs/ci-cd.md) para o comando que usa Docker.
+   O `mise run ci` roda todas elas, mais o `actionlint`, exatamente como o job de CI `quality`. As receitas `just lock-check`, `just lint`, `just typecheck`, `just test-unit` e `just build` oferecem os atalhos equivalentes. O CI executa os testes de integração com PostgreSQL separadamente, com sua matriz PG16/17; consulte [CI/CD](docs/ci-cd.md) para o comando que usa Docker.
 3. **Estratégia de Squash Merge**: Todos os pull requests são integrados à `main` usando **Squash and Merge**. Isso garante que cada funcionalidade ou correção represente um commit limpo e atômico, com histórico semântico na linha principal.
 4. **Propriedade de Código e Revisão**: Caminhos críticos (`.github/workflows/`, `scripts/ci/`, `pyproject.toml`) exigem aprovação dos mantenedores designados em [`.github/CODEOWNERS`](.github/CODEOWNERS).
 

@@ -1,0 +1,21 @@
+name: Mise tools
+
+on:
+  schedule:
+    - cron: '0 12 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mise-tools
+  cancel-in-progress: false
+
+jobs:
+  update:
+    uses: Diaszano/workflows/.github/workflows/mise-tools.yml@v2
+    with:
+      install: uv sync --locked --group dev
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

@@ -17,11 +17,8 @@ def test_proposal_uses_workflow_context_names_and_both_required_postgres_version
     content = (ROOT / "docs" / "github-settings.md").read_text(encoding="utf-8")
 
     for job in (
-        "Validate PR Conventions",
-        "Lint & Code Style",
-        "Static Type Analysis",
-        "Unit & Release Tests",
-        "Package Build & Version Gate",
+        "`pr-checks`",
+        "`quality`",
         "Integration (PG 16)",
         "Integration (PG 17)",
     ):
@@ -32,16 +29,18 @@ def test_proposal_uses_workflow_context_names_and_both_required_postgres_version
     assert "release handoff depends on that job" in content
 
 
-def test_release_pr_guidance_documents_tokens_and_auto_merge() -> None:
+def test_release_guidance_documents_the_release_app_and_its_bypass() -> None:
     content = (ROOT / "docs" / "github-settings.md").read_text(encoding="utf-8").lower()
 
-    assert "does not push to `main`" in content
-    assert "release_please_token" in content
+    assert "pushes to `main`" in content
+    assert "release_app_id" in content
+    assert "release_app_private_key" in content
+    assert "release_please_token" not in content
     assert "homebrew_tap_token" in content
     assert "github_token" in content
     assert "do not trigger workflows" in content
-    assert "allow auto-merge" in content
-    assert "release-please--branches--main" in content
+    assert "bypass list of the `main` ruleset" in content
+    assert "release-please" not in content
     assert "broad human-role bypass" in content
 
 

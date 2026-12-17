@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import tomllib
 from pathlib import Path
@@ -13,7 +12,7 @@ def test_cd_smoke_all_workflows_and_docs_exist() -> None:
     workflows_dir = root / ".github" / "workflows"
 
     # Active expected workflows
-    expected_workflows = ["ci.yml", "release.yml", "retry-publish.yml", "security.yml"]
+    expected_workflows = ["ci.yml", "release.yml", "binaries.yml", "mise-tools.yml", "retry-publish.yml", "security.yml"]
     for wf in expected_workflows:
         assert (workflows_dir / wf).is_file(), f"Expected workflow {wf} is missing"
 
@@ -45,15 +44,14 @@ def test_cd_smoke_package_and_lock_invariants() -> None:
     assert version.count(".") == 2, f"Project version must be valid SemVer X.Y.Z, got: {version}"
     assert not version.startswith("v"), f"pyproject.toml version must be unprefixed, got: {version}"
 
-    # Release Please is configured outside pyproject.toml; the manifest must track the project version.
-    manifest = json.loads((root / ".release-please-manifest.json").read_text(encoding="utf-8"))
-    assert manifest == {".": version}
+    # semantic-release stamps pyproject.toml and uv.lock in the same release commit.
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    assert [pkg["version"] for pkg in lock["package"] if pkg["name"] == "pgscope"] == [version]
 
 
 def test_cd_smoke_scripts_are_executable() -> None:
     root = Path(__file__).resolve().parents[2]
     scripts = [
-        "scripts/ci/check_pr_metadata.py",
         "scripts/ci/check_version.py",
         "scripts/ci/validate_release.py",
         "scripts/ci/scan_image.sh",

@@ -13,28 +13,29 @@ O projeto usa workflows do GitHub Actions para validação contínua e releases 
        │
        ▼ (Pull Request)
 [.github/workflows/ci.yml]
-       ├── Lint & Formatting (Ruff)
-       ├── Type Checking (Pyright)
-       ├── Unit & Release Tests (pytest tests/unit tests/release)
-       ├── Package Build (uv build)
+       ├── quality (mise run ci)
+       │     ├── Lint & Formatting (Ruff, actionlint)
+       │     ├── Type Checking (Pyright)
+       │     ├── Unit & Release Tests (pytest tests/unit tests/release)
+       │     └── Package Build (uv build)
        ├── HypoPG Integration Gate (PG16 & PG17)
-       └── PR Metadata & Conventional Commits Validation
+       └── pr-checks (branch name, PR title & Conventional Commits)
        │
        ▼ (Merge to main)
-[Release Handoff]
+[.github/workflows/release.yml]
        │
-       ▼ (Trigger reusable .github/workflows/release.yml)
-[Release Please Job]
-       ├── Open/update the release PR "chore(release): X.Y.Z" (pyproject.toml, uv.lock, CHANGELOG.md)
-       ├── Enable auto-merge (squash); the PR must pass the required CI checks
-       └── When the release PR merges: create tag vX.Y.Z & GitHub Release
+       ▼ (Reusable Diaszano/workflows release.yml, as the release app)
+[semantic-release Job]
+       ├── Run "mise run ci" again (lock, lint, types, unit & release tests, build)
+       ├── Commit "chore(release): X.Y.Z [skip ci]" to main (pyproject.toml, uv.lock, CHANGELOG.md)
+       └── Create tag vX.Y.Z & GitHub Release
        │
        ▼ (On New Release)
 [Attach Distributions]
        └── Build wheel/sdist and upload them to the GitHub Release
        │
        ▼ (On New Release)
-[Standalone Binaries & Homebrew] (.github/workflows/binaries.yml, triggered by the published release)
+[Standalone Binaries & Homebrew] (.github/workflows/binaries.yml, called by release.yml)
        ├── Build darwin/linux amd64/arm64 tarballs + sha256 and upload to the GitHub Release
        └── Update Casks/pgscope.rb in Diaszano/homebrew-tap
        │
@@ -56,7 +57,7 @@ O projeto usa workflows do GitHub Actions para validação contínua e releases 
 
 - **Verificação do Lock de Dependências**: `uv lock --check` garante que as dependências em `uv.lock` correspondam estritamente ao `pyproject.toml`.
 - **Especificação das Tags de Release**: Releases estáveis seguem estritamente o formato `vX.Y.Z`, em que X, Y e Z são inteiros não negativos. Tags de pré-release (`-rc`, `-alpha`, `-beta`) são proibidas na entrega estável.
-- **Origem da Versão**: o Release Please deriva a próxima versão dos Conventional Commits (`feat` incrementa a minor, `fix` incrementa a patch) e a registra em `.release-please-manifest.json`, `pyproject.toml` e `uv.lock` no PR de release.
+- **Origem da Versão**: o semantic-release deriva a próxima versão dos Conventional Commits (`feat` incrementa a minor, `fix` incrementa a patch) e a registra em `pyproject.toml` e `uv.lock` no commit `chore(release): X.Y.Z [skip ci]` que ele envia para a `main`. As regras estão em `.releaserc.json`.
 - **Política de Versão Zero**: Enquanto estiver na `0.x.y`, mudanças incompatíveis incrementam a minor (`0.3.0` -> `0.4.0`) em vez de saltar para `1.0.0`.
 
 ## 3. Download e Verificação de Imagens
@@ -75,7 +76,7 @@ docker run -it --rm \
 
 ## 4. Procedimento de Recuperação de Release Parcial
 
-Em cenários raros em que o Release Please cria a tag de um release e o publica no GitHub Releases, mas timeouts de rede ou do registry de contêineres interrompem o build ou a promoção da imagem:
+Em cenários raros em que o semantic-release cria a tag de um release e o publica no GitHub Releases, mas timeouts de rede ou do registry de contêineres interrompem o build ou a promoção da imagem:
 
 1. **Não crie uma versão duplicada nem refaça a tag manualmente.**
 2. Acesse Actions -> workflow **Retry Publish** (`.github/workflows/retry-publish.yml`).
@@ -95,7 +96,6 @@ Antes de fazer merge de qualquer mudança na `main` ou de criar tags de versões
 - **Higiene e Convenções do Repositório**:
   - `uv run pytest -q tests/release/test_repository_conventions.py`
   - `uv run pytest -q tests/release/test_dependabot_config.py`
-  - `uv run pytest -q tests/release/test_pr_metadata.py`
 - **Qualidade de Código e Análise Estática**:
   - `uv lock --check`
   - `uv run ruff check .`
@@ -117,18 +117,18 @@ Antes de fazer merge de qualquer mudança na `main` ou de criar tags de versões
 
 | Secret | Usado por | Acesso necessário |
 |--------|-----------|-------------------|
-| `RELEASE_PLEASE_TOKEN` | `release.yml` (Release Please e auto-merge) | Personal access token com permissão de escrita em contents e pull requests deste repositório |
+| `RELEASE_APP_PRIVATE_KEY` (com a variável `RELEASE_APP_ID`) | `release.yml` (semantic-release) e `mise-tools.yml` | Chave privada do GitHub App de release, instalado neste repositório com permissão de escrita em contents e pull requests |
 | `HOMEBREW_TAP_TOKEN` | `binaries.yml` (atualização do cask do Homebrew) | Personal access token com permissão de escrita em contents de `Diaszano/homebrew-tap` |
 
-Um personal access token é usado nos releases porque pull requests e releases criados com o `GITHUB_TOKEN` não disparam outros workflows. Com o token padrão, o CI nunca rodaria no PR de release (seus checks obrigatórios ficariam pendentes) e o `binaries.yml` não iniciaria quando o release fosse publicado.
+Um GitHub App é usado nos releases porque um push feito com o `GITHUB_TOKEN` não passa pelo ruleset da `main` nem dispara outros workflows.
 
-O pipeline depende de **Allow auto-merge** estar habilitado e do ruleset da `main` exigir os checks de CI. Nada faz push direto na `main`, então nenhum bypass do ruleset é necessário. O PR de release usa a branch `release-please--branches--main--components--pgscope`, que o `scripts/ci/check_pr_metadata.py` aceita.
+O commit de release é enviado direto para a `main`, então o app de release precisa estar na lista de bypass do ruleset da `main`. Não existe pull request de release e o auto-merge não participa.
 
 ## 7. Versões do Python
 
 | Papel | Versão | Definida em |
 |-------|--------|-------------|
-| Mínima suportada (piso) | 3.14 | `requires-python`, `target-version` do Ruff e `pythonVersion` do Pyright; testada pelo job de CI `unit` |
+| Mínima suportada (piso) | 3.14 | `requires-python`, `target-version` do Ruff e `pythonVersion` do Pyright; testada pelo job de CI `quality` |
 | Construída, entregue e usada no desenvolvimento | 3.14 | `mise.toml` (`python_version`), os workflows de CI, o `Dockerfile` e os binários standalone |
 
-O `tests/release/test_python_versions.py` falha se esses valores divergirem. Para migrar para outra versão do Python, altere juntos o `python_version` em `mise.toml`, as linhas `uv python install` dos workflows e as tags de imagem do `Dockerfile`.
+O `tests/release/test_python_versions.py` falha se esses valores divergirem. Para migrar para outra versão do Python, altere juntos o `python_version` em `mise.toml`, a linha `uv python install` do `binaries.yml` e as tags de imagem do `Dockerfile`.

@@ -4,7 +4,30 @@ python_version = "3.14"
 [tools]
 python = "{{ vars.python_version }}"
 uv = "0.13.10"
+actionlint = "1.7.12"
+shellcheck = "0.12.0" # actionlint runs it on the workflow scripts
 
 [env]
 # uv ignores mise's Python and picks the newest interpreter it finds; pin it to the same version.
 UV_PYTHON = "{{ vars.python_version }}"
+
+[tasks.fmt-check]
+run = "uv run ruff format --check ."
+
+[tasks.lint]
+run = ["uv lock --check", "uv run ruff check .", "actionlint"]
+
+[tasks.typecheck]
+run = "uv run pyright"
+
+[tasks.test]
+# The suites open local sockets, which a proxy must not intercept
+env = { NO_PROXY = "*", no_proxy = "*" }
+run = "uv run pytest -q tests/unit tests/release"
+
+[tasks.build]
+run = ["uv run python scripts/ci/check_version.py", "uv build"]
+
+# .github/workflows/ci.yml runs this same task.
+[tasks.ci]
+depends = ["fmt-check", "lint", "typecheck", "test", "build"]

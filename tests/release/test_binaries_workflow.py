@@ -18,9 +18,10 @@ def _load_workflow() -> dict[str, Any]:
 def test_binaries_workflow_triggers() -> None:
     wf = _load_workflow()
     triggers = wf.get("on", {})
-    assert "release" in triggers or "workflow_dispatch" in triggers
-    if "release" in triggers:
-        assert triggers["release"].get("types") == ["published"]
+    # release.yml calls it after a release; workflow_dispatch rebuilds an existing tag
+    assert set(triggers) == {"workflow_call", "workflow_dispatch"}
+    assert triggers["workflow_call"]["inputs"]["tag"]["required"] == "true"
+    assert triggers["workflow_call"]["secrets"]["HOMEBREW_TAP_TOKEN"]["required"] == "true"
 
 
 def test_binaries_workflow_matrix_platforms() -> None:
