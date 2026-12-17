@@ -186,3 +186,6 @@ devenv.local.nix
 
 # Worktrunk worktrees
 .worktrees/
+
+# Worktrunk worktrees
+.worktrees/
