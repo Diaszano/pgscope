@@ -54,8 +54,6 @@ def test_cd_smoke_scripts_are_executable() -> None:
     scripts = [
         "scripts/ci/check_version.py",
         "scripts/ci/validate_release.py",
-        "scripts/ci/scan_image.sh",
-        "scripts/ci/promote_image.sh",
         "scripts/ci/validate_release_ref.py",
         "scripts/ci/build_hypopg_image.sh",
         "scripts/release/build.sh",

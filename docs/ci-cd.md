@@ -40,7 +40,7 @@ The project uses GitHub Actions workflows for continuous validation and zero-man
        └── Update Casks/pgscope.rb in Diaszano/homebrew-tap
        │
        ▼ (On New Release)
-[Multiarch GHCR Staging & Delivery]
+[Multiarch GHCR Staging & Delivery] (one job calling Diaszano/workflows docker.yml@v2)
        ├── Docker Buildx & QEMU (linux/amd64, linux/arm64)
        ├── Generate SLSA Provenance & SBOM (SPDX)
        ├── Stage immutable image: ghcr.io/diaszano/pgscope:sha-<commit-sha>
@@ -81,7 +81,7 @@ In rare scenarios where semantic-release successfully tags a release and publish
 1. **Do not create a duplicate version or re-tag manually.**
 2. Navigate to Actions -> **Retry Publish** workflow (`.github/workflows/retry-publish.yml`).
 3. Click **Run workflow**, enter the existing verified tag (e.g. `v0.3.0`), and submit.
-4. The workflow verifies the tag format, matching `pyproject.toml` version, and checked-out tag commit, builds the staging image from that exact commit, scans both architectures with Trivy, and repairs safe aliases without bumping version numbers.
+4. The workflow verifies the tag format, matching `pyproject.toml` version, and checked-out tag commit, then calls the same shared workflow as a release (`Diaszano/workflows/.github/workflows/docker.yml@v2`), which checks out the tag, builds the staging image, scans both architectures with Trivy, and repairs safe aliases without bumping version numbers.
 5. Recovery never changes a version tag to a different digest. It advances floating aliases only when their recorded image version is not newer than the requested release; missing or unparseable version metadata stops recovery. Normal release promotion and recovery share one concurrency group to prevent alias races.
 6. If only the standalone binaries or the Homebrew cask failed, run **Build and Release Standalone Binaries** (`.github/workflows/binaries.yml`) manually with the same tag.
 
@@ -109,7 +109,7 @@ Before merging any change to `main` or tagging production versions, the full sui
   - `uv build` (producing valid wheel and sdist)
   - `docker buildx build --platform linux/amd64,linux/arm64 .`
 - **Security & Attestation Invariants**:
-  - Pinned GitHub Actions commit SHAs in `.github/workflows/*.yml`
+  - Pinned GitHub Actions commit SHAs in `.github/workflows/*.yml`; the shared base `Diaszano/workflows` is followed by its `v2` tag and pins its own actions by major tag
   - Fail-closed Trivy container vulnerability scanner
   - Immutable SHA256 digest promotion without floating-tag race conditions
 

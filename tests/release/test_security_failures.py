@@ -25,6 +25,7 @@ def test_no_dockerhub_secrets_in_active_workflows():
     active_workflows = [
         Path(".github/workflows/ci.yml"),
         Path(".github/workflows/release.yml"),
+        Path(".github/workflows/retry-publish.yml"),
         Path(".github/workflows/security.yml"),
     ]
     for wf in active_workflows:
@@ -35,14 +36,16 @@ def test_no_dockerhub_secrets_in_active_workflows():
 
 
 def test_false_positive_scan_denied():
-    """Verify that scan script fails closed on critical vulnerabilities."""
-    scan_script = Path("scripts/ci/scan_image.sh")
-    assert scan_script.exists()
-    content = scan_script.read_text(encoding="utf-8")
+    """Verify that no image is published without the fail-closed scan of the shared workflow."""
+    # The scan itself (HIGH,CRITICAL, exit 1) is in Diaszano/workflows/actions/image-promote
+    for name, job_name in [("release.yml", "publish-image"), ("retry-publish.yml", "republish-image")]:
+        content = Path(".github/workflows", name).read_text(encoding="utf-8")
+        job = yaml.load(content, Loader=yaml.BaseLoader)["jobs"][job_name]
 
-    assert "--exit-code 1" in content
-    assert "HIGH,CRITICAL" in content
-    assert "|| true" not in content
+        assert job["uses"] == "Diaszano/workflows/.github/workflows/docker.yml@v2"
+        assert job["with"]["scan"] == "true"
+        assert "continue-on-error" not in content
+        assert "|| true" not in content
 
 
 def test_scheduled_security_scan_fails_on_high_critical_and_operational_errors():
