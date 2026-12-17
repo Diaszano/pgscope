@@ -40,6 +40,6 @@ def test_fork_pr_has_no_release_permissions() -> None:
     # The release job writes through the release app token, so it asks for no permission of its own
     assert "permissions" not in workflow["jobs"]["release"]
     assert workflow["jobs"]["publish-dist"]["permissions"] == {"contents": "write"}
-    assert workflow["jobs"]["build-image"]["permissions"] == {"contents": "read", "packages": "write"}
-    assert workflow["jobs"]["promote-image"]["permissions"] == {"contents": "read", "packages": "write"}
+    assert workflow["jobs"]["publish-image"]["permissions"] == {"contents": "read", "packages": "write"}
+    assert set(workflow["jobs"]) == {"release", "publish-dist", "publish-image", "binaries"}
     assert workflow["jobs"]["binaries"]["permissions"] == {"contents": "write"}

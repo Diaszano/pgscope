@@ -40,7 +40,7 @@ O projeto usa workflows do GitHub Actions para validação contínua e releases 
        └── Update Casks/pgscope.rb in Diaszano/homebrew-tap
        │
        ▼ (On New Release)
-[Multiarch GHCR Staging & Delivery]
+[Multiarch GHCR Staging & Delivery] (one job calling Diaszano/workflows docker.yml@v2)
        ├── Docker Buildx & QEMU (linux/amd64, linux/arm64)
        ├── Generate SLSA Provenance & SBOM (SPDX)
        ├── Stage immutable image: ghcr.io/diaszano/pgscope:sha-<commit-sha>
@@ -81,7 +81,7 @@ Em cenários raros em que o semantic-release cria a tag de um release e o public
 1. **Não crie uma versão duplicada nem refaça a tag manualmente.**
 2. Acesse Actions -> workflow **Retry Publish** (`.github/workflows/retry-publish.yml`).
 3. Clique em **Run workflow**, informe a tag existente já verificada (por exemplo, `v0.3.0`) e envie.
-4. O workflow verifica o formato da tag, a versão correspondente no `pyproject.toml` e o commit da tag obtido no checkout, constrói a imagem de staging a partir desse commit exato, escaneia as duas arquiteturas com o Trivy e repara os aliases seguros sem incrementar números de versão.
+4. O workflow verifica o formato da tag, a versão correspondente no `pyproject.toml` e o commit da tag obtido no checkout, e então chama o mesmo workflow compartilhado de um release (`Diaszano/workflows/.github/workflows/docker.yml@v2`), que faz o checkout da tag, constrói a imagem de staging, escaneia as duas arquiteturas com o Trivy e repara os aliases seguros sem incrementar números de versão.
 5. A recuperação nunca altera uma tag de versão para um digest diferente. Ela avança aliases flutuantes somente quando a versão de imagem registrada neles não é mais nova que o release solicitado; metadados de versão ausentes ou impossíveis de interpretar interrompem a recuperação. A promoção normal de release e a recuperação compartilham o mesmo grupo de concorrência para evitar corridas entre aliases.
 6. Se apenas os binários standalone ou o cask do Homebrew falharam, execute manualmente o workflow **Build and Release Standalone Binaries** (`.github/workflows/binaries.yml`) com a mesma tag.
 
@@ -109,7 +109,7 @@ Antes de fazer merge de qualquer mudança na `main` ou de criar tags de versões
   - `uv build` (gerando wheel e sdist válidos)
   - `docker buildx build --platform linux/amd64,linux/arm64 .`
 - **Invariantes de Segurança e Atestação**:
-  - SHAs de commit fixados (pinned) nas GitHub Actions em `.github/workflows/*.yml`
+  - SHAs de commit fixados (pinned) nas GitHub Actions em `.github/workflows/*.yml`; a base compartilhada `Diaszano/workflows` é seguida pela tag `v2` e fixa suas próprias actions por tag major
   - Scanner de vulnerabilidades de contêiner Trivy em modo fail-closed
   - Promoção de digest SHA256 imutável sem condições de corrida em tags flutuantes
 

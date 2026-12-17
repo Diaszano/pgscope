@@ -52,57 +52,23 @@ jobs:
   republish-image:
     name: Republish GHCR Artifacts
     needs: validate-ref
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    steps:
-      - name: Checkout target commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate-ref.outputs.commit_sha }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Install Trivy
-        run: |
-          set -euo pipefail
-          TRIVY_VERSION="0.76.1"
-          TRIVY_SHA256="c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0"
-          curl -sfLo /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  /tmp/trivy.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
-          rm -f /tmp/trivy.tar.gz
-          trivy --version
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build staging multiarch image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ghcr.io/diaszano/pgscope:sha-${{ needs.validate-ref.outputs.commit_sha }}
-          build-args: |
-            REVISION=${{ needs.validate-ref.outputs.commit_sha }}
-            VERSION=${{ needs.validate-ref.outputs.version }}
-          provenance: true
-          sbom: true
-
-      - name: Promote recovered image to stable tags
-        env:
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_TAG: ${{ inputs.tag }}
-        run: |
-          bash scripts/ci/promote_image.sh "ghcr.io/diaszano/pgscope" "$IMAGE_DIGEST" "$IMAGE_TAG"
+    # validate-ref proved that the tag is a release tag and which commit it names
+    uses: Diaszano/workflows/.github/workflows/docker.yml@v2
+    with:
+      # Fully qualified, so a branch with the same name is never built
+      ref: refs/tags/${{ inputs.tag }}
+      version: ${{ needs.validate-ref.outputs.version }}
+      image: ghcr.io/diaszano/pgscope
+      platforms: linux/amd64,linux/arm64
+      scan: true
+      attestations: true
+      tag-v-prefix: true
+      tag-major-zero: true
+      # The Dockerfile sets its own labels, which the repository metadata would override
+      metadata-labels: false
+      # No layer cache: a retry after a failed scan must pick up the fixed system packages
+      cache: false
+      timeout-minutes: 30

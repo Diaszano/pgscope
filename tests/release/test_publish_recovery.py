@@ -69,7 +69,25 @@ def test_release_and_recovery_serialize_alias_promotion() -> None:
     recovery = yaml.load((root / ".github" / "workflows" / "retry-publish.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     release = yaml.load((root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
-    promotion = release["jobs"]["promote-image"]["concurrency"]
+    promotion = release["jobs"]["publish-image"]["concurrency"]
     assert recovery["concurrency"]["group"] == promotion["group"]
     assert recovery["concurrency"]["cancel-in-progress"] == "false"
     assert promotion["cancel-in-progress"] == "false"
+    assert promotion["group"] == "image-alias-promotion"
+    # The run already holds the group: asking for it again in the job would deadlock the run
+    assert "concurrency" not in recovery["jobs"]["republish-image"]
+
+
+def test_recovery_republishes_the_validated_tag_with_minimal_permissions() -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.load((root / ".github" / "workflows" / "retry-publish.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    job = workflow["jobs"]["republish-image"]
+
+    assert workflow["permissions"] == {"contents": "read"}
+    assert job["needs"] == "validate-ref"
+    assert job["permissions"] == {"contents": "read", "packages": "write"}
+    assert job["uses"] == "Diaszano/workflows/.github/workflows/docker.yml@v2"
+    # The tag validate-ref checked and the version read from it, never a free-form input
+    # refs/tags/: checkout resolves a bare name as a branch first
+    assert job["with"]["ref"] == "refs/tags/${{ inputs.tag }}"
+    assert job["with"]["version"] == "${{ needs.validate-ref.outputs.version }}"

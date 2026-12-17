@@ -46,7 +46,7 @@ def test_scan_job_reports_advisories():
     workflow_text = str(jobs).lower()
 
     # Vulnerability scanner (e.g. trivy, snyk, dockerscout, or audit)
-    has_scanner = any(tool in workflow_text for tool in ["trivy", "scout", "scan", "audit", "promote_image"])
+    has_scanner = any(tool in workflow_text for tool in ["trivy", "scout", "scan", "audit"])
     assert has_scanner, "Docker release workflow must include a security vulnerability scan step"
 
 
@@ -56,10 +56,9 @@ def test_arm64_amd64_manifest():
         workflow = yaml.safe_load(f)
 
     jobs = workflow.get("jobs", {})
-    build_job = jobs.get("build-image") or jobs.get("build-and-push") or jobs.get("build")
-    assert build_job is not None, "Workflow must have a build job"
+    build_job = jobs.get("publish-image")
+    assert build_job is not None, "Workflow must have an image job"
 
-    steps = build_job.get("steps", [])
-    step_str = str(steps)
-    assert "linux/amd64" in step_str and "linux/arm64" in step_str, "Build step must target linux/amd64 and linux/arm64"
-    assert "setup-buildx-action" in step_str, "Build step must use setup-buildx-action"
+    # Buildx and QEMU are set up by the shared workflow
+    assert build_job["uses"] == "Diaszano/workflows/.github/workflows/docker.yml@v2"
+    assert build_job["with"]["platforms"] == "linux/amd64,linux/arm64", "Image must target linux/amd64 and linux/arm64"
