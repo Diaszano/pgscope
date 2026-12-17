@@ -16,7 +16,7 @@ SHARED_DOCKER_WORKFLOW = "Diaszano/workflows/.github/workflows/docker.yml@v2"
 
 IMAGE_JOBS = [
     ("release.yml", "publish-image", "${{ needs.release.outputs.tag }}", "${{ needs.release.outputs.version }}"),
-    ("retry-publish.yml", "republish-image", "${{ inputs.tag }}", "${{ needs.validate-ref.outputs.version }}"),
+    ("retry-publish.yml", "republish-image", "refs/tags/${{ inputs.tag }}", "${{ needs.validate-ref.outputs.version }}"),
 ]
 
 
@@ -84,6 +84,16 @@ def test_image_builds_stamp_the_release_version(workflow_name: str, job_name: st
     # The shared workflow checks out `ref` and passes VERSION and REVISION as build args
     assert inputs["ref"] == ref
     assert inputs["version"] == version
+
+
+@pytest.mark.parametrize(("workflow_name", "job_name", "ref", "version"), IMAGE_JOBS)
+def test_image_keeps_the_dockerfile_labels_and_fresh_layers(workflow_name: str, job_name: str, ref: str, version: str) -> None:
+    inputs = _job(workflow_name, job_name)["with"]
+
+    # Labels from docker/metadata-action would override the Dockerfile ones (description, url, source)
+    assert inputs["metadata-labels"] == "false"
+    # A cached layer would skip the apt-get upgrade of the Dockerfile
+    assert inputs["cache"] == "false"
 
 
 @pytest.mark.parametrize(("workflow_name", "job_name", "ref", "version"), IMAGE_JOBS)

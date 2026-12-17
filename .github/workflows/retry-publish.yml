@@ -58,7 +58,8 @@ jobs:
     # validate-ref proved that the tag is a release tag and which commit it names
     uses: Diaszano/workflows/.github/workflows/docker.yml@v2
     with:
-      ref: ${{ inputs.tag }}
+      # Fully qualified, so a branch with the same name is never built
+      ref: refs/tags/${{ inputs.tag }}
       version: ${{ needs.validate-ref.outputs.version }}
       image: ghcr.io/diaszano/pgscope
       platforms: linux/amd64,linux/arm64
@@ -66,4 +67,8 @@ jobs:
       attestations: true
       tag-v-prefix: true
       tag-major-zero: true
+      # The Dockerfile sets its own labels, which the repository metadata would override
+      metadata-labels: false
+      # No layer cache: a retry after a failed scan must pick up the fixed system packages
+      cache: false
       timeout-minutes: 30

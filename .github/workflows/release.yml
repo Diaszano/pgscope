@@ -73,6 +73,10 @@ jobs:
       attestations: true
       tag-v-prefix: true
       tag-major-zero: true
+      # The Dockerfile sets its own labels, which the repository metadata would override
+      metadata-labels: false
+      # No layer cache: the apt-get upgrade of the Dockerfile must run on every build
+      cache: false
       # Build plus scan and promotion took about 4.5 minutes in past releases
       timeout-minutes: 30
 

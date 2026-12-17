@@ -88,5 +88,6 @@ def test_recovery_republishes_the_validated_tag_with_minimal_permissions() -> No
     assert job["permissions"] == {"contents": "read", "packages": "write"}
     assert job["uses"] == "Diaszano/workflows/.github/workflows/docker.yml@v2"
     # The tag validate-ref checked and the version read from it, never a free-form input
-    assert job["with"]["ref"] == "${{ inputs.tag }}"
+    # refs/tags/: checkout resolves a bare name as a branch first
+    assert job["with"]["ref"] == "refs/tags/${{ inputs.tag }}"
     assert job["with"]["version"] == "${{ needs.validate-ref.outputs.version }}"

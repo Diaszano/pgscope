@@ -21,7 +21,7 @@ The release workflows are configured for the following supply-chain checks. No p
 - **Package Registry**: The workflow targets GitHub Container Registry (`ghcr.io/diaszano/pgscope`); package visibility and published manifests remain unverified.
 - **Software Bill of Materials (SBOM)**: Buildx is configured to generate an SBOM for each published image.
 - **Build Provenance**: Buildx is configured to generate provenance linking the image to its build inputs.
-- **Pinned Dependencies**: All dependencies are locked in `uv.lock`. Workflows pin all third-party GitHub Actions to immutable 40-character commit SHAs.
+- **Pinned Dependencies**: All dependencies are locked in `uv.lock`. The workflows of this repository pin third-party GitHub Actions to immutable 40-character commit SHAs. The shared `Diaszano/workflows` workflows they call at `@v2` (release and image publication) reference the actions they use by major tag.
 
 ---
 
