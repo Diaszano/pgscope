@@ -4,7 +4,7 @@
 
 Versão Base: (avaliada dinamicamente a partir do `pyproject.toml`)
 Registry de Imagens Principal: `ghcr.io/diaszano/pgscope`
-Automação de Release: Release Please (googleapis/release-please-action v5.0.0) via GitHub Actions
+Automação de Release: semantic-release (workflow reutilizável de `Diaszano/workflows`) via GitHub Actions
 
 ## Checklist de Verificação Pré-Release
 
@@ -28,11 +28,10 @@ Execute os seguintes gates de verificação antes de criar a tag e publicar qual
    - Os metadados do PR são validados conforme o Conventional Commits.
    - Segredos privilegiados e permissões de publicação são bloqueados em eventos de PR.
 
-2. **Branch Main e Release Please**:
+2. **Branch Main e semantic-release**:
    - Pushes na `main` avaliam o histórico de commits usando Conventional Commits.
-   - O Release Please abre ou atualiza um PR de release (`chore(release): X.Y.Z`, branch `release-please--branches--main--components--pgscope`) que atualiza `pyproject.toml`, `uv.lock` e `CHANGELOG.md` (política de versão zero pré-1.0: mudanças incompatíveis incrementam a minor).
-   - O auto-merge (squash) fica habilitado nesse PR e conclui assim que os checks obrigatórios passam. Nada faz push direto na `main`.
-   - Ao fazer o merge do PR de release, o Release Please cria a tag `vX.Y.Z` e o GitHub Release, e o workflow então anexa a ele os pacotes wheel e sdist. O novo fluxo ainda não produziu um release, então os artefatos de release remotos não foram verificados para ele.
+   - Quando há commit `feat`, `fix` ou incompatível, o semantic-release atualiza `pyproject.toml`, `uv.lock` e `CHANGELOG.md` (política de versão zero pré-1.0: mudanças incompatíveis incrementam a minor) e envia o commit `chore(release): X.Y.Z [skip ci]` direto para a `main` como o app de release. Não existe pull request de release.
+   - Em seguida ele cria a tag `vX.Y.Z` e o GitHub Release, e o workflow anexa a ele os pacotes wheel e sdist. O novo fluxo ainda não produziu um release, então os artefatos de release remotos não foram verificados para ele.
 
 3. **Entrega Multiarquitetura no GHCR**:
    - Imagens multiarquitetura (`linux/amd64,linux/arm64`) são construídas com o Docker Buildx e preparadas (staged) usando SHAs de commit imutáveis.
@@ -41,7 +40,7 @@ Execute os seguintes gates de verificação antes de criar a tag e publicar qual
    - Os digests de staging verificados são promovidos para as tags `vX.Y.Z`, `X.Y`, `X` e `latest` em `ghcr.io/diaszano/pgscope`.
 
 4. **Binários Standalone e Homebrew**:
-   - A publicação do release dispara `.github/workflows/binaries.yml`, que constrói os tarballs `darwin`/`linux` `amd64`/`arm64` com arquivos `sha256`, envia-os ao release e atualiza `Casks/pgscope.rb` em `Diaszano/homebrew-tap`.
+   - Depois do release, o `release.yml` chama `.github/workflows/binaries.yml`, que constrói os tarballs `darwin`/`linux` `amd64`/`arm64` com arquivos `sha256`, envia-os ao release e atualiza `Casks/pgscope.rb` em `Diaszano/homebrew-tap`.
    - O workflow falha se `HOMEBREW_TAP_TOKEN` estiver ausente, se faltar algum checksum ou se o push no tap falhar.
 
 ## Procedimento de Rollback em Produção e Backout de Emergência

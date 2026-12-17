@@ -2,15 +2,11 @@ name: CI
 
 on:
   pull_request:
+    # "edited" reruns pr-checks when the pull request title changes
     types: [opened, synchronize, reopened, edited]
-    branches:
-      - main
-      - "feature/**"
-      - "bugfix/**"
-      - "hotfix/**"
+    branches: [main]
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -19,136 +15,39 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Job ids double as the check names the "main" ruleset requires (pr-checks, quality);
+# renaming them, or giving them a `name:`, changes the names the ruleset has to require
 jobs:
-  conventions:
-    name: Validate PR Conventions
+  pr-checks:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Validate branch name, PR title and commits
+        uses: Diaszano/workflows/actions/pr-checks@v2
+
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Setup project
+        uses: Diaszano/workflows/actions/setup@v2
         with:
-          version: "0.13.10"
-          enable-cache: true
+          install: uv sync --locked --group dev
+          cache-paths: ~/.cache/uv
+          cache-key-files: uv.lock
 
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Validate PR metadata
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_HEAD_REF: ${{ github.head_ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: |
-          uv run python scripts/ci/check_pr_metadata.py
-
-  lint:
-    name: Lint & Code Style
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Check lockfile consistency
-        run: uv lock --check
-
-      - name: Run Ruff Linter
-        run: uv run ruff check .
-
-      - name: Run Ruff Format Check
-        run: uv run ruff format --check .
-
-  typecheck:
-    name: Static Type Analysis
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Install dependencies
-        run: uv sync --locked --group dev
-
-      - name: Run Pyright
-        run: uv run pyright
-
-  unit:
-    name: Unit & Release Tests
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Install dependencies
-        run: uv sync --locked --group dev
-
-      - name: Run Unit and Release test suites
-        env:
-          NO_PROXY: "*"
-        run: |
-          export no_proxy="*"
-          uv run pytest -q tests/unit tests/release
-
-  package:
-    name: Package Build & Version Gate
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Verify package version metadata
-        run: uv run python scripts/ci/check_version.py
-
-      - name: Build wheel and sdist
-        run: uv build
+      # The same task runs locally: fmt-check, lint, typecheck, test and build of mise.toml
+      - name: Format, lint, typecheck, test and build
+        run: mise run ci
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -175,17 +74,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Setup project
+        uses: Diaszano/workflows/actions/setup@v2
         with:
-          version: "0.13.10"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.14
-
-      - name: Install dependencies
-        run: uv sync --locked --group dev
+          tools: python uv
+          install: uv sync --locked --group dev
+          cache-paths: ~/.cache/uv
+          cache-key-files: uv.lock
 
       - name: Build PostgreSQL container image with HypoPG
         env:
@@ -202,19 +97,3 @@ jobs:
         run: |
           export no_proxy="*"
           uv run pytest -q tests/integration
-
-  release:
-    name: Delivery Handoff Gate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: write
-      packages: write
-    needs:
-      - conventions
-      - lint
-      - typecheck
-      - unit
-      - package
-      - integration
-    uses: ./.github/workflows/release.yml
-    secrets: inherit

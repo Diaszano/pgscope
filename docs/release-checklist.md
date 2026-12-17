@@ -4,7 +4,7 @@
 
 Base Version: (evaluated dynamically from `pyproject.toml`)
 Primary Image Registry: `ghcr.io/diaszano/pgscope`
-Release Automation: Release Please (googleapis/release-please-action v5.0.0) via GitHub Actions
+Release Automation: semantic-release (reusable workflow of `Diaszano/workflows`) via GitHub Actions
 
 ## Pre-Release Verification Checklist
 
@@ -28,11 +28,10 @@ Execute the following verification gates before tagging and publishing any relea
    - PR metadata is validated against Conventional Commits.
    - Privileged secrets and publish permissions are blocked on PR events.
 
-2. **Main Branch & Release Please**:
+2. **Main Branch & semantic-release**:
    - Pushes to `main` evaluate commit history using Conventional Commits.
-   - Release Please opens or updates a release pull request (`chore(release): X.Y.Z`, branch `release-please--branches--main--components--pgscope`) that bumps `pyproject.toml`, `uv.lock` and `CHANGELOG.md` (pre-1.0 zero-version policy: breaking changes increment minor).
-   - Auto-merge (squash) is enabled on that PR and completes once the required checks pass. Nothing pushes directly to `main`.
-   - Merging the release PR makes Release Please create the `vX.Y.Z` tag and GitHub Release, and the workflow then attaches the wheel and sdist to it. The new flow has not produced a release yet, so remote release artifacts have not been verified for it.
+   - When there is a `feat`, `fix` or breaking commit, semantic-release bumps `pyproject.toml`, `uv.lock` and `CHANGELOG.md` (pre-1.0 zero-version policy: breaking changes increment minor) and pushes the commit `chore(release): X.Y.Z [skip ci]` directly to `main` as the release app. There is no release pull request.
+   - It then creates the `vX.Y.Z` tag and GitHub Release, and the workflow attaches the wheel and sdist to it. The new flow has not produced a release yet, so remote release artifacts have not been verified for it.
 
 3. **GHCR Multiarch Delivery**:
    - Multiarch images (`linux/amd64,linux/arm64`) are built with Docker Buildx and staged using immutable commit SHAs.
@@ -41,7 +40,7 @@ Execute the following verification gates before tagging and publishing any relea
    - Verified staging digests are promoted to `vX.Y.Z`, `X.Y`, `X`, and `latest` tags on `ghcr.io/diaszano/pgscope`.
 
 4. **Standalone Binaries & Homebrew**:
-   - Publishing the release triggers `.github/workflows/binaries.yml`, which builds `darwin`/`linux` `amd64`/`arm64` tarballs with `sha256` files, uploads them to the release and updates `Casks/pgscope.rb` in `Diaszano/homebrew-tap`.
+   - After the release, `release.yml` calls `.github/workflows/binaries.yml`, which builds `darwin`/`linux` `amd64`/`arm64` tarballs with `sha256` files, uploads them to the release and updates `Casks/pgscope.rb` in `Diaszano/homebrew-tap`.
    - The workflow fails if `HOMEBREW_TAP_TOKEN` is missing, a checksum is missing, or the tap push fails.
 
 ## Production Rollback & Emergency Backout Procedure

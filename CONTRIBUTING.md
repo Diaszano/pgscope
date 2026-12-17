@@ -21,8 +21,8 @@ All working branches must follow the structured category naming convention:
 `<category>/<short-description>`
 
 Allowed categories:
-- `feature/`: New features or capabilities (e.g., `feature/query-pagination`)
-- `bugfix/`: Non-critical bug fixes (e.g., `bugfix/pool-connection-leak`)
+- `feat/`: New features or capabilities (e.g., `feat/query-pagination`)
+- `fix/`: Non-critical bug fixes (e.g., `fix/pool-connection-leak`)
 - `hotfix/`: Critical fixes targeting production defects immediately
 - `docs/`: Documentation additions and improvements
 - `test/`: Adding or improving test suites
@@ -30,10 +30,11 @@ Allowed categories:
 - `build/`: Packaging, dependency management, or build configuration
 - `perf/`: Performance optimizations
 - `refactor/`: Refactoring code without altering external behavior
+- `style/`: Formatting-only changes
 - `chore/`: Routine maintenance tasks
 - `revert/`: Reverting an earlier change
 
-Automated dependency branches created by bot tools must use `dependabot/...`.
+The description is lowercase kebab-case (`[a-z0-9]` words joined by `-`). Automated dependency branches created by bot tools must use `dependabot/...`.
 
 ---
 
@@ -52,12 +53,13 @@ Allowed types:
 - `build`: Dependency updates, build tools, packaging
 - `perf`: Code change that improves performance
 - `refactor`: Code change that neither fixes a bug nor adds a feature
+- `style`: Formatting-only changes
 - `chore`: Maintenance tasks, meta files
 - `revert`: Reverts a prior commit
 
 Breaking changes must indicate breaking impact using `!` immediately preceding the colon (e.g., `feat(api)!: remove deprecated flags`) and document the breaking change in the footer.
 
-Pull request titles must follow the same Conventional Commits format because squash merge uses the title as the resulting commit message. CI validates titles when a PR opens, receives new commits, reopens, or is edited. Dependabot branch authorization is based on the PR author, so a human editing or rerunning a bot PR does not change its author.
+Pull request titles must follow the same Conventional Commits format because squash merge uses the title as the resulting commit message. The `pr-checks` CI job validates the branch name, the title and every commit subject (at most 100 characters) when a PR opens, receives new commits, reopens, or is edited. A `feat`, `fix` or breaking commit on `main` makes semantic-release publish a new version; there is no release pull request.
 
 ---
 
@@ -74,7 +76,7 @@ Pull request titles must follow the same Conventional Commits format because squ
    uv run python scripts/ci/check_version.py
    uv build
    ```
-   The `just lock-check`, `just lint`, `just typecheck`, `just test-unit`, and `just build` recipes provide the matching shortcuts. CI runs PostgreSQL integration tests separately with its PG16/17 matrix; see [CI/CD](docs/ci-cd.md) for that Docker-backed command.
+   `mise run ci` runs all of them, plus `actionlint`, exactly as the `quality` CI job does. The `just lock-check`, `just lint`, `just typecheck`, `just test-unit`, and `just build` recipes provide the matching shortcuts. CI runs PostgreSQL integration tests separately with its PG16/17 matrix; see [CI/CD](docs/ci-cd.md) for that Docker-backed command.
 3. **Squash Merge Strategy**: All pull requests are integrated into `main` using **Squash and Merge**. This ensures that each feature or fix represents a clean, atomic commit with semantic history on the mainline.
 4. **Code Ownership & Review**: Critical paths (`.github/workflows/`, `scripts/ci/`, `pyproject.toml`) require approval from maintainers designated in [`.github/CODEOWNERS`](.github/CODEOWNERS).
 

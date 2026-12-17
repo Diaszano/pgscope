@@ -38,7 +38,7 @@ def test_only_one_main_release_entry() -> None:
                 if "release" in jobs:
                     release_callers.append(wf_path.name)
 
-    assert release_callers == ["ci.yml"], f"Only ci.yml must trigger releases on main, found: {release_callers}"
+    assert release_callers == ["release.yml"], f"Only release.yml must trigger releases on main, found: {release_callers}"
 
 
 def test_no_dockerhub_references_in_active_workflows() -> None:
@@ -60,10 +60,10 @@ def test_ghcr_primary_image_reference() -> None:
     assert "ghcr.io/diaszano/pgscope" in content
 
 
-def test_release_checklist_documents_ghcr_and_release_please() -> None:
+def test_release_checklist_documents_ghcr_and_semantic_release() -> None:
     root = Path(__file__).resolve().parents[2]
     checklist = (root / "docs" / "release-checklist.md").read_text(encoding="utf-8")
 
     assert "GHCR" in checklist
-    assert "Release Please" in checklist
+    assert "semantic-release" in checklist
     assert "ghcr.io/diaszano/pgscope" in checklist

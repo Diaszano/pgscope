@@ -22,11 +22,10 @@ def workflow_def() -> dict[str, Any]:
 def test_unit_job_never_requires_docker(workflow_def: dict[str, Any]):
     """The unit test CI job must be isolated and never require Docker service or daemon."""
     jobs = workflow_def.get("jobs", {})
-    # Check for dedicated unit test job
-    unit_job_key = next((k for k in jobs if "unit" in k.lower()), None)
-    assert unit_job_key is not None, f"Expected a dedicated unit test job in CI workflow jobs: {list(jobs.keys())}"
+    # The quality job runs the unit suite through "mise run ci"
+    assert "quality" in jobs, f"Expected the quality job in CI workflow jobs: {list(jobs.keys())}"
 
-    unit_job = jobs[unit_job_key]
+    unit_job = jobs["quality"]
     steps = unit_job.get("steps", [])
     step_runs = [s.get("run", "") for s in steps]
     step_names = [s.get("name", "") for s in steps]
@@ -71,11 +70,8 @@ def test_ci_matrix_executes_pg16_17_18(workflow_def: dict[str, Any]):
 
 
 def test_full_ci_fails_on_any_required_job(workflow_def: dict[str, Any]):
-    """Workflow must separate lint, typecheck, unit, and integration jobs for branch protection."""
+    """Workflow must keep the quality gate and the integration matrix as separate jobs for branch protection."""
     jobs = workflow_def.get("jobs", {})
-    job_names = [k.lower() for k in jobs.keys()]
 
-    assert any("lint" in k for k in job_names), f"Lint must be an independent job: {job_names}"
-    assert any("typecheck" in k or "check" in k for k in job_names), f"Typecheck must be an independent job: {job_names}"
-    assert any("unit" in k for k in job_names), f"Unit tests must be an independent job: {job_names}"
-    assert any("integration" in k for k in job_names), f"Integration tests must be an independent job: {job_names}"
+    assert "quality" in jobs, f"Lint, typecheck, unit tests and build must run in the quality job: {list(jobs)}"
+    assert "integration" in jobs, f"Integration tests must be an independent job: {list(jobs)}"

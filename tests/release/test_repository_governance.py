@@ -43,7 +43,7 @@ def test_contributing_defines_conventions_and_merge_policy() -> None:
 
     assert "Conventional Commits" in content or "conventional commits" in content.lower(), "Must define Conventional Commits"
     assert "squash" in content.lower(), "Must specify squash merge strategy"
-    assert "feature/" in content and "bugfix/" in content, "Must document conventional branch categories"
+    assert "`feat/`" in content and "`fix/`" in content, "Must document conventional branch categories"
     assert "TDD" in content or "test" in content.lower(), "Must require testing"
 
 

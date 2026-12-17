@@ -69,6 +69,7 @@ def test_release_and_recovery_serialize_alias_promotion() -> None:
     recovery = yaml.load((root / ".github" / "workflows" / "retry-publish.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     release = yaml.load((root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
-    assert recovery["concurrency"]["group"] == release["concurrency"]["group"]
+    promotion = release["jobs"]["promote-image"]["concurrency"]
+    assert recovery["concurrency"]["group"] == promotion["group"]
     assert recovery["concurrency"]["cancel-in-progress"] == "false"
-    assert release["concurrency"]["cancel-in-progress"] == "false"
+    assert promotion["cancel-in-progress"] == "false"

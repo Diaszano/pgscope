@@ -1,67 +1,72 @@
+# Tools pinned in mise.toml are not covered here: .github/workflows/mise-tools.yml bumps them.
+# Branches keep the default "dependabot/..." name, which the pr-checks job lets through.
 version: 2
 updates:
-  # Python / uv dependencies
-  - package-ecosystem: "uv"
-    directory: "/"
+  # GitHub Actions workflows
+  - package-ecosystem: 'github-actions'
+    directory: '/'
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "04:00"
-      timezone: "Etc/UTC"
+      interval: 'weekly'
+      day: 'monday'
+      time: '09:00'
+      timezone: 'America/Sao_Paulo'
+    # Skip releases younger than a few days to dodge compromised or broken publishes
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 10
     labels:
-      - "dependencies"
-      - "python"
+      - 'dependencies'
+      - 'ci'
     commit-message:
-      prefix: "build"
-      prefix-development: "build"
-      include: "scope"
-    pull-request-branch-name:
-      prefix: "build"
-      separator: "/"
+      prefix: 'ci'
+      include: 'scope'
+    groups:
+      actions:
+        patterns: ['*']
+
+  # Python / uv dependencies. Dependencies that ship in the artifact use "fix", so
+  # semantic-release cuts a version
+  - package-ecosystem: 'uv'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+      day: 'monday'
+      time: '09:00'
+      timezone: 'America/Sao_Paulo'
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 10
+    labels:
+      - 'dependencies'
+      - 'python'
+    commit-message:
+      prefix: 'fix'
+      prefix-development: 'chore'
+      include: 'scope'
     groups:
       dev-dependencies:
         patterns:
-          - "pytest*"
-          - "ruff*"
-          - "pyright*"
-
-  # GitHub Actions workflows
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "04:30"
-      timezone: "Etc/UTC"
-    open-pull-requests-limit: 10
-    labels:
-      - "dependencies"
-      - "ci"
-    commit-message:
-      prefix: "ci"
-      prefix-development: "ci"
-      include: "scope"
-    pull-request-branch-name:
-      prefix: "ci"
-      separator: "/"
+          - 'pytest*'
+          - 'ruff*'
+          - 'pyright*'
+      dependencies:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
 
   # Container base images
-  - package-ecosystem: "docker"
-    directory: "/"
+  - package-ecosystem: 'docker'
+    directory: '/'
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "05:00"
-      timezone: "Etc/UTC"
+      interval: 'weekly'
+      day: 'monday'
+      time: '09:00'
+      timezone: 'America/Sao_Paulo'
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     labels:
-      - "dependencies"
-      - "docker"
+      - 'dependencies'
+      - 'docker'
     commit-message:
-      prefix: "build"
-      prefix-development: "build"
-      include: "scope"
-    pull-request-branch-name:
-      prefix: "build"
-      separator: "/"
+      prefix: 'build'
+      include: 'scope'

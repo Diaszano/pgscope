@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the lockfile and build immutable distributions (wheel + sdist) for a release.
-# Run by the release workflow after Release Please has stamped the version in the release PR.
+# Run by the release workflow on the tag where semantic-release stamped the version.
 
 set -euo pipefail
 

@@ -24,6 +24,9 @@ def test_actions_are_pinned_to_full_sha() -> None:
             # Local workflow calls or local actions (starting with ./) are allowed
             if action_ref.startswith("./"):
                 continue
+            # The shared base of the same owner is followed by its major tag
+            if re.fullmatch(r"Diaszano/workflows/[\w./-]+@v\d+", action_ref):
+                continue
 
             assert HEX_40_REGEX.search(action_ref), f"Action '{action_ref}' in {yml_file.name} is not pinned to a full 40-character commit SHA"
 
@@ -37,7 +40,6 @@ def test_no_privileged_permissions_in_pr_workflow() -> None:
 
     jobs = content.get("jobs", {})
     for job_name, job_def in jobs.items():
-        if job_name != "release":
-            perms = job_def.get("permissions", {})
-            assert perms.get("contents") != "write", f"Job '{job_name}' has write permissions"
-            assert perms.get("packages") != "write", f"Job '{job_name}' has packages: write"
+        perms = job_def.get("permissions", {})
+        assert perms.get("contents") != "write", f"Job '{job_name}' has write permissions"
+        assert perms.get("packages") != "write", f"Job '{job_name}' has packages: write"
