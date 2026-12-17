@@ -1,15 +1,14 @@
-## Summary
+## O que muda
 
-<!-- Briefly describe the purpose and motivation of this pull request. -->
+<!-- O que foi alterado e por quê. Se fechar uma issue: Closes #123 -->
 
-## Changes
+## Como testar
 
-<!-- List specific, verifiable changes included in this PR. -->
+<!-- Passos para conferir a mudança -->
 
-## Conventional Commit & Branch Checklist
+## Checklist
 
-- [ ] PR title follows [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <description>` (e.g., `feat(api): add query pagination`, `fix(pool): handle timeout`)
-- [ ] Source branch follows repository naming convention: `<category>/<description>` (e.g., `feature/...`, `bugfix/...`, `docs/...`)
-- [ ] Required CI checks pass, including PostgreSQL 16 and 17 integration checks; list any relevant local tests run
-- [ ] No sensitive credentials, private keys, or tokens are introduced
-- [ ] Documentation and tests have been updated to reflect these changes
+<!-- Formatação, lint, testes, build, nome do branch e título já são checados pelo CI -->
+
+- [ ] Mudanças de comportamento têm teste
+- [ ] A documentação foi atualizada, se necessário
