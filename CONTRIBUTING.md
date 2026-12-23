@@ -66,7 +66,7 @@ Pull request titles must follow the same Conventional Commits format because squ
 ## 4. Pull Request & Merge Policy
 
 1. **Pull Request Template**: Fill out all sections in the pull request template.
-2. **Automated Verification**: Match CI's required lock, lint, type, unit/release, and package checks locally:
+2. **Automated Verification**: Match CI's required format, lint, vulnerability, test, and build checks locally:
    ```bash
    mise run fmt-check
    mise run lint

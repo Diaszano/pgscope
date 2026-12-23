@@ -65,7 +65,7 @@ Os títulos de pull requests devem seguir o mesmo formato do Conventional Commit
 ## 4. Política de Pull Requests e Merge
 
 1. **Template de Pull Request**: Preencha todas as seções do template de pull request.
-2. **Verificação Automatizada**: Reproduza localmente as verificações exigidas pelo CI de lock, lint, tipos, testes unitários/de release e pacote:
+2. **Verificação Automatizada**: Reproduza localmente as verificações exigidas pelo CI de formatação, lint, vulnerabilidades, testes e build:
    ```bash
    mise run fmt-check
    mise run lint
