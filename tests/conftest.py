@@ -27,3 +27,13 @@ def reset_pg_version_cache():
     """Reset the PostgreSQL version cache before each test."""
     reset_postgres_version_cache()
     yield
+
+
+@pytest.fixture(autouse=True)
+def restore_mcp_tools(monkeypatch):
+    """main() swaps tool registrations per access mode on the global server.mcp: undo it after each test."""
+    from pgscope import server
+
+    manager = server.mcp._tool_manager  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(manager, "_tools", dict(manager._tools))  # pyright: ignore[reportPrivateUsage]
+    yield

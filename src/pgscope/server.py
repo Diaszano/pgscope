@@ -366,8 +366,13 @@ async def _confirm_execute_sql(
     return confirmation_request(sql, database, ctx.client_capabilities, query_budget_config.confirm_destructive)
 
 
+EXPLAIN_QUERY_DESCRIPTION = (
+    "Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates."
+)
+
+
 @mcp.tool(
-    description="Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
+    description=EXPLAIN_QUERY_DESCRIPTION,
     annotations=ToolAnnotations(
         title="Explain Query",
         read_only_hint=True,
@@ -793,6 +798,13 @@ async def main():
 
     # Add the query tool with a description and annotations appropriate to the access mode
     if current_access_mode == AccessMode.UNRESTRICTED:
+        # explain_query with analyze=true really runs the statement, so it cannot stay declared read-only here.
+        mcp.remove_tool("explain_query")
+        mcp.add_tool(
+            explain_query,
+            description=EXPLAIN_QUERY_DESCRIPTION,
+            annotations=ToolAnnotations(title="Explain Query", read_only_hint=False, destructive_hint=True),
+        )
         mcp.add_tool(
             execute_sql,
             description="Execute any SQL query. Statements that cannot be undone (DROP, TRUNCATE, DELETE or UPDATE without WHERE) "
