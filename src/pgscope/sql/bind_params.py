@@ -1,6 +1,7 @@
 # --- Parameter replacement ---
 
 import logging
+import math
 import re
 from typing import Any
 
@@ -20,6 +21,19 @@ from .safe_sql import SafeSqlDriver
 from .sql_driver import SqlDriver
 
 logger = logging.getLogger(__name__)
+
+_NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision"}
+
+
+def sql_literal(value: Any) -> str:
+    """Write a value as a SQL constant that stays closed whatever the value holds."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):
+        return str(value)
+    text = str(value).replace("'", "''")
+    # E'' reads the backslash the same way whatever standard_conforming_strings says.
+    return "E'" + text.replace("\\", "\\\\") + "'" if "\\" in text else f"'{text}'"
 
 
 # --- Visitor Classes ---
@@ -318,21 +332,25 @@ class SqlBindParams:
             modified_query = offset_pattern.sub(r"offset 0", modified_query)
 
             # Find all remaining parameter placeholders
-            param_matches = list(re.finditer(r"\$\d+", modified_query))
+            param_matches = list(re.finditer(r"\$(\d+)", modified_query))
             if not param_matches:
                 return modified_query
+
+            table_columns = self.extract_columns(query)
+            # Parameter number -> literal. Kept apart from the query text, so a "$1" inside a sampled value is never replaced.
+            bounds: dict[str, str] = {}
 
             # Then, handle BETWEEN clauses as special cases
             between_pattern = re.compile(r"(\w+(?:\.\w+)?)\s+between\s+\$(\d+)\s+and\s+\$(\d+)", re.IGNORECASE)
             for match in between_pattern.finditer(query):
                 column_ref, param1, param2 = match.groups()
+                column_ref = column_ref.lower()  # as PostgreSQL folds unquoted names
                 # Extract table and column name from the reference
                 if "." in column_ref:
                     parts = column_ref.split(".")
                     alias = parts[0]
                     col_name = parts[1]
                     # Resolve the table alias
-                    table_columns = self.extract_columns(query)
                     table_name = None
                     for tbl, _cols in table_columns.items():
                         if any(alias == a for a in self._get_table_aliases(query, tbl)):
@@ -341,7 +359,6 @@ class SqlBindParams:
                 else:
                     # No alias, try to find the column in any table
                     col_name = column_ref
-                    table_columns = self.extract_columns(query)
                     table_name = None
                     for tbl, cols in table_columns.items():
                         if col_name in cols:
@@ -357,39 +374,25 @@ class SqlBindParams:
                         # Get appropriate values for both bounds
                         lower_bound = self._get_bound_values(stats, is_lower=True)
                         upper_bound = self._get_bound_values(stats, is_lower=False)
+                        if stats.get("data_type", "").lower() not in _NUMERIC_TYPES:
+                            lower_bound, upper_bound = str(lower_bound), str(upper_bound)
 
-                # Replace both parameters in the BETWEEN clause
-                param1_pattern = r"\$" + param1
-                param2_pattern = r"\$" + param2
-                modified_query = re.sub(param1_pattern, str(lower_bound), modified_query)
-                modified_query = re.sub(param2_pattern, str(upper_bound), modified_query)
+                bounds[param1] = sql_literal(lower_bound)
+                bounds[param2] = sql_literal(upper_bound)
 
-            # Now handle remaining parameters normally
-            # Recompute matches after BETWEEN replacements
-            param_matches = list(re.finditer(r"\$\d+", modified_query))
-            if not param_matches:
-                return modified_query
-
-            table_columns = self.extract_columns(query)
             if not table_columns:
-                return self._replace_parameters_generic(modified_query)
+                return self._replace_parameters_generic(re.sub(r"\$(\d+)", lambda m: bounds.get(m[1], m[0]), modified_query))
 
-            # Process each remaining parameter
+            # Process each parameter from the last to the first, so earlier positions stay valid
             for match in reversed(param_matches):
                 param_position = match.start()
+                if match[1] in bounds:
+                    modified_query = modified_query[:param_position] + bounds[match[1]] + modified_query[match.end() :]
+                    continue
 
                 # Extract a narrower context
-                clause_start = max(
-                    modified_query.rfind(" where ", 0, param_position),
-                    modified_query.rfind(" and ", 0, param_position),
-                    modified_query.rfind(" or ", 0, param_position),
-                    modified_query.rfind(",", 0, param_position),
-                    modified_query.rfind("(", 0, param_position),
-                    -1,
-                )
-
-                if clause_start == -1:
-                    clause_start = max(0, param_position - 100)
+                clause_starts = [m.start() for m in re.finditer(r"\s(?:where|and|or)\s|[,(]", modified_query[:param_position], re.IGNORECASE)]
+                clause_start = clause_starts[-1] if clause_starts else max(0, param_position - 100)
 
                 preceding_text = modified_query[clause_start : param_position + 2]
 
@@ -419,7 +422,7 @@ class SqlBindParams:
             is_lower: True if we want the lower bound, False for upper bound
 
         Returns:
-            Appropriate tight bound value based on available statistics
+            Appropriate tight bound value based on available statistics, raw: sql_literal turns it into SQL
         """
         data_type = stats.get("data_type", "").lower()
 
@@ -480,17 +483,17 @@ class SqlBindParams:
             return most_common
 
         # Use very conservative defaults as last resort
-        if "int" in data_type or data_type in ["smallint", "integer", "bigint"]:
+        if data_type in ["smallint", "integer", "bigint"]:
             return 10 if is_lower else 20  # Very tight range
         elif data_type in ["numeric", "decimal", "real", "double precision", "float"]:
             return 10.0 if is_lower else 20.0  # Very tight range
         elif "date" in data_type or "time" in data_type:
-            return "'2023-01-01'" if is_lower else "'2023-01-31'"  # Just one month
+            return "2023-01-01" if is_lower else "2023-01-31"  # Just one month
         elif data_type == "boolean":
             return "true"  # Same value for both bounds for boolean
         else:
             # Default string-like behavior - narrow range
-            return "'m'" if is_lower else "'n'"  # Just two adjacent letters
+            return "m" if is_lower else "n"  # Just two adjacent letters
 
     def _get_table_aliases(self, query: str, table_name: str) -> list[str]:
         """Extract table aliases for a given table using SQL parser.
@@ -532,7 +535,8 @@ class SqlBindParams:
         """Identify which column a parameter likely belongs to based on context."""
         # Look for patterns like "column_name = $1" or "column_name IN ($1)"
         for table, columns in table_columns.items():
-            for column in columns:
+            for name in columns:
+                column = rf"(?<!\w){re.escape(name)}"
                 # Various patterns to match column references
                 patterns = [
                     rf"{column}\s*=\s*\$\d+",  # column = $1
@@ -547,7 +551,7 @@ class SqlBindParams:
 
                 for pattern in patterns:
                     if re.search(pattern, context, re.IGNORECASE):
-                        return (table, column)
+                        return (table, name)
 
         return None
 
@@ -640,47 +644,36 @@ class SqlBindParams:
 
         # Detect query operator context
         is_equality = "=" in context and "!=" not in context and "<>" not in context
-        is_range = any(op in context for op in [">", "<", ">=", "<=", "between"])
-        is_like = "like" in context
+        is_range = any(op in context.lower() for op in [">", "<", ">=", "<=", "between"])
+        is_like = "like" in context.lower()
 
         # For string types
         if "char" in data_type or data_type == "text":
             if is_like:
                 return "'%test%'"
-            elif common_vals and is_equality:
-                # Use the most common value for equality
-                sample = common_vals[0]
-                return f"'{sample}'"
             elif common_vals:
-                # Use any sample value
-                sample = common_vals[0]
-                return f"'{sample}'"
+                return sql_literal(str(common_vals[0]))
             else:
                 # Default string
                 return "'sample_value'"
 
         # For numeric types
-        elif "int" in data_type or data_type in [
-            "numeric",
-            "decimal",
-            "real",
-            "double",
-        ]:
+        elif data_type in _NUMERIC_TYPES:
             if histogram_bounds and is_range:
                 # For range queries, use a value in the middle
                 bounds = histogram_bounds
                 if isinstance(bounds, list) and len(bounds) > 1:
                     middle_idx = len(bounds) // 2
                     value = bounds[middle_idx]
-                    return str(value)
+                    return sql_literal(value)
             elif common_vals and is_equality:
                 # Use most common value for equality
-                return str(common_vals[0])
+                return sql_literal(common_vals[0])
             elif histogram_bounds:
                 # Use a reasonable value from histogram
                 bounds = histogram_bounds
                 if isinstance(bounds, list) and len(bounds) > 0:
-                    return str(bounds[0])
+                    return sql_literal(bounds[0])
 
             # Default numeric values by type
             if "int" in data_type:
@@ -689,7 +682,7 @@ class SqlBindParams:
                 return "41.5"
 
         # For date/time types
-        elif "date" in data_type or "time" in data_type:
+        elif data_type == "date" or data_type.startswith("timestamp"):
             if is_range:
                 return "'2023-01-15'"  # Middle of the month
             return "'2023-01-01'"
@@ -698,7 +691,13 @@ class SqlBindParams:
         elif data_type == "boolean":
             return "true"
 
-        # Default fallback
+        # Any other type: a value the column really holds is valid whatever the type is
+        if common_vals:
+            return sql_literal(str(common_vals[0]))
+        if histogram_bounds:
+            return sql_literal(str(histogram_bounds[len(histogram_bounds) // 2]))
+        if data_type == "uuid":
+            return "'00000000-0000-0000-0000-000000000000'"
         return "'sample_value'"
 
     def _get_generic_replacement(self, context: str) -> str:
@@ -731,7 +730,7 @@ class SqlBindParams:
             modified_query = query
 
             # Replace string parameters
-            modified_query = re.sub(r"like \$\d+", "like '%'", modified_query)
+            modified_query = re.sub(r"(like) \$\d+", r"\1 '%'", modified_query, flags=re.IGNORECASE)
 
             # Context-aware replacements
             modified_query = re.sub(
@@ -751,8 +750,8 @@ class SqlBindParams:
             )
 
             # Replace numeric parameters in inequalities
-            modified_query = re.sub(r"(\d+) and \$\d+", r"\1 and 100", modified_query)
-            modified_query = re.sub(r"\$\d+ and (\d+)", r"1 and \1", modified_query)
+            modified_query = re.sub(r"(\d+ and) \$\d+", r"\1 100", modified_query, flags=re.IGNORECASE)
+            modified_query = re.sub(r"\$\d+ (and \d+)", r"1 \1", modified_query, flags=re.IGNORECASE)
             modified_query = re.sub(r">\s*\$\d+", "> 1", modified_query)
             modified_query = re.sub(r"<\s*\$\d+", "< 100", modified_query)
             modified_query = re.sub(r"=\s*\$\d+\b", "= 45", modified_query)
@@ -767,26 +766,27 @@ class SqlBindParams:
 
     def _context_replace(self, match, op: str):
         """Replace parameters based on column name context."""
-        col_name = match.group(1).lower()
+        column = match.group(1)
+        col_name = column.lower()
 
         # ID-like columns (numeric)
         if col_name.endswith("id") or col_name.endswith("_id") or col_name == "id":
-            return f"{col_name} {op} 46"
+            return f"{column} {op} 46"
 
         # Date/time columns
         if any(word in col_name for word in ["date", "time", "created", "updated"]):
-            return f"{col_name} {op} '2023-01-01'"
+            return f"{column} {op} '2023-01-01'"
 
         # Numeric-looking columns
         if any(word in col_name for word in ["amount", "price", "cost", "count", "num", "qty"]):
-            return f"{col_name} {op} 46.5"
+            return f"{column} {op} 46.5"
 
         # Status-like columns (likely string enums)
         if "status" in col_name or "type" in col_name or "state" in col_name:
-            return f"{col_name} {op} 'active'"
+            return f"{column} {op} 'active'"
 
         # Default to string for other columns
-        return f"{col_name} {op} 'sample_value'"
+        return f"{column} {op} 'sample_value'"
 
     def extract_columns(self, query: str) -> dict[str, set[str]]:
         """Extract columns from a query using improved visitors."""

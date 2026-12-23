@@ -369,7 +369,7 @@ class IndexTuningBase(ABC):
             if not query_text:
                 logger.debug("Skipping empty query")
                 continue
-            query_text = query_text.strip().lower()
+            query_text = query_text.strip()
 
             # Replace parameter placeholders with dummy values
             query_text = await self._sql_bind_params.replace_parameters(query_text)

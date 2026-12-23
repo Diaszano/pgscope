@@ -1,0 +1,136 @@
+# pyright: reportPrivateUsage=false
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+
+import pytest
+from pglast import parse_sql
+
+from pgscope.index.dta_calc import DatabaseTuningAdvisor
+from pgscope.sql import SqlBindParams
+from pgscope.sql.bind_params import sql_literal
+
+pytestmark = pytest.mark.asyncio
+
+TIMESTAMP_STATS = {
+    "data_type": "timestamp without time zone",
+    "histogram_bounds": ["2024-01-01 00:00:00", "2024-02-01 00:00:00", "2024-03-01 00:00:00"],
+}
+HOSTILE = "x\\'; DROP TABLE o; --"
+
+
+def params_with(stats):
+    params = SqlBindParams(MagicMock())
+    params._get_column_statistics = AsyncMock(side_effect=stats if callable(stats) else None, return_value=stats)
+    return params
+
+
+@pytest.mark.parametrize(
+    ("query", "stats", "expected"),
+    [
+        (
+            "select * from o where created_at between $1 and $2",
+            TIMESTAMP_STATS,
+            "select * from o where created_at between '2024-01-01 00:00:00' and '2024-03-01 00:00:00'",
+        ),
+        (
+            "SELECT * FROM o WHERE Created_At BETWEEN $1 AND $2",
+            TIMESTAMP_STATS,
+            "SELECT * FROM o WHERE Created_At BETWEEN '2024-01-01 00:00:00' AND '2024-03-01 00:00:00'",
+        ),
+        ("select * from o where d between $1 and $2", {"data_type": "date"}, "select * from o where d between '2023-01-01' and '2023-01-31'"),
+        (
+            "select * from o where code between $1 and $2",
+            {"data_type": "text", "common_vals": [100], "common_freqs": [1.0]},
+            "select * from o where code between '95' and '105'",
+        ),
+        ("select * from o where name = $1", {"data_type": "text", "common_vals": ["O'Brien"]}, "select * from o where name = 'O''Brien'"),
+        ("select * from o where code = $1", {"data_type": "text", "common_vals": [7]}, "select * from o where code = '7'"),
+        (
+            "select * from o where id = $1",
+            {"data_type": "uuid", "histogram_bounds": ["a0000000-0000-0000-0000-000000000000"]},
+            "select * from o where id = 'a0000000-0000-0000-0000-000000000000'",
+        ),
+        ("select * from o where id = $1", {"data_type": "uuid"}, "select * from o where id = '00000000-0000-0000-0000-000000000000'"),
+        ("select * from o where v = $1", {"data_type": "double precision"}, "select * from o where v = 41.5"),
+        ("select * from o where v = $1", {"data_type": "interval", "common_vals": ["1 day"]}, "select * from o where v = '1 day'"),
+        ("SELECT * FROM o WHERE Name LIKE $1", {"data_type": "text"}, "SELECT * FROM o WHERE Name LIKE '%test%'"),
+        (
+            "SELECT * FROM o WHERE a > 1 AND n > $1",
+            {"data_type": "integer", "common_vals": [1], "histogram_bounds": [5, 6, 7]},
+            "SELECT * FROM o WHERE a > 1 AND n > 6",
+        ),
+    ],
+)
+async def test_parameters_become_valid_values(query, stats, expected):
+    result = await params_with(stats).replace_parameters(query)
+    assert result == expected
+    assert len(parse_sql(result)) == 1
+
+
+async def test_between_does_not_touch_longer_parameter_numbers():
+    async def stats(_table, column):
+        return {"data_type": "integer", "histogram_bounds": [10, 50, 100]} if column == "n" else {"data_type": "integer"}
+
+    others = " and ".join(f"{column} = ${number}" for number, column in enumerate("abcdefgh", start=3))
+    result = await params_with(stats).replace_parameters(f"select * from o where {others} and n between $1 and $2")
+    assert "h = 100" not in result and "h = 41" in result and "n between 10 and 100" in result
+    parse_sql(result)
+
+
+@pytest.mark.parametrize("condition", ["name = $1", "name between $1 and $2"])
+@pytest.mark.parametrize("data_type", ["text", "USER-DEFINED"])
+async def test_hostile_sample_values_stay_inside_the_literal(condition, data_type):
+    stats = {"data_type": data_type, "common_vals": [HOSTILE], "common_freqs": [1.0]}
+    result = await params_with(stats).replace_parameters(f"select * from o where {condition}")
+    statements = parse_sql(result)
+    assert len(statements) == 1
+    where = statements[0].stmt.whereClause  # type: ignore[union-attr]
+    values = where.rexpr if isinstance(where.rexpr, tuple) else (where.rexpr,)
+    assert {value.val.sval for value in values} == {HOSTILE}
+
+
+async def test_parameter_like_text_inside_a_sample_value_is_kept():
+    async def stats(_table, column):
+        value = "$3" if column == "a" else "; DROP TABLE o; --"
+        return {"data_type": "text", "common_vals": [value], "common_freqs": [1.0]}
+
+    result = await params_with(stats).replace_parameters("select * from o where a between $1 and $2 and b = $3")
+    assert result == "select * from o where a between '$3' and '$3' and b = '; DROP TABLE o; --'"
+
+
+async def test_similar_column_names_are_not_confused():
+    async def stats(_table, column):
+        return {"data_type": "integer"} if column == "user_id" else {"data_type": "uuid"}
+
+    result = await params_with(stats).replace_parameters("select id from o where user_id = $1")
+    assert result == "select id from o where user_id = 41"
+
+
+async def test_generic_replacement_keeps_case():
+    params = SqlBindParams(MagicMock())
+    result = params._replace_parameters_generic("SELECT 1 FROM o WHERE Status = $1 AND Name LIKE $2 AND n BETWEEN 5 AND $3")
+    assert result == "SELECT 1 FROM o WHERE Status = 'active' AND Name LIKE '%' AND n BETWEEN 5 AND 100"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, "true"),
+        (False, "false"),
+        (-5, "-5"),
+        (1.5, "1.5"),
+        (float("nan"), "'nan'"),
+        ("it's", "'it''s'"),
+        ("a\\'b", "E'a\\\\''b'"),
+    ],
+)
+async def test_sql_literal(value, expected):
+    assert sql_literal(value) == expected
+
+
+async def test_workload_keeps_case():
+    driver = MagicMock()
+    driver.execute_query = AsyncMock(return_value=[])
+    query = "SELECT * FROM \"Users\" WHERE status = 'ACTIVE'"
+    workload = await DatabaseTuningAdvisor(driver)._validate_and_parse_workload([{"query": query}])
+    assert workload[0]["query"] == query
