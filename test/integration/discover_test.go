@@ -5,8 +5,12 @@ package integration
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Diaszano/pgscope/internal/adapters/postgres"
 )
@@ -84,22 +88,24 @@ func TestDiscoverObeysItsContext(t *testing.T) {
 	}
 }
 
-// With pg_database locked by another session the server never answers; the
-// context must still end the call and the connection must still be closed.
-func TestDiscoverObeysItsContextWhileTheServerBlocks(t *testing.T) {
-	s := startPostgres(t)
+// lockCatalog makes every later read of pg_database wait until the returned
+// release runs, from a session of its own.
+func lockCatalog(t *testing.T, s *testServer) (release func()) {
+	t.Helper()
 	locker, err := s.admin(t.Context(), "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer locker.Close(context.Background()) //nolint:errcheck // test cleanup
 	if _, err := locker.Exec(t.Context(), "BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := postgres.ParseURI(s.mcpURI("postgres", "sslmode=disable"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	return sync.OnceFunc(func() { _ = locker.Close(context.Background()) }) // closing ends the transaction and frees the lock
+}
+
+// assertDiscoverEndsWithItsContext runs Discover against a server that never
+// answers, then cancels and expects it to return and to close its connection.
+func assertDiscoverEndsWithItsContext(t *testing.T, s *testServer, cfg *pgx.ConnConfig, release func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -121,8 +127,41 @@ func TestDiscoverObeysItsContextWhileTheServerBlocks(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Discover ignored its context")
 	}
-	if _, err := locker.Exec(t.Context(), "ROLLBACK"); err != nil {
+	release()
+	waitNoMCPConnections(t, s)
+}
+
+// The lock is taken from AfterConnect, so the connection is already
+// established and it is the catalog query that waits.
+func TestDiscoverObeysItsContextWhileTheQueryWaits(t *testing.T) {
+	s := startPostgres(t)
+	cfg, err := postgres.ParseURI(s.mcpURI("postgres", "sslmode=disable"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitNoMCPConnections(t, s)
+	var release func()
+	cfg.AfterConnect = func(context.Context, *pgconn.PgConn) error {
+		release = lockCatalog(t, s)
+		return nil
+	}
+	t.Cleanup(func() {
+		if release != nil {
+			release()
+		}
+	})
+	// Discover copies cfg, and the copy keeps the hook.
+	assertDiscoverEndsWithItsContext(t, s, cfg, func() { release() })
+}
+
+// Whether the server blocks while connecting or while querying is up to its
+// internals; this only proves the context ends the call either way.
+func TestDiscoverObeysItsContextWhileTheCatalogIsLocked(t *testing.T) {
+	s := startPostgres(t)
+	cfg, err := postgres.ParseURI(s.mcpURI("postgres", "sslmode=disable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := lockCatalog(t, s)
+	t.Cleanup(release)
+	assertDiscoverEndsWithItsContext(t, s, cfg, release)
 }

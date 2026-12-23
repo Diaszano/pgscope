@@ -237,3 +237,51 @@ func TestDatabaseNameIncludesPGDATABASE(t *testing.T) {
 		t.Errorf("DatabaseName = %q, want envdb", got)
 	}
 }
+
+func TestParseURIRejectsCredentialsThatLandInAnotherField(t *testing.T) {
+	for _, uri := range []string{
+		"DATABASE_URI=postgresql://u:s3cret@h/app?sslmode=disable",
+		"url=postgresql://u:s3cret@h/app?sslmode=disable",
+		"DATABASE_URI=postgresql://u:s3cret@h/app",
+		"url=postgresql://u:s3cret@h/app",
+		"postgresql:///u:s3cret@h/app",
+		"postgresql://postgresql://u:s3cret@h/app",
+		"dbname=postgresql://u:s3cret@h/app",
+		"user=postgresql://u:s3cret@h/app",
+		"host=postgresql://u:s3cret@h/app",
+		"postgresql://u:s3@cret@h/app",
+		"postgresql://u:123/cret@h/app",
+		"postgres://u:s3cret@h1,u:s3cret@h2/app",
+		"postgresql://h/app?host=postgresql://u:s3cret@h2/x",
+	} {
+		cfg, err := postgres.ParseURI(uri)
+		if err == nil || cfg != nil || err.Error() != invalidMessage {
+			t.Errorf("ParseURI(%q) = %v, %v; want the fixed message", uri, cfg, err)
+		}
+	}
+}
+
+func TestParseURIKeepsLegitimateAtSignsAndSlashes(t *testing.T) {
+	cases := []struct {
+		uri, user, password, database string
+	}{
+		{"postgresql://u:s3%40cret@h/app", "u", "s3@cret", "app"},
+		{"postgresql://u:p@h/a%40b", "u", "p", "a@b"},
+		{"postgresql:///app?host=/tmp", "", "", "app"},
+		{"postgresql://u:p@h1:5432,h2:5433/app", "u", "p", "app"},
+		{"postgresql://u:p@h/app?application_name=https://example.com", "u", "p", "app"},
+	}
+	for _, c := range cases {
+		cfg, err := postgres.ParseURI(c.uri)
+		if err != nil {
+			t.Errorf("ParseURI(%q): %v", c.uri, err)
+			continue
+		}
+		if c.user != "" && (cfg.User != c.user || cfg.Password != c.password) {
+			t.Errorf("ParseURI(%q) user/password = %q/%q", c.uri, cfg.User, cfg.Password)
+		}
+		if cfg.Database != c.database {
+			t.Errorf("ParseURI(%q) database = %q, want %q", c.uri, cfg.Database, c.database)
+		}
+	}
+}
