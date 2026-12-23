@@ -18,6 +18,7 @@ from ..query_limits.admission import remaining_query_seconds
 from ..query_limits.results import BoundedQueryResult
 from ..query_limits.results import read_bounded_result
 from ..security.errors import log_public_error
+from .autocommit import requires_autocommit
 
 logger = logging.getLogger(__name__)
 
@@ -354,10 +355,30 @@ class SqlDriver:
             log_public_error(logger, "execute_bounded_query", e)
             raise
 
+    async def _execute_in_autocommit(self, connection, query) -> None:
+        """Run one statement outside a transaction; the connection never leaves here in autocommit mode."""
+        await connection.set_autocommit(True)
+        try:
+            async with connection.cursor() as cursor:
+                await cursor.execute(query)
+        finally:
+            try:
+                await connection.set_autocommit(False)
+            except BaseException as e:
+                # Closed, so the pool discards it instead of reusing it without transactions.
+                await connection.close()
+                log_public_error(logger, "restore_transaction_mode", e)
+                if not isinstance(e, Exception):
+                    raise
+
     async def _execute_with_connection(self, connection, query, params, force_readonly) -> list[RowResult] | None:
         """Execute query with the given connection."""
         transaction_started = False
         try:
+            if not force_readonly and self.owns_transaction and not params and remaining_query_seconds() is None and requires_autocommit(query):
+                await self._execute_in_autocommit(connection, query)
+                return None
+
             async with connection.cursor(row_factory=dict_row) as cursor:
                 remaining = remaining_query_seconds()
                 # Start read-only transaction

@@ -210,6 +210,8 @@ pgscope supports multiple *access modes* to give you control over the operations
 - **Unrestricted Mode**: Allows full read/write access to modify data and schema when query guardrails are disabled. It is suitable for development environments.
 - **Restricted Mode**: Limits operations to read-only transactions, validates SQL, and limits execution time. With query guardrails disabled, `execute_sql` accepts `SELECT`, `EXPLAIN` (without `ANALYZE`), and `SHOW`; standalone `ANALYZE` and `VACUUM` are rejected. Enabling query guardrails further limits `execute_sql` to one safe read-only row-producing query in either access mode; see the migration note below.
 
+In unrestricted mode, statements that PostgreSQL refuses inside a transaction (`VACUUM`, `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX` with `CONCURRENTLY` or on a schema, system or database, `CREATE`/`DROP DATABASE`, `CREATE`/`DROP TABLESPACE` and `ALTER SYSTEM`) run outside a transaction. Send each one alone: combined with other statements in the same `execute_sql` call, it fails.
+
 To use restricted mode, replace `--access-mode=unrestricted` with `--access-mode=restricted` in the configuration examples above.
 
 
