@@ -3,12 +3,9 @@ package app
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 
 	"github.com/Diaszano/pgscope/internal/domain/database"
 	"github.com/Diaszano/pgscope/internal/domain/fault"
@@ -41,21 +38,29 @@ type DirectoryConfig struct {
 	TTL          time.Duration
 }
 
+// flight is one discovery shared by every caller that arrives while it runs.
+// Its result is final once done is closed.
+type flight struct {
+	done  chan struct{}
+	names []string
+	stale bool
+	err   error
+}
+
 // Directory serves the list of eligible databases from a cache that refreshes
 // through a single shared discovery. It is safe for concurrent use.
 type Directory struct {
 	cfg  DirectoryConfig
 	disc Discoverer
 	now  func() time.Time
-	sf   singleflight.Group
 
-	mu          sync.Mutex // never held while discovering
-	names       []string
-	loaded      bool
-	expiresAt   time.Time
-	lastForced  time.Time
-	forcedOnce  bool
-	discovering bool
+	mu         sync.Mutex // never held while discovering
+	names      []string
+	loaded     bool
+	expiresAt  time.Time
+	lastForced time.Time
+	forcedOnce bool
+	inflight   *flight
 }
 
 // NewDirectory returns a Directory that reads time from now.
@@ -69,89 +74,94 @@ func (d *Directory) List(ctx context.Context, refresh bool) ([]DatabaseInfo, err
 	if !d.cfg.AutoDiscover {
 		var name *string
 		if d.cfg.Default != "" {
-			name = &d.cfg.Default
+			n := d.cfg.Default
+			name = &n
 		}
 		return []DatabaseInfo{{Name: name, IsDefault: true, ConnectionState: database.NotConnected}}, nil
 	}
-	if names, ok := d.cached(refresh); ok {
-		return d.infos(names, false), nil
+	// A caller that is already gone must not use the refresh window or start work.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
+	d.mu.Lock()
+	now := d.now()
+	windowOpen := refresh && (!d.forcedOnce || now.Sub(d.lastForced) >= forcedRefreshInterval)
+	if windowOpen {
+		d.lastForced, d.forcedOnce = now, true
+	}
+	f := d.inflight
+	// A closed window still joins a running discovery; otherwise it serves the cache.
+	if !windowOpen && (!refresh || f == nil) && d.loaded && now.Before(d.expiresAt) {
+		infos := d.infos(d.names, false)
+		d.mu.Unlock()
+		return infos, nil
+	}
+	if f == nil {
+		f = &flight{done: make(chan struct{})}
+		d.inflight = f
+		// Detached from the caller: one cancellation must not fail the others.
+		go d.run(context.WithoutCancel(ctx), f)
+	}
+	d.mu.Unlock()
+
 	select {
-	case res := <-d.sf.DoChan("discover", d.discover):
-		if res.Err == nil {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			return d.infos(d.names, false), nil
+	case <-f.done:
+		if f.err != nil {
+			return nil, f.err
 		}
-		if fe := new(fault.Error); errors.As(res.Err, &fe) && fe.Code == codeUnavailable {
-			return d.stale(res.Err)
-		}
-		return nil, res.Err
+		return d.infos(f.names, f.stale), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-const codeUnavailable = "DATABASE_UNAVAILABLE"
-
-// cached reports whether the cache can answer, and applies the forced refresh window.
-func (d *Directory) cached(refresh bool) ([]string, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	now := d.now()
-	if refresh {
-		if !d.forcedOnce || now.Sub(d.lastForced) >= forcedRefreshInterval {
-			d.lastForced, d.forcedOnce = now, true
-			return nil, false
-		}
-		// Window closed: join a discovery already running, otherwise serve the cache.
-		refresh = d.discovering
-	}
-	if d.loaded && !refresh && now.Before(d.expiresAt) {
-		return d.names, true
-	}
-	return nil, false
+type outcome struct {
+	names []string
+	ok    bool
 }
 
-// stale serves the old list during the grace period after a failed discovery.
-func (d *Directory) stale(cause error) ([]DatabaseInfo, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	grace := min(maxStaleGrace, 2*d.cfg.TTL)
-	if !d.loaded || d.now().After(d.expiresAt.Add(grace)) {
-		return nil, cause
-	}
-	return d.infos(d.names, true), nil
-}
-
-// discover runs once for all concurrent callers. It must not take its
-// context from any caller, so one cancellation cannot fail the others.
-func (d *Directory) discover() (any, error) {
-	d.mu.Lock()
-	d.discovering = true
-	d.mu.Unlock()
-	defer func() {
-		d.mu.Lock()
-		d.discovering = false
-		d.mu.Unlock()
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), discoveryTimeout)
+// run performs the discovery and publishes its final result in one critical
+// section. The limit is enforced here because a Discoverer may ignore its context.
+func (d *Directory) run(base context.Context, f *flight) {
+	ctx, cancel := context.WithTimeout(base, discoveryTimeout)
 	defer cancel()
-	found, err := d.disc.Discover(ctx)
-	if err != nil {
-		// Fixed message: driver errors can embed the URI or password.
-		return nil, fault.New(codeUnavailable, "Database discovery is unavailable", true)
+	res := make(chan outcome, 1) // buffered so a late Discoverer can still exit
+	go func() {
+		defer func() {
+			if recover() != nil { // the panic value may carry secrets: drop it
+				res <- outcome{}
+			}
+		}()
+		names, err := d.disc.Discover(ctx)
+		res <- outcome{names: names, ok: err == nil}
+	}()
+	var out outcome
+	select {
+	case out = <-res:
+	case <-ctx.Done():
 	}
-	eligible := d.cfg.Filter.Eligible(found)
-	if def := d.cfg.Default; def != "" && !slices.Contains(eligible, def) {
-		return nil, fault.New("DATABASE_NOT_ALLOWED", `Default database "`+def+`" is not eligible`, false)
-	}
+
 	d.mu.Lock()
-	d.names, d.loaded, d.expiresAt = eligible, true, d.now().Add(d.cfg.TTL)
-	d.mu.Unlock()
-	return nil, nil
+	defer d.mu.Unlock()
+	defer close(f.done)
+	defer func() { d.inflight = nil }()
+	now := d.now()
+	if out.ok {
+		eligible := d.cfg.Filter.Eligible(out.names)
+		if def := d.cfg.Default; def != "" && !slices.Contains(eligible, def) {
+			f.err = fault.New("DATABASE_NOT_ALLOWED", `Default database "`+def+`" is not eligible`, false)
+			return
+		}
+		d.names, d.loaded, d.expiresAt = eligible, true, now.Add(d.cfg.TTL)
+		f.names = eligible
+		return
+	}
+	// Fixed message: driver errors can embed the URI or password.
+	f.err = fault.New("DATABASE_UNAVAILABLE", "Database discovery is unavailable", true)
+	if d.loaded && !now.After(d.expiresAt.Add(min(maxStaleGrace, 2*d.cfg.TTL))) {
+		f.names, f.stale, f.err = d.names, true, nil
+	}
 }
 
 func (d *Directory) infos(names []string, stale bool) []DatabaseInfo {

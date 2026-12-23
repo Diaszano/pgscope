@@ -121,6 +121,13 @@ func TestListReturnsACopy(t *testing.T) {
 	if *second[0].Name != "a" || second[0].IsDefault {
 		t.Fatalf("cache was changed by the caller: %+v", second[0])
 	}
+
+	legacy := app.NewDirectory(app.DirectoryConfig{Default: "main"}, nil, newClock().Now)
+	l1, _ := legacy.List(t.Context(), false)
+	*l1[0].Name = "changed"
+	if l2, _ := legacy.List(t.Context(), false); *l2[0].Name != "main" {
+		t.Fatalf("legacy default was changed by the caller: %s", *l2[0].Name)
+	}
 }
 
 func TestForcedRefreshRunsAtMostEvery5Seconds(t *testing.T) {
@@ -184,7 +191,9 @@ func TestCancelledCallerDoesNotCancelTheOthers(t *testing.T) {
 		var cancelledErr, otherErr error
 		var other []app.DatabaseInfo
 		var wg sync.WaitGroup
+		// The caller that will be cancelled starts the discovery, so it owns it.
 		wg.Go(func() { _, cancelledErr = dir.List(ctx, false) })
+		synctest.Wait()
 		wg.Go(func() { other, otherErr = dir.List(t.Context(), false) })
 		synctest.Wait()
 		cancel()
@@ -311,4 +320,129 @@ func TestIneligibleDefaultIsAConfigurationError(t *testing.T) {
 	if err != nil || len(got) != 2 || d.calls.Load() != calls {
 		t.Fatalf("old list replaced: %+v, %v", got, err)
 	}
+}
+
+// blocking returns a Discoverer that ignores its context until release is closed.
+func blocking(release chan struct{}, names ...string) *discoverer {
+	return &discoverer{fn: func(context.Context) ([]string, error) { <-release; return names, nil }}
+}
+
+func TestDiscovererIgnoringItsContextIsStillBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		d := blocking(release, "a")
+		dir := newDir(app.DirectoryConfig{TTL: time.Minute}, d, time.Now)
+		start := time.Now()
+		_, err := dir.List(t.Context(), false)
+		var fe *fault.Error
+		if !errors.As(err, &fe) || fe.Code != "DATABASE_UNAVAILABLE" || time.Since(start) != 10*time.Second {
+			t.Fatalf("got %v after %v", err, time.Since(start))
+		}
+	})
+}
+
+func TestDiscovererIgnoringItsContextServesStaleList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var calls atomic.Int32
+		d := &discoverer{fn: func(context.Context) ([]string, error) {
+			if calls.Add(1) > 1 {
+				<-release
+			}
+			return []string{"a"}, nil
+		}}
+		dir := newDir(app.DirectoryConfig{TTL: time.Minute}, d, time.Now)
+		if _, err := dir.List(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		got, err := dir.List(t.Context(), false)
+		if err != nil || len(got) != 1 || !got[0].CatalogStale {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	})
+}
+
+func TestRefreshDuringARunningRefreshJoinsIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		d := &discoverer{fn: func(context.Context) ([]string, error) {
+			if calls.Add(1) == 1 {
+				return []string{"a"}, nil
+			}
+			<-release
+			return []string{"a", "b"}, nil
+		}}
+		dir := newDir(app.DirectoryConfig{TTL: time.Hour}, d, time.Now)
+		if _, err := dir.List(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		results := make([][]app.DatabaseInfo, 2)
+		for i := range results {
+			wg.Go(func() { results[i], _ = dir.List(t.Context(), true) })
+			synctest.Wait()
+		}
+		close(release)
+		wg.Wait()
+		for i, r := range results {
+			if len(r) != 2 {
+				t.Fatalf("caller %d got %d databases, want the refreshed 2", i, len(r))
+			}
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("calls = %d, want 2", calls.Load())
+		}
+	})
+}
+
+func TestRefreshJoinsAColdStartDiscovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		d := blocking(release, "a")
+		dir := newDir(app.DirectoryConfig{TTL: time.Minute}, d, time.Now)
+		var wg sync.WaitGroup
+		for _, refresh := range []bool{false, true} {
+			wg.Go(func() {
+				if _, err := dir.List(t.Context(), refresh); err != nil {
+					t.Error(err)
+				}
+			})
+			synctest.Wait()
+		}
+		close(release)
+		wg.Wait()
+		if d.calls.Load() != 1 {
+			t.Fatalf("calls = %d, want 1", d.calls.Load())
+		}
+	})
+}
+
+func TestPanicInDiscovererIsHidden(t *testing.T) {
+	d := &discoverer{fn: func(context.Context) ([]string, error) { panic("password=s3cret") }}
+	_, err := newDir(app.DirectoryConfig{TTL: time.Minute}, d, newClock().Now).List(t.Context(), false)
+	var fe *fault.Error
+	if !errors.As(err, &fe) || fe.Code != "DATABASE_UNAVAILABLE" || strings.Contains(fmt.Sprintf("%+v", err), "s3cret") {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestCancelledRefreshLeavesTheWindowOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &discoverer{fn: fixed("a")}
+		dir := newDir(app.DirectoryConfig{TTL: time.Hour}, d, time.Now)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := dir.List(ctx, true)
+		synctest.Wait() // lets any wrongly started discovery finish before counting
+		if !errors.Is(err, context.Canceled) || d.calls.Load() != 0 {
+			t.Fatalf("err = %v, calls = %d", err, d.calls.Load())
+		}
+		if _, err := dir.List(t.Context(), true); err != nil || d.calls.Load() != 1 {
+			t.Fatalf("err = %v, calls = %d", err, d.calls.Load())
+		}
+	})
 }
