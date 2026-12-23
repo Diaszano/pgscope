@@ -1,0 +1,327 @@
+package config_test
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Diaszano/pgscope/internal/adapters/config"
+)
+
+const uri = "postgres://h/db"
+
+func envOf(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func parse(t *testing.T, env map[string]string, args ...string) (config.Config, error) {
+	t.Helper()
+	return config.Parse(args, envOf(env), &bytes.Buffer{})
+}
+
+func mustParse(t *testing.T, env map[string]string, args ...string) config.Config {
+	t.Helper()
+	cfg, err := parse(t, env, args...)
+	if err != nil {
+		t.Fatalf("Parse(%v) = %v", args, err)
+	}
+	return cfg
+}
+
+func TestParseArgs(t *testing.T) {
+	t.Run("access mode flag forms", func(t *testing.T) {
+		for _, args := range [][]string{
+			{uri, "--access-mode=restricted"},
+			{"--access-mode", "restricted", uri},
+			{uri, "-access-mode", "restricted"},
+		} {
+			cfg := mustParse(t, nil, args...)
+			if cfg.AccessMode != "restricted" || cfg.DatabaseURI != uri {
+				t.Errorf("%v -> %q %q", args, cfg.AccessMode, cfg.DatabaseURI)
+			}
+		}
+	})
+	t.Run("defaults", func(t *testing.T) {
+		cfg := mustParse(t, nil, uri)
+		if cfg.AccessMode != "unrestricted" || cfg.Transport != "stdio" || cfg.HTTPHost != "localhost" || cfg.HTTPPort != 8000 {
+			t.Errorf("defaults = %q %q %q %d", cfg.AccessMode, cfg.Transport, cfg.HTTPHost, cfg.HTTPPort)
+		}
+	})
+	t.Run("streamable http host and port", func(t *testing.T) {
+		cfg := mustParse(t, nil, uri, "--transport=streamable-http", "--streamable-http-host=127.0.0.1", "--streamable-http-port=9000")
+		if cfg.Transport != "streamable-http" || cfg.HTTPHost != "127.0.0.1" || cfg.HTTPPort != 9000 {
+			t.Errorf("got %q %q %d", cfg.Transport, cfg.HTTPHost, cfg.HTTPPort)
+		}
+	})
+	t.Run("version needs no uri", func(t *testing.T) {
+		if cfg := mustParse(t, nil, "--version"); !cfg.ShowVersion {
+			t.Error("ShowVersion not set")
+		}
+	})
+	t.Run("env uri wins", func(t *testing.T) {
+		cfg := mustParse(t, map[string]string{"DATABASE_URI": "postgres://env/db"}, uri)
+		if cfg.DatabaseURI != "postgres://env/db" {
+			t.Errorf("uri = %q", cfg.DatabaseURI)
+		}
+	})
+	t.Run("blank env uri falls back to the argument", func(t *testing.T) {
+		if cfg := mustParse(t, map[string]string{"DATABASE_URI": "  "}, uri); cfg.DatabaseURI != uri {
+			t.Errorf("uri = %q", cfg.DatabaseURI)
+		}
+	})
+
+	errs := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"extra argument", []string{uri, "extra"}, "unexpected argument"},
+		{"extra argument before flag", []string{uri, "--transport=stdio", "extra"}, "unexpected argument"},
+		{"bad access mode", []string{uri, "--access-mode=other"}, "access-mode"},
+		{"sse transport", []string{"--transport=sse", uri}, "streamable-http"},
+		{"sse host", []string{"--sse-host=x", uri}, "streamable-http"},
+		{"sse port", []string{"--sse-port=1", uri}, "streamable-http"},
+		{"port zero", []string{uri, "--streamable-http-port=0"}, "port"},
+		{"port too large", []string{uri, "--streamable-http-port=65536"}, "port"},
+		{"no uri", nil, "DATABASE_URI environment variable or a database URL argument is required"},
+		{"unknown flag", []string{uri, "--nope"}, "nope"},
+	}
+	for _, tc := range errs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parse(t, nil, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("extra argument error does not echo it", func(t *testing.T) {
+		_, err := parse(t, nil, uri, "postgres://u:s3cret@h/db")
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestMalformedURIHidesPassword(t *testing.T) {
+	_, err := parse(t, map[string]string{"DATABASE_URI": "postgresql://u:s3cr3tPW@[host/db"})
+	if err == nil || strings.Contains(err.Error(), "s3cr3tPW") || !strings.Contains(err.Error(), "DATABASE_URI is not a valid PostgreSQL connection URI") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAutoDiscoverDefaultsToRestricted(t *testing.T) {
+	env := map[string]string{"DATABASE_URI": uri, "DATABASE_AUTO_DISCOVER": "true"}
+	if got := mustParse(t, env).AccessMode; got != "restricted" {
+		t.Errorf("mode = %q", got)
+	}
+	if got := mustParse(t, env, "--access-mode=unrestricted").AccessMode; got != "unrestricted" {
+		t.Errorf("explicit mode = %q", got)
+	}
+}
+
+func TestDatabaseEnv(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg := mustParse(t, map[string]string{"DATABASE_URI": uri})
+		if cfg.AutoDiscover || cfg.DefaultDatabase != "" || len(cfg.Allowed) != 0 || len(cfg.Excluded) != 0 ||
+			cfg.DiscoveryTTL != 60*time.Second || cfg.MaxPools != 4 || cfg.PoolMaxSize != 2 || cfg.PoolIdle != 600*time.Second {
+			t.Errorf("defaults = %+v", cfg.DiscoveryTTL)
+		}
+	})
+	t.Run("csv and json names verbatim", func(t *testing.T) {
+		cfg := mustParse(t, map[string]string{
+			"DATABASE_URI":                   uri,
+			"DATABASE_AUTO_DISCOVER":         "YES",
+			"DATABASE_DEFAULT_DATABASE":      " App_Test ",
+			"DATABASE_ALLOWED_DATABASES":     " App_Test , b ,",
+			"DATABASE_EXCLUDED_DATABASES":    `["x,y", "Z"]`,
+			"DATABASE_DISCOVERY_TTL_SECONDS": "5",
+			"DATABASE_MAX_POOLS":             "7",
+			"DATABASE_POOL_MAX_SIZE":         "3",
+			"DATABASE_POOL_IDLE_SECONDS":     "9",
+		})
+		if !cfg.AutoDiscover || cfg.DefaultDatabase != "App_Test" {
+			t.Errorf("auto=%v default=%q", cfg.AutoDiscover, cfg.DefaultDatabase)
+		}
+		if fmt.Sprint(cfg.Allowed) != "[App_Test b]" || fmt.Sprint([]string(cfg.Excluded)) != "[x,y Z]" {
+			t.Errorf("allowed=%q excluded=%q", cfg.Allowed, cfg.Excluded)
+		}
+		if cfg.DiscoveryTTL != 5*time.Second || cfg.MaxPools != 7 || cfg.PoolMaxSize != 3 || cfg.PoolIdle != 9*time.Second {
+			t.Errorf("limits = %v %d %d %v", cfg.DiscoveryTTL, cfg.MaxPools, cfg.PoolMaxSize, cfg.PoolIdle)
+		}
+	})
+	t.Run("blank values count as absent", func(t *testing.T) {
+		cfg := mustParse(t, map[string]string{
+			"DATABASE_URI": uri, "DATABASE_AUTO_DISCOVER": " ", "DATABASE_MAX_POOLS": "", "DATABASE_ALLOWED_DATABASES": "  ",
+		})
+		if cfg.AutoDiscover || cfg.MaxPools != 4 || cfg.Allowed != nil {
+			t.Errorf("cfg = %+v", cfg)
+		}
+	})
+
+	bad := []struct{ name, key, value, want string }{
+		{"bool", "DATABASE_AUTO_DISCOVER", "maybe", "DATABASE_AUTO_DISCOVER must be one of true/false, 1/0, yes/no; got \"maybe\""},
+		{"ttl zero", "DATABASE_DISCOVERY_TTL_SECONDS", "0", "DATABASE_DISCOVERY_TTL_SECONDS must be >= 1; got 0"},
+		{"ttl text", "DATABASE_DISCOVERY_TTL_SECONDS", "abc", "DATABASE_DISCOVERY_TTL_SECONDS must be an integer; got \"abc\""},
+		{"idle too large", "DATABASE_POOL_IDLE_SECONDS", "9223372037", "too large"},
+		{"pools zero", "DATABASE_MAX_POOLS", "0", "DATABASE_MAX_POOLS must be >= 1"},
+		{"pool size zero", "DATABASE_POOL_MAX_SIZE", "0", "DATABASE_POOL_MAX_SIZE must be >= 1"},
+		{"idle negative", "DATABASE_POOL_IDLE_SECONDS", "-1", "DATABASE_POOL_IDLE_SECONDS must be >= 1; got -1"},
+		{"non string item", "DATABASE_ALLOWED_DATABASES", `["a", 1]`, "DATABASE_ALLOWED_DATABASES must be a JSON array of strings"},
+		{"bad json", "DATABASE_ALLOWED_DATABASES", "[not json", "DATABASE_ALLOWED_DATABASES is not a valid JSON array"},
+		{"trailing json", "DATABASE_EXCLUDED_DATABASES", `["a"]x`, "DATABASE_EXCLUDED_DATABASES is not a valid JSON array"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parse(t, map[string]string{"DATABASE_URI": uri, tc.key: tc.value})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestQueryBudgetEnv(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		q := mustParse(t, map[string]string{"DATABASE_URI": uri}).Query
+		want := config.QueryBudget{
+			DefaultMaxRows: 200, HardMaxRows: 5000, DefaultTimeout: 15 * time.Second, HardTimeout: 60 * time.Second,
+			MaxResultBytes: 2097152, MaxConcurrency: 4, ConfirmDestructive: "when_supported",
+		}
+		if q != want {
+			t.Errorf("query = %+v", q)
+		}
+	})
+	t.Run("custom, case-insensitive", func(t *testing.T) {
+		q := mustParse(t, map[string]string{
+			"DATABASE_URI": uri, "DATABASE_QUERY_GUARDRAILS_ENABLED": "TRUE", "DATABASE_CONFIRM_DESTRUCTIVE": "Required",
+			"DATABASE_QUERY_DEFAULT_MAX_ROWS": "10", "DATABASE_QUERY_HARD_MAX_ROWS": "20",
+			"DATABASE_QUERY_DEFAULT_TIMEOUT_SECONDS": "2", "DATABASE_QUERY_HARD_TIMEOUT_SECONDS": "3",
+			"DATABASE_QUERY_MAX_RESULT_BYTES": "99", "DATABASE_QUERY_MAX_CONCURRENCY": "8",
+		}).Query
+		if !q.Enabled || q.ConfirmDestructive != "required" || q.DefaultMaxRows != 10 || q.HardMaxRows != 20 ||
+			q.DefaultTimeout != 2*time.Second || q.HardTimeout != 3*time.Second || q.MaxResultBytes != 99 || q.MaxConcurrency != 8 {
+			t.Errorf("query = %+v", q)
+		}
+	})
+
+	bad := []struct{ key, value, want string }{
+		{"DATABASE_QUERY_DEFAULT_MAX_ROWS", "secret", "DATABASE_QUERY_DEFAULT_MAX_ROWS must be a positive integer"},
+		{"DATABASE_QUERY_DEFAULT_MAX_ROWS", "", "must be a positive integer"},
+		{"DATABASE_QUERY_GUARDRAILS_ENABLED", "secret", "DATABASE_QUERY_GUARDRAILS_ENABLED must be a boolean"},
+		{"DATABASE_QUERY_GUARDRAILS_ENABLED", "", "must be a boolean"},
+		{"DATABASE_CONFIRM_DESTRUCTIVE", "secret", "DATABASE_CONFIRM_DESTRUCTIVE must be 'when_supported' or 'required'"},
+		{"DATABASE_QUERY_MAX_CONCURRENCY", "true", "must be a positive integer"},
+		{"DATABASE_QUERY_MAX_RESULT_BYTES", "0", "DATABASE_QUERY_MAX_RESULT_BYTES must be between 1 and 67108864"},
+		{"DATABASE_QUERY_MAX_CONCURRENCY", "-1", "must be a positive integer"},
+		{"DATABASE_QUERY_MAX_CONCURRENCY", "1.2", "must be a positive integer"},
+		{"DATABASE_QUERY_MAX_CONCURRENCY", "257", "must be between 1 and 256"},
+		{"DATABASE_QUERY_DEFAULT_MAX_ROWS", "10000001", "must be between 1 and 10000000"},
+		{"DATABASE_QUERY_HARD_MAX_ROWS", "999999999999999999999", "must be between 1 and 10000000"},
+		{"DATABASE_QUERY_HARD_TIMEOUT_SECONDS", "3601", "must be between 1 and 3600"},
+		{"DATABASE_QUERY_MAX_RESULT_BYTES", "67108865", "must be between 1 and 67108864"},
+		{"DATABASE_QUERY_MAX_RESULT_BYTES", "٣", "must be a positive integer"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			_, err := parse(t, map[string]string{"DATABASE_URI": uri, tc.key: tc.value})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if tc.value == "secret" && strings.Contains(err.Error(), "secret") {
+				t.Errorf("error echoes the value: %v", err)
+			}
+		})
+	}
+
+	t.Run("default cannot exceed hard", func(t *testing.T) {
+		_, err := parse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_QUERY_DEFAULT_MAX_ROWS": "600", "DATABASE_QUERY_HARD_MAX_ROWS": "500"})
+		if err == nil || !strings.Contains(err.Error(), "DATABASE_QUERY_DEFAULT_MAX_ROWS cannot exceed DATABASE_QUERY_HARD_MAX_ROWS") {
+			t.Fatalf("err = %v", err)
+		}
+		_, err = parse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_QUERY_DEFAULT_TIMEOUT_SECONDS": "6", "DATABASE_QUERY_HARD_TIMEOUT_SECONDS": "5"})
+		if err == nil || !strings.Contains(err.Error(), "DATABASE_QUERY_DEFAULT_TIMEOUT_SECONDS cannot exceed DATABASE_QUERY_HARD_TIMEOUT_SECONDS") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestPaginationEnv(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		p := mustParse(t, map[string]string{"DATABASE_URI": uri}).Pagination
+		want := config.Pagination{Enabled: true, DefaultPageSize: 100, MaxPageSize: 1000, CursorTTL: 300 * time.Second, MaxActiveCursors: 100}
+		if p != want {
+			t.Errorf("pagination = %+v", p)
+		}
+	})
+	t.Run("custom", func(t *testing.T) {
+		p := mustParse(t, map[string]string{
+			"DATABASE_URI": uri, "DATABASE_PAGINATION_ENABLED": "No", "DATABASE_PAGINATION_DEFAULT_PAGE_SIZE": "5",
+			"DATABASE_PAGINATION_MAX_PAGE_SIZE": "6", "DATABASE_PAGINATION_CURSOR_TTL_SECONDS": "7", "DATABASE_PAGINATION_MAX_ACTIVE_CURSORS": "8",
+		}).Pagination
+		want := config.Pagination{Enabled: false, DefaultPageSize: 5, MaxPageSize: 6, CursorTTL: 7 * time.Second, MaxActiveCursors: 8}
+		if p != want {
+			t.Errorf("pagination = %+v", p)
+		}
+	})
+	bad := []struct{ key, value, want string }{
+		{"DATABASE_PAGINATION_ENABLED", "maybe", "DATABASE_PAGINATION_ENABLED must be a boolean"},
+		{"DATABASE_PAGINATION_ENABLED", "", "DATABASE_PAGINATION_ENABLED must be a boolean"},
+		{"DATABASE_PAGINATION_DEFAULT_PAGE_SIZE", "0", "DATABASE_PAGINATION_DEFAULT_PAGE_SIZE must be a positive integer"},
+		{"DATABASE_PAGINATION_MAX_PAGE_SIZE", "", "DATABASE_PAGINATION_MAX_PAGE_SIZE must be a positive integer"},
+		{"DATABASE_PAGINATION_CURSOR_TTL_SECONDS", "-3", "must be a positive integer"},
+		{"DATABASE_PAGINATION_MAX_ACTIVE_CURSORS", "1.5", "must be a positive integer"},
+		{"DATABASE_PAGINATION_MAX_ACTIVE_CURSORS", "99999999999999999999", "must be a positive integer"},
+		{"DATABASE_PAGINATION_CURSOR_TTL_SECONDS", "9223372036854775807", "must be a positive integer"},
+		{"DATABASE_PAGINATION_CURSOR_TTL_SECONDS", "9223372037", "too large"},
+		{"DATABASE_PAGINATION_DEFAULT_PAGE_SIZE", "2000", "DATABASE_PAGINATION_DEFAULT_PAGE_SIZE cannot exceed DATABASE_PAGINATION_MAX_PAGE_SIZE"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			_, err := parse(t, map[string]string{"DATABASE_URI": uri, tc.key: tc.value})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+const token = "test-bearer-token-with-at-least-32-characters"
+
+func TestConfigNeverLogsSecrets(t *testing.T) {
+	cfg := mustParse(t, map[string]string{ //nolint:gosec // fake credentials: the test checks they never leak
+		"DATABASE_URI":             "postgres://u:s3cret@h/db",
+		"MCP_HTTP_AUTH_TOKEN":      token,
+		"MCP_HTTP_ALLOWED_HOSTS":   "mcp.example.test",
+		"MCP_HTTP_ALLOWED_ORIGINS": "https://client.example.test",
+	}, "--transport=streamable-http")
+	if cfg.HTTPAuth.Token != token {
+		t.Fatal("token not parsed")
+	}
+
+	var logs bytes.Buffer
+	for _, h := range []slog.Handler{slog.NewTextHandler(&logs, nil), slog.NewJSONHandler(&logs, nil)} {
+		l := slog.New(h)
+		l.Info("c", "config", cfg)
+		l.Info("c", "config", &cfg)
+		l.Info("a", "auth", cfg.HTTPAuth)
+		l.Info("a", "auth", &cfg.HTTPAuth)
+	}
+	for _, v := range []any{cfg, &cfg, cfg.HTTPAuth, &cfg.HTTPAuth} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+			fmt.Fprintf(&logs, verb+"\n", v)
+		}
+	}
+	out := logs.String()
+	for _, secret := range []string{"s3cret", token, "postgres://"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("output leaks %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "streamable-http") {
+		t.Errorf("slog output lost the non-secret fields:\n%s", out)
+	}
+}

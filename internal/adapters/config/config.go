@@ -1,0 +1,423 @@
+// Package config turns command line arguments and environment variables into one validated Config.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the validated server configuration. It never prints the database URI or the HTTP token.
+type Config struct {
+	DatabaseURI            string
+	AccessMode             string // "restricted" or "unrestricted"
+	Transport              string // "stdio" or "streamable-http"
+	HTTPHost               string
+	HTTPPort               int
+	AutoDiscover           bool
+	DefaultDatabase        string // only DATABASE_DEFAULT_DATABASE; main completes it with the database of the URI
+	Allowed, Excluded      []string
+	DiscoveryTTL, PoolIdle time.Duration
+	MaxPools, PoolMaxSize  int
+	Query                  QueryBudget
+	Pagination             Pagination
+	HTTPAuth               HTTPAuth
+	ShowVersion            bool
+}
+
+// QueryBudget holds the DATABASE_QUERY_* and DATABASE_CONFIRM_DESTRUCTIVE settings.
+type QueryBudget struct {
+	Enabled                        bool
+	DefaultMaxRows, HardMaxRows    int
+	DefaultTimeout, HardTimeout    time.Duration
+	MaxResultBytes, MaxConcurrency int
+	ConfirmDestructive             string // "when_supported" or "required"
+}
+
+// Pagination holds the DATABASE_PAGINATION_* settings.
+type Pagination struct {
+	Enabled                      bool
+	DefaultPageSize, MaxPageSize int
+	CursorTTL                    time.Duration
+	MaxActiveCursors             int
+}
+
+// Format keeps the URI and the token out of every fmt verb, as a value and as a pointer.
+func (Config) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "config.Config{redacted}") }
+
+// LogValue lists the settings that are safe to log.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("access_mode", c.AccessMode),
+		slog.String("transport", c.Transport),
+		slog.String("http_host", c.HTTPHost),
+		slog.Int("http_port", c.HTTPPort),
+		slog.Bool("auto_discover", c.AutoDiscover),
+		slog.String("default_database", c.DefaultDatabase),
+		slog.Any("allowed", c.Allowed),
+		slog.Any("excluded", c.Excluded),
+		slog.Duration("discovery_ttl", c.DiscoveryTTL),
+		slog.Duration("pool_idle", c.PoolIdle),
+		slog.Int("max_pools", c.MaxPools),
+		slog.Int("pool_max_size", c.PoolMaxSize),
+		slog.Bool("query_guardrails", c.Query.Enabled),
+		slog.Bool("pagination", c.Pagination.Enabled),
+		slog.Any("http_auth", c.HTTPAuth),
+	)
+}
+
+// Parse builds the Config from args (without the program name) and the environment. stderr receives the usage text for -h.
+func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) (Config, error) {
+	var (
+		accessMode, transport string
+		host                  string
+		port                  int
+		sseHost               string
+		ssePort               string
+		version               bool
+	)
+	fs := flag.NewFlagSet("pgscope", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the caller reports the returned error; printing it here too would duplicate it
+	fs.StringVar(&accessMode, "access-mode", "", "SQL access mode: unrestricted or restricted (default: unrestricted, or restricted with DATABASE_AUTO_DISCOVER=true)")
+	fs.StringVar(&transport, "transport", "stdio", "MCP transport: stdio or streamable-http")
+	fs.StringVar(&host, "streamable-http-host", "localhost", "host to bind the streamable HTTP server to")
+	fs.IntVar(&port, "streamable-http-port", 8000, "port of the streamable HTTP server")
+	fs.StringVar(&sseHost, "sse-host", "", "removed: use --transport=streamable-http")
+	fs.StringVar(&ssePort, "sse-port", "", "removed: use --transport=streamable-http")
+	fs.BoolVar(&version, "version", false, "print the version and exit")
+
+	var dbURL string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fs.SetOutput(stderr)
+				fs.PrintDefaults()
+			}
+			return Config{}, err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		// Flags may follow the URL: take the first positional and parse the rest again.
+		if dbURL != "" {
+			return Config{}, errors.New("unexpected argument: only one database URL is accepted")
+		}
+		dbURL, args = fs.Arg(0), fs.Args()[1:]
+	}
+	if version {
+		return Config{ShowVersion: true}, nil
+	}
+
+	var removed bool
+	fs.Visit(func(f *flag.Flag) { removed = removed || f.Name == "sse-host" || f.Name == "sse-port" })
+	if removed || transport == "sse" {
+		return Config{}, errors.New("the sse transport was removed: use --transport=streamable-http")
+	}
+	if transport != "stdio" && transport != "streamable-http" {
+		return Config{}, fmt.Errorf("invalid --transport %q: must be stdio or streamable-http", transport)
+	}
+	if accessMode != "" && accessMode != "restricted" && accessMode != "unrestricted" {
+		return Config{}, fmt.Errorf("invalid --access-mode %q: must be restricted or unrestricted", accessMode)
+	}
+	if port < 1 || port > 65535 {
+		return Config{}, fmt.Errorf("invalid --streamable-http-port %d: must be between 1 and 65535", port)
+	}
+
+	cfg := Config{Transport: transport, HTTPHost: host, HTTPPort: port}
+	if transport != "stdio" {
+		auth, err := httpAuthFromEnv(getenv)
+		if err != nil {
+			return Config{}, err
+		}
+		if !isLoopback(host) && auth.Token == "" {
+			return Config{}, errors.New(errNeedsAuth) //nolint:staticcheck // the message is fixed and ends with a period
+		}
+		cfg.HTTPAuth = auth
+	}
+
+	e := env(getenv)
+	if err := cfg.parseDatabase(e, dbURL); err != nil {
+		return Config{}, err
+	}
+	var err error
+	if cfg.Query, err = parseQueryBudget(e); err != nil {
+		return Config{}, err
+	}
+	if cfg.Pagination, err = parsePagination(e); err != nil {
+		return Config{}, err
+	}
+	switch {
+	case accessMode != "":
+		cfg.AccessMode = accessMode
+	case cfg.AutoDiscover:
+		cfg.AccessMode = "restricted"
+	default:
+		cfg.AccessMode = "unrestricted"
+	}
+	return cfg, nil
+}
+
+type env func(string) (string, bool)
+
+// trimmed returns the value without surrounding spaces; empty counts as absent.
+func (e env) trimmed(name string) (string, bool) {
+	v, _ := e(name)
+	v = strings.TrimSpace(v)
+	return v, v != ""
+}
+
+func (c *Config) parseDatabase(e env, dbURL string) error {
+	var err error
+	c.DatabaseURI = dbURL
+	if v, ok := e.trimmed("DATABASE_URI"); ok {
+		c.DatabaseURI = v
+	}
+	if c.DatabaseURI == "" {
+		return errors.New("DATABASE_URI environment variable or a database URL argument is required")
+	}
+	// url.Parse errors quote the input, which carries the password: report a fixed message.
+	if strings.HasPrefix(c.DatabaseURI, "postgres://") || strings.HasPrefix(c.DatabaseURI, "postgresql://") {
+		if _, perr := url.Parse(c.DatabaseURI); perr != nil {
+			return errors.New("DATABASE_URI is not a valid PostgreSQL connection URI")
+		}
+	}
+
+	if c.AutoDiscover, err = e.flexBool("DATABASE_AUTO_DISCOVER", false); err != nil {
+		return err
+	}
+	if c.Allowed, err = e.names("DATABASE_ALLOWED_DATABASES"); err != nil {
+		return err
+	}
+	if c.Excluded, err = e.names("DATABASE_EXCLUDED_DATABASES"); err != nil {
+		return err
+	}
+	c.DefaultDatabase, _ = e.trimmed("DATABASE_DEFAULT_DATABASE")
+
+	for _, l := range []struct {
+		name string
+		def  int
+		dst  *int
+		secs *time.Duration
+	}{
+		{"DATABASE_DISCOVERY_TTL_SECONDS", 60, nil, &c.DiscoveryTTL},
+		{"DATABASE_MAX_POOLS", 4, &c.MaxPools, nil},
+		{"DATABASE_POOL_MAX_SIZE", 2, &c.PoolMaxSize, nil},
+		{"DATABASE_POOL_IDLE_SECONDS", 600, nil, &c.PoolIdle},
+	} {
+		n, err := e.atLeastOne(l.name, l.def)
+		if err != nil {
+			return err
+		}
+		if l.dst != nil {
+			*l.dst = n
+			continue
+		}
+		if *l.secs, err = seconds(l.name, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var boolValues = map[string]bool{"true": true, "1": true, "yes": true, "false": false, "0": false, "no": false}
+
+// seconds converts n to a Duration, refusing values that overflow it.
+func seconds(name string, n int) (time.Duration, error) {
+	if n > int(math.MaxInt64/int64(time.Second)) {
+		return 0, fmt.Errorf("%s is too large", name)
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
+func (e env) flexBool(name string, def bool) (bool, error) {
+	raw, ok := e.trimmed(name)
+	if !ok {
+		return def, nil
+	}
+	v, known := boolValues[strings.ToLower(raw)]
+	if !known {
+		return false, fmt.Errorf("%s must be one of true/false, 1/0, yes/no; got %q", name, raw)
+	}
+	return v, nil
+}
+
+func (e env) atLeastOne(name string, def int) (int, error) {
+	raw, ok := e.trimmed(name)
+	if !ok {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer; got %q", name, raw)
+	}
+	if n < 1 {
+		return 0, fmt.Errorf("%s must be >= 1; got %d", name, n)
+	}
+	return n, nil
+}
+
+// names reads a JSON array of strings or a comma separated list.
+func (e env) names(name string) ([]string, error) {
+	raw, ok := e.trimmed(name)
+	if !ok {
+		return nil, nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		var items []any
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			return nil, fmt.Errorf("%s is not a valid JSON array: %w", name, err)
+		}
+		out := make([]string, len(items))
+		for i, it := range items {
+			s, isString := it.(string)
+			if !isString {
+				return nil, fmt.Errorf("%s must be a JSON array of strings", name)
+			}
+			out[i] = s
+		}
+		return out, nil
+	}
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// Unlike the DATABASE_* settings above, the budget and pagination variables treat an empty value as invalid.
+
+func (e env) strictBool(name, def string) (bool, error) {
+	raw, ok := e(name)
+	if !ok {
+		raw = def
+	}
+	v, known := boolValues[strings.ToLower(raw)]
+	if !known {
+		return false, fmt.Errorf("%s must be a boolean", name)
+	}
+	return v, nil
+}
+
+// digits returns the value of an ASCII-decimal variable, or ok=false when it is not one.
+// Values too large for an int come back as math-safe max so range checks reject them.
+func (e env) digits(name string, def int) (n int, ok bool) {
+	raw, set := e(name)
+	if !set {
+		return def, true
+	}
+	if raw == "" {
+		return 0, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return int(^uint(0) >> 1), true
+	}
+	return n, true
+}
+
+func (e env) boundedInt(name string, def, maximum int) (int, error) {
+	n, ok := e.digits(name, def)
+	if !ok {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	if n < 1 || n > maximum {
+		return 0, fmt.Errorf("%s must be between 1 and %d", name, maximum)
+	}
+	return n, nil
+}
+
+func (e env) positiveInt(name string, def int) (int, error) {
+	n, ok := e.digits(name, def)
+	if !ok || n < 1 || n == int(^uint(0)>>1) {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return n, nil
+}
+
+func parseQueryBudget(e env) (QueryBudget, error) {
+	var q QueryBudget
+	var err error
+	if q.Enabled, err = e.strictBool("DATABASE_QUERY_GUARDRAILS_ENABLED", "false"); err != nil {
+		return q, err
+	}
+	confirm, ok := e("DATABASE_CONFIRM_DESTRUCTIVE")
+	if !ok {
+		confirm = "when_supported"
+	}
+	if confirm = strings.ToLower(confirm); confirm != "when_supported" && confirm != "required" {
+		return q, errors.New("DATABASE_CONFIRM_DESTRUCTIVE must be 'when_supported' or 'required'")
+	}
+	q.ConfirmDestructive = confirm
+
+	var hardTimeout, defaultTimeout int
+	for _, f := range []struct {
+		name         string
+		def, maximum int
+		dst          *int
+	}{
+		{"DATABASE_QUERY_HARD_MAX_ROWS", 5000, 10_000_000, &q.HardMaxRows},
+		{"DATABASE_QUERY_DEFAULT_MAX_ROWS", 200, 10_000_000, &q.DefaultMaxRows},
+		{"DATABASE_QUERY_HARD_TIMEOUT_SECONDS", 60, 3600, &hardTimeout},
+		{"DATABASE_QUERY_DEFAULT_TIMEOUT_SECONDS", 15, 3600, &defaultTimeout},
+	} {
+		if *f.dst, err = e.boundedInt(f.name, f.def, f.maximum); err != nil {
+			return q, err
+		}
+	}
+	if q.DefaultMaxRows > q.HardMaxRows {
+		return q, errors.New("DATABASE_QUERY_DEFAULT_MAX_ROWS cannot exceed DATABASE_QUERY_HARD_MAX_ROWS")
+	}
+	if defaultTimeout > hardTimeout {
+		return q, errors.New("DATABASE_QUERY_DEFAULT_TIMEOUT_SECONDS cannot exceed DATABASE_QUERY_HARD_TIMEOUT_SECONDS")
+	}
+	q.DefaultTimeout = time.Duration(defaultTimeout) * time.Second
+	q.HardTimeout = time.Duration(hardTimeout) * time.Second
+	if q.MaxResultBytes, err = e.boundedInt("DATABASE_QUERY_MAX_RESULT_BYTES", 2097152, 67_108_864); err != nil {
+		return q, err
+	}
+	q.MaxConcurrency, err = e.boundedInt("DATABASE_QUERY_MAX_CONCURRENCY", 4, 256)
+	return q, err
+}
+
+func parsePagination(e env) (Pagination, error) {
+	var p Pagination
+	var err error
+	if p.Enabled, err = e.strictBool("DATABASE_PAGINATION_ENABLED", "true"); err != nil {
+		return p, err
+	}
+	var ttl int
+	for _, f := range []struct {
+		name string
+		def  int
+		dst  *int
+	}{
+		{"DATABASE_PAGINATION_DEFAULT_PAGE_SIZE", 100, &p.DefaultPageSize},
+		{"DATABASE_PAGINATION_MAX_PAGE_SIZE", 1000, &p.MaxPageSize},
+		{"DATABASE_PAGINATION_CURSOR_TTL_SECONDS", 300, &ttl},
+		{"DATABASE_PAGINATION_MAX_ACTIVE_CURSORS", 100, &p.MaxActiveCursors},
+	} {
+		if *f.dst, err = e.positiveInt(f.name, f.def); err != nil {
+			return p, err
+		}
+	}
+	if p.DefaultPageSize > p.MaxPageSize {
+		return p, errors.New("DATABASE_PAGINATION_DEFAULT_PAGE_SIZE cannot exceed DATABASE_PAGINATION_MAX_PAGE_SIZE")
+	}
+	p.CursorTTL, err = seconds("DATABASE_PAGINATION_CURSOR_TTL_SECONDS", ttl)
+	return p, err
+}
