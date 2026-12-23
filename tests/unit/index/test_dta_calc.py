@@ -10,12 +10,14 @@ import pytest
 import pytest_asyncio
 from pglast import parse_sql
 from pglast.ast import SelectStmt
+from psycopg.errors import UndefinedTable
 
 from pgscope.artifacts import ExplainPlanArtifact
 from pgscope.index.dta_calc import ColumnCollector
 from pgscope.index.dta_calc import ConditionColumnCollector
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.index.dta_calc import IndexRecommendation
+from pgscope.security.errors import PublicToolError
 
 logger = getLogger(__name__)
 
@@ -1354,3 +1356,31 @@ async def test_dta_workload_filters_current_dbid(async_sql_driver, create_dta):
     dbid_filter = "dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())"
     assert dbid_filter in sql
     assert sql.index("FROM pg_stat_statements") < sql.index(dbid_filter) < sql.index("ORDER BY") < sql.index("LIMIT")
+
+
+@pytest.mark.asyncio
+async def test_queries_that_cannot_be_planned_are_skipped(create_dta):
+    async def explain(query, _indexes):
+        if "missing" in query:
+            raise UndefinedTable('relation "missing" does not exist')
+        return {"Plan": {"Total Cost": 1.0}}
+
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=explain)
+    good, bad = "SELECT * FROM users WHERE a = 1", "SELECT * FROM missing WHERE a = 1"
+    workload = await create_dta._validate_and_parse_workload([{"query": bad}, {"query": good}])
+    assert [q["query"] for q in workload] == [good]
+    assert create_dta._skipped_queries == [
+        {"query": bad, "reason": "The database rejected the statement (UndefinedTable, SQLSTATE 42P01)."},
+    ]
+
+    with pytest.raises(PublicToolError) as error:
+        await create_dta._validate_and_parse_workload([{"query": bad}])
+    assert error.value.code == "NO_ANALYZABLE_QUERIES"
+    assert "42P01" in error.value.message
+
+
+@pytest.mark.asyncio
+async def test_cancellation_is_not_a_skipped_query(create_dta):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE a = 1"}])

@@ -11,9 +11,11 @@ from typing import Any
 
 from pglast import parse_sql
 from pglast.ast import SelectStmt
+from pglast.parser import ParseError
 
 from ..artifacts import calculate_improvement_multiple
 from ..explain import ExplainPlanTool
+from ..security.errors import PublicToolError
 from ..security.errors import log_public_error
 from ..security.errors import to_public_error
 from ..sql import IndexDefinition
@@ -152,6 +154,7 @@ class IndexTuningResult:
 
     # Output results
     recommendations: list[IndexRecommendationAnalysis] = field(default_factory=list)
+    skipped_queries: list[dict[str, str]] = field(default_factory=list)  # 'query' and 'reason' of each one that cannot be planned
     error: str | None = None
     dta_traces: list[str] = field(default_factory=list)
 
@@ -176,6 +179,8 @@ class IndexTuningBase(ABC):
         self._table_size_cache = {}
         self._explain_plans_cache = {}
         self._sql_bind_params = SqlBindParams(self.sql_driver)
+
+        self._skipped_queries: list[dict[str, str]] = []
 
         # Add trace accumulator
         self._dta_traces: list[str] = []
@@ -271,6 +276,7 @@ class IndexTuningBase(ABC):
                 return session
 
             session.workload = await self._validate_and_parse_workload(session.workload)
+            session.skipped_queries = self._skipped_queries
 
             query_weights = self._covert_workload_to_query_weights(session.workload)
 
@@ -289,7 +295,7 @@ class IndexTuningBase(ABC):
 
         except BaseException as e:
             failed = True
-            if not isinstance(e, Exception):
+            if not isinstance(e, Exception) or isinstance(e, PublicToolError):
                 raise
             log_public_error(logger, "analyze_workload", e)
             session.error = to_public_error(e).message
@@ -362,34 +368,51 @@ class IndexTuningBase(ABC):
         return None
 
     async def _validate_and_parse_workload(self, workload: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Validate the workload to ensure it is analyzable."""
+        """Keep the queries that can be analyzed and planned; record in _skipped_queries the ones that fail."""
         validated_workload = []
+        self._skipped_queries = []
         for q in workload:
             query_text = q["query"]
             if not query_text:
                 logger.debug("Skipping empty query")
                 continue
-            query_text = query_text.strip()
+            original_text = query_text = query_text.strip()
 
-            # Replace parameter placeholders with dummy values
-            query_text = await self._sql_bind_params.replace_parameters(query_text)
+            try:
+                async with self.sql_driver.savepoint():
+                    # Replace parameter placeholders with dummy values
+                    query_text = await self._sql_bind_params.replace_parameters(query_text)
 
-            parsed = parse_sql(query_text)
-            if not parsed:
-                logger.debug("Skipping non-parseable workload query")
-                continue
-            if len(parsed) != 1:
-                # The text is sent to the database as a whole, so a second statement would really run.
-                logger.debug("Skipping workload entry with more than one statement")
-                continue
-            stmt = parsed[0].stmt
-            if not self._is_analyzable_stmt(stmt):
-                logger.debug("Skipping non-analyzable workload query")
+                    try:
+                        parsed = parse_sql(query_text)
+                    except ParseError as e:
+                        raise PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.") from e
+                    if not parsed:
+                        logger.debug("Skipping non-parseable workload query")
+                        continue
+                    if len(parsed) != 1:
+                        # The text is sent to the database as a whole, so a second statement would really run.
+                        logger.debug("Skipping workload entry with more than one statement")
+                        continue
+                    stmt = parsed[0].stmt
+                    if not self._is_analyzable_stmt(stmt):
+                        logger.debug("Skipping non-analyzable workload query")
+                        continue
+
+                    # Proves the query can be planned; cached, and reused as the base cost
+                    await self.get_explain_plan_with_indexes(query_text, frozenset())
+            except Exception as e:
+                log_public_error(logger, "plan_workload_query", e, level=logging.WARNING)
+                self._skipped_queries.append({"query": original_text[:200], "reason": to_public_error(e).message})
                 continue
 
             q["query"] = query_text
             q["stmt"] = stmt
             validated_workload.append(q)
+
+        if self._skipped_queries and not validated_workload:
+            reason = self._skipped_queries[0]["reason"]
+            raise PublicToolError("NO_ANALYZABLE_QUERIES", f"None of the queries could be planned. First reason: {reason}")
         return validated_workload
 
     def _covert_workload_to_query_weights(self, workload: list[dict[str, Any]]) -> list[tuple[str, SelectStmt, float]]:

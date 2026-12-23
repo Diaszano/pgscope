@@ -21,7 +21,9 @@ CREATE SCHEMA "Odd""; Schema";
 CREATE TABLE public.orders AS SELECT i AS id, i AS cust FROM generate_series(1, 20000) i;
 CREATE TABLE sales.orders AS SELECT * FROM public.orders;
 CREATE TABLE "Users" AS SELECT i AS "userId", i AS userid FROM generate_series(1, 20000) i;
-CREATE TABLE items AS SELECT i AS "order", i AS email_id, i % 2 = 0 AS deleted FROM generate_series(1, 20000) i;
+CREATE TABLE items AS
+  SELECT i AS "order", i AS email_id, i % 2 = 0 AS deleted, json_build_object('a', i) AS payload, point(i, i) AS place
+  FROM generate_series(1, 20000) i;
 CREATE TABLE cities AS SELECT i AS id, i AS mayor FROM generate_series(1, 20000) i;
 CREATE TABLE people AS SELECT i AS id, i AS zip, i AS city_id FROM generate_series(1, 20000) i;
 CREATE TABLE tokens AS
@@ -115,3 +117,70 @@ async def test_unprefixed_column_is_never_given_to_a_table_without_it(any_mode):
 async def test_cte_is_not_a_candidate_table(any_mode):
     found = recommended(await analyze(["WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x WHERE city_id = 1"]))
     assert {table for table, *_ in found} == {"people"}
+
+
+@pytest.fixture
+def restricted_tools(sample_tables, unrestricted_tools, monkeypatch):
+    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.RESTRICTED)
+
+
+async def test_bad_query_is_skipped(any_mode):
+    bad = ["SELECT * FROM missing_table WHERE a = 1", "SELEC nope", "SELECT * FROM missing_table WHERE a = $1"]
+    result = await analyze([bad[0], "SELECT * FROM items WHERE email_id = 5", *bad[1:]])
+    assert result["recommendations"][0]["index_target_table"] == "items"
+    assert [skipped["query"] for skipped in result["skipped_queries"]] == bad
+    reasons = [skipped["reason"] for skipped in result["skipped_queries"]]
+    assert "42P01" in reasons[0] and "parsed" in reasons[1] and "42P01" in reasons[2]
+    assert "missing_table" not in str(reasons)
+
+
+@pytest.mark.parametrize("condition", ["payload->>'a' = '5'", "place <@ box '((0,0),(1,1))'"])
+async def test_column_without_btree_support_does_not_stop_the_analysis(any_mode, condition):
+    result = await analyze([f"SELECT * FROM items WHERE {condition}", "SELECT * FROM people WHERE zip = 5"])
+    assert recommended(result) == {("people", "zip")}
+
+
+async def test_long_skipped_query_is_cut(any_mode):
+    bad = "SELECT * FROM missing_table WHERE a = '" + "x" * 500 + "'"
+    result = await analyze(["SELECT * FROM items WHERE email_id = 5", bad])
+    assert result["skipped_queries"][0]["query"] == bad[:200]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM tokens WHERE id = $1",
+        "SELECT * FROM tokens WHERE created_at BETWEEN $1 AND $2 AND id = $3",
+        "SELECT * FROM tokens WHERE owner = $1 AND created_at > $2 AND owner BETWEEN $3 AND $4",
+        'SELECT * FROM "tokens" WHERE "tokens"."id" = $1',
+    ],
+)
+async def test_parameters_are_analyzed(any_mode, query):
+    result = await analyze([query])
+    assert "skipped_queries" not in result
+    assert any(table in ("tokens", '"tokens"') for table, *_ in recommended(result))
+
+
+async def test_restricted_skips_for_update(restricted_tools):
+    locking = "SELECT * FROM items WHERE email_id = 5 FOR UPDATE"
+    result = await analyze(["SELECT * FROM items WHERE email_id = 5", locking])
+    assert len(result["recommendations"]) == 1
+    assert result["skipped_queries"] == [{"query": locking, "reason": "The SQL statement is not allowed."}]
+
+
+async def test_all_queries_failing_is_an_error(any_mode):
+    response = await app.analyze_query_indexes(["SELECT * FROM missing_table WHERE a = 1"])
+    assert isinstance(response, CallToolResult) and response.is_error
+    assert response.structured_content is not None
+    assert "NO_ANALYZABLE_QUERIES" in str(response.structured_content)
+    assert "42P01" in cast(TextContent, response.content[0]).text
+
+
+async def test_connection_survives_a_skipped_query(any_mode, unrestricted_tools):
+    """A failed plan must not cost the pool its connection nor leave hypothetical indexes behind."""
+    assert app.registry is not None
+    async with app.registry.acquire("app_development") as pool:
+        physical = await pool.pool_connect()
+        before = physical.get_stats().get("connections_num", 0)
+        await analyze(["SELECT * FROM missing_table WHERE a = 1", "SELECT * FROM items WHERE email_id = 5"])
+        assert physical.get_stats().get("connections_num", 0) == before

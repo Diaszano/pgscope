@@ -43,6 +43,10 @@ class Connection:
     async def cursor(self, **kwargs):
         yield Cursor(self)
 
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
     async def rollback(self):
         if self.closed:
             raise RuntimeError("cannot roll back a closed connection")

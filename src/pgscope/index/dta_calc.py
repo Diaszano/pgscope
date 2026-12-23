@@ -414,6 +414,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             return []
 
         # Query to get column types and their length limits from catalog
+        # shortcut: lists the built-in types without btree support, read pg_opclass if extension types start to fail here
         type_query = """
             SELECT
                 c.column_name,
@@ -431,6 +432,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             JOIN information_schema.columns c ON c.table_schema = n.nspname AND c.table_name = t.relname
             LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = c.column_name
             WHERE t.oid = to_regclass({})
+            AND c.data_type NOT IN ('json', 'xml', 'point', 'line', 'lseg', 'box', 'path', 'polygon', 'circle')
         """
 
         # Process results and identify problematic columns

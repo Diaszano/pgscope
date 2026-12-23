@@ -204,23 +204,25 @@ class ExplainPlanTool:
         """
         failed = False
         try:
-            await self.sql_driver.execute_query("SELECT hypopg_reset();")
-            for index in indexes:
-                await SafeSqlDriver.execute_param_query(
-                    self.sql_driver,
-                    "SELECT hypopg_create_index({});",
-                    [index.definition],
-                )
+            # A failed plan aborts the transaction; without the savepoint the reset below would fail too and cost the connection.
+            async with self.sql_driver.savepoint():
+                await self.sql_driver.execute_query("SELECT hypopg_reset();")
+                for index in indexes:
+                    await SafeSqlDriver.execute_param_query(
+                        self.sql_driver,
+                        "SELECT hypopg_create_index({});",
+                        [index.definition],
+                    )
 
-            # Execute explain with the indexes
-            explain_options = ["FORMAT JSON"]
-            if use_generic_plan:
-                explain_options.append("GENERIC_PLAN")
-            if indexes:
-                explain_options.append("COSTS TRUE")
+                # Execute explain with the indexes
+                explain_options = ["FORMAT JSON"]
+                if use_generic_plan:
+                    explain_options.append("GENERIC_PLAN")
+                if indexes:
+                    explain_options.append("COSTS TRUE")
 
-            explain_plan_query = f"EXPLAIN ({', '.join(explain_options)}) {query_text}"
-            plan_result = await self.sql_driver.execute_query(explain_plan_query)  # type: ignore
+                explain_plan_query = f"EXPLAIN ({', '.join(explain_options)}) {query_text}"
+                plan_result = await self.sql_driver.execute_query(explain_plan_query)  # type: ignore
 
             # Extract the plan
             if plan_result and plan_result[0].cells.get("QUERY PLAN"):

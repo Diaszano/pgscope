@@ -4,6 +4,8 @@ import asyncio
 import logging
 import math
 import re
+from contextlib import AbstractAsyncContextManager
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 from typing import LiteralString
@@ -228,6 +230,13 @@ class SqlDriver:
             return self.conn
         else:
             raise ValueError("Connection not established. Either conn or engine_url must be provided")
+
+    def savepoint(self) -> AbstractAsyncContextManager[Any]:
+        """Keep a failure inside the block from aborting the session's transaction; without a session there is nothing to protect."""
+        connection: Any = self.conn
+        if self.owns_transaction or connection is None:
+            return nullcontext()
+        return connection.transaction()  # already inside a transaction, so psycopg issues a SAVEPOINT
 
     async def execute_query(
         self,

@@ -8,6 +8,7 @@ import humanize
 
 from ..artifacts import ExplainPlanArtifact
 from ..artifacts import calculate_improvement_multiple
+from ..security.errors import PublicToolError
 from ..security.errors import log_public_error
 from ..security.errors import to_public_error
 from ..sql import SqlDriver
@@ -132,9 +133,12 @@ class TextPresentation:
                     **langfuse_trace,
                 }
 
+            skipped = {"skipped_queries": session.skipped_queries} if session.skipped_queries else {}
+
             if not session.recommendations:
                 return {
                     "recommendations": "No index recommendations found.",
+                    **skipped,
                     **langfuse_trace,
                 }
 
@@ -163,8 +167,11 @@ class TextPresentation:
                 },
                 "recommendations": recommendations,
                 "query_impact": query_impact,
+                **skipped,
                 **langfuse_trace,
             }
+        except PublicToolError:
+            raise
         except Exception as e:
             log_public_error(logger, "present_query_analysis", e)
             return {"error": to_public_error(e).message}
