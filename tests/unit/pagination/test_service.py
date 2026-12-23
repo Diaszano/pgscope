@@ -104,7 +104,7 @@ async def test_failed_page_does_not_advance_cursor(failure):
     if failure == "timeout":
         driver.failure = PublicToolError("QUERY_TIMEOUT", "Timed out")
     else:
-        driver.rows[100]["payload"] = object()
+        driver.rows[100]["payload"] = {(1, 2): 1}
     with pytest.raises(PublicToolError) as error:
         await service.next_page(first.next_cursor, None, None)
     assert error.value.code == ("QUERY_TIMEOUT" if failure == "timeout" else "RESULT_TOO_LARGE")
@@ -213,6 +213,37 @@ async def test_byte_truncation_at_cumulative_cap_keeps_has_more_unknown(monkeypa
     with pytest.raises(PublicToolError) as error:
         store.reserve(first.next_cursor, None)
     assert error.value.code == "CURSOR_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_keyset_refuses_to_continue_after_a_non_finite_key(monkeypatch):
+    driver = PageDriver()
+    service, store = make_service(driver)
+    first = await service.first_page("SELECT id FROM items ORDER BY id", "app", 250, 15, 2, "keyset", None)
+    assert first.next_cursor is not None
+    # read_bounded_result turns NaN and infinities into None.
+    rows: list[dict[str, Any]] = [{"id": 3}, {"id": None}, {"id": None}]
+
+    async def bounded(*args, **kwargs):
+        return BoundedQueryResult(list(rows), len(rows), False, None, 1, 15)
+
+    monkeypatch.setattr(driver, "execute_bounded_query", bounded)
+    with pytest.raises(PublicToolError, match="NaN or Infinity") as error:
+        await service.next_page(first.next_cursor, None, None)
+    assert error.value.code == "PAGINATION_NOT_SUPPORTED"
+    assert error.value.retryable is False
+    reservation = store.reserve(first.next_cursor, None)
+    assert reservation.state.last_key == 2
+    store.release_on_error(reservation)
+    with pytest.raises(PublicToolError) as error:
+        await service.first_page("SELECT id FROM items ORDER BY id", "app", 250, 15, 2, "keyset", None)
+    assert error.value.code == "PAGINATION_NOT_SUPPORTED"
+
+    rows.pop()
+    last = await service.next_page(first.next_cursor, None, None)
+    assert last.rows == [{"id": 3}, {"id": None}]
+    assert last.has_more is False
+    assert last.next_cursor is None
 
 
 @pytest.mark.asyncio

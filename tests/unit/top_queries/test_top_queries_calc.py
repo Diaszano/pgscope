@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from psycopg.errors import UndefinedTable
 
 import pgscope.top_queries.top_queries_calc as top_queries_module
 from pgscope.sql import SqlDriver
@@ -199,20 +200,14 @@ async def test_extension_not_installed(mock_pg13_driver, mock_extension_not_inst
 
 
 @pytest.mark.asyncio
-async def test_error_handling(mock_pg13_driver, mock_extension_installed):
-    """Test error handling in the TopQueriesCalc class."""
-    # Configure execute_query to raise an exception
-    mock_pg13_driver.execute_query.side_effect = Exception("Database error")
-
-    # Create the TopQueriesCalc instance with the mock driver
+async def test_top_queries_failure_is_raised(mock_pg13_driver, mock_extension_installed):
+    mock_pg13_driver.execute_query.side_effect = UndefinedTable("relation missing")
     calc = TopQueriesCalc(sql_driver=mock_pg13_driver)
 
-    # Try to get top queries
-    result = await calc.get_top_queries_by_time(limit=3)
-
-    # Check that the error is properly reported
-    assert result == "The operation failed."
-    assert "Database error" not in result
+    with pytest.raises(UndefinedTable):
+        await calc.get_top_queries_by_time(limit=3)
+    with pytest.raises(UndefinedTable):
+        await calc.get_top_resource_queries()
 
 
 @pytest.mark.asyncio

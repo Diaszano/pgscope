@@ -1,8 +1,15 @@
 import logging
 from unittest.mock import AsyncMock
 
+import psycopg
 import pytest
 from psycopg import OperationalError
+from psycopg.errors import AdminShutdown
+from psycopg.errors import DeadlockDetected
+from psycopg.errors import LockNotAvailable
+from psycopg.errors import QueryCanceled
+from psycopg.errors import UndefinedColumn
+from psycopg.errors import UndefinedTable
 
 from pgscope.security.errors import DatabaseNotAllowedError
 from pgscope.security.errors import PublicToolError
@@ -59,3 +66,37 @@ def test_public_tool_error_has_stable_text_contract():
     error = PublicToolError("INTERNAL_ERROR", "The operation failed.")
     assert str(error) == "The operation failed."
     assert error.retryable is False
+
+
+def test_sql_error_exposes_only_name_and_sqlstate():
+    public = to_public_error(UndefinedColumn('column "secret_col" does not exist'))
+    assert (public.code, public.retryable) == ("SQL_ERROR", False)
+    assert public.message == "The database rejected the statement (UndefinedColumn, SQLSTATE 42703)."
+
+
+def test_sql_error_subclass_is_reported_with_its_own_name():
+    public = to_public_error(UndefinedTable("secret"))
+    assert (public.code, public.retryable) == ("SQL_ERROR", False)
+    assert public.message == "The database rejected the statement (UndefinedTable, SQLSTATE 42P01)."
+
+
+def test_operational_error_without_sqlstate_stays_unavailable():
+    assert to_public_error(OperationalError("secret")).code == "DATABASE_UNAVAILABLE"
+
+
+def test_driver_error_without_sqlstate_stays_generic():
+    assert to_public_error(psycopg.Error("secret")).code == "INTERNAL_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("exc_type", "code"),
+    [
+        (QueryCanceled, "QUERY_TIMEOUT"),
+        (LockNotAvailable, "DATABASE_UNAVAILABLE"),
+        (DeadlockDetected, "DATABASE_UNAVAILABLE"),
+        (AdminShutdown, "DATABASE_UNAVAILABLE"),
+    ],
+)
+def test_sqlstate_errors_keep_their_earlier_codes(exc_type, code):
+    # These carry an sqlstate; the SQL_ERROR branch must stay below the timeout and unavailable ones.
+    assert to_public_error(exc_type("secret")).code == code

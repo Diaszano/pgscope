@@ -259,7 +259,7 @@ async def test_explain_invalid_query_with_real_db(local_sql_driver):
 
         # Verify error handling
         assert isinstance(result, ErrorResult)
-        assert result.value == "The operation failed."
+        assert result.value == "The database rejected the statement (UndefinedTable, SQLSTATE 42P01)."
         assert "nonexistent_table" not in result.value
         assert query not in result.value
     finally:

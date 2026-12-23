@@ -2,6 +2,7 @@
 
 import logging
 
+from psycopg import Error as PsycopgError
 from psycopg import OperationalError
 from psycopg.errors import QueryCanceled
 
@@ -46,6 +47,9 @@ def to_public_error(exc: BaseException) -> PublicToolError:
         return PublicToolError("QUERY_TIMEOUT", "The query exceeded its time limit.", retryable=True)
     if isinstance(exc, OperationalError):
         return PublicToolError("DATABASE_UNAVAILABLE", "The database is temporarily unavailable.", retryable=True)
+    if isinstance(exc, PsycopgError) and exc.sqlstate:
+        # Only the class name and SQLSTATE are exposed; the driver text may hold literals or identifiers.
+        return PublicToolError("SQL_ERROR", f"The database rejected the statement ({type(exc).__name__}, SQLSTATE {exc.sqlstate}).")
     return PublicToolError("INTERNAL_ERROR", "The operation failed.")
 
 

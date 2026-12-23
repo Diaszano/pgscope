@@ -112,3 +112,31 @@ async def test_command_line_parsing():
         # Restore original values
         sys.argv = original_argv
         asyncio.run = original_run
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [("unrestricted", (False, True)), ("restricted", (True, None))],
+)
+@pytest.mark.asyncio
+async def test_main_registers_explain_query_annotations_per_access_mode(mode, expected, monkeypatch):
+    import sys
+
+    from pgscope import server
+
+    async def explain_tool():
+        return next(t for t in await server.mcp.list_tools() if t.name == "explain_query")
+
+    before = await explain_tool()
+    monkeypatch.setattr(sys, "argv", ["pgscope", "postgresql://user:password@localhost/db", f"--access-mode={mode}"])
+    monkeypatch.setattr(server, "current_access_mode", server.current_access_mode)
+    monkeypatch.setattr(server.db_connection, "pool_connect", AsyncMock())
+    monkeypatch.setattr(server.mcp, "run_stdio_async", AsyncMock())
+    monkeypatch.setattr(server, "shutdown", AsyncMock())
+
+    await server.main()
+
+    after = await explain_tool()
+    assert after.annotations is not None
+    assert (after.annotations.read_only_hint, after.annotations.destructive_hint) == expected
+    assert after.model_dump(exclude={"annotations"}) == before.model_dump(exclude={"annotations"})

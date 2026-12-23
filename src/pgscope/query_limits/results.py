@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass
 from decimal import Decimal
@@ -26,7 +27,20 @@ def _json_default(value: Any) -> Any:
         return str(value)
     if hasattr(value, "isoformat"):
         return value.isoformat()
-    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    return str(value)
+
+
+def _json_safe(value: Any) -> Any:
+    # JSON has no NaN/Infinity; PostgreSQL float columns and arrays can hold them.
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
 
 
 def encode_bounded_result(result: BoundedQueryResult, max_result_bytes: int) -> bytes:
@@ -67,7 +81,7 @@ async def read_bounded_result(
             ended = True
             break
         for row in chunk:
-            converted = dict(row)
+            converted = _json_safe(dict(row))
             try:
                 encoded_row = json.dumps(converted, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_json_default).encode("utf-8")
                 candidate = BoundedQueryResult(
