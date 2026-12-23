@@ -1,3 +1,26 @@
+## [0.12.0](https://github.com/Diaszano/pgscope/compare/v0.11.1...v0.12.0) (2026-12-23)
+
+### ⚠ BREAKING CHANGES
+
+* analyze_workload_indexes and analyze_query_indexes no
+  longer accept method="llm", which now fails validation. Use "dta", which
+  is still the default. OPENAI_API_KEY is no longer read.
+
+  * refactor: remove the unused app runtime and metrics layer
+
+  The server never used the second app factory, its runtime or the metrics
+  sink, so DATABASE_METRICS_ENABLED had no effect and leaves the docs too.
+
+  * refactor: drop mock detection from the error response
+
+  format_error_response imported MagicMock to change its result under
+  test. The explain tests now check the text and error flag the tool
+  really returns.
+
+### Code Refactoring
+
+* remove the llm index mode and unused code ([#86](https://github.com/Diaszano/pgscope/issues/86)) ([c0aea26](https://github.com/Diaszano/pgscope/commit/c0aea263a1ff78a3d49987aa5f0d3100b224acb0))
+
 ## [0.11.1](https://github.com/Diaszano/pgscope/compare/v0.11.0...v0.11.1) (2026-12-23)
 
 ### Bug Fixes
