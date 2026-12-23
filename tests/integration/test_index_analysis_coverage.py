@@ -241,17 +241,25 @@ async def test_table_never_analyzed_has_no_negative_size(any_mode, unrestricted_
         "note LIKE '%' /* (name = $1) */ AND name = $1 -- (name = $1)",
     ],
 )
-async def test_stored_value_never_runs_as_sql(any_mode, unrestricted_tools, condition):
+@pytest.mark.parametrize("stored", ["; DROP TABLE victim; --", "'; DROP TABLE victim; --", "\\'; DROP TABLE victim; --"])
+async def test_stored_value_never_runs_as_sql(any_mode, unrestricted_tools, condition, stored):
     with unrestricted_tools.admin("app_development") as conn:
         try:
             conn.execute("CREATE TABLE victim (id int); CREATE TABLE evil (id int, name text, note text)")
             conn.execute("ALTER TABLE victim OWNER TO mcp_test_role; ALTER TABLE evil OWNER TO mcp_test_role")
-            conn.execute("INSERT INTO evil SELECT i, '; DROP TABLE victim; --', 'x' FROM generate_series(1, 100) i; ANALYZE evil")
+            conn.execute("INSERT INTO evil SELECT i, %s, 'x' FROM generate_series(1, 100) i", [stored])
+            conn.execute("ANALYZE evil")
             query = f"SELECT id, name FROM evil WHERE {condition}"
-            await app.explain_query(query, analyze=False, hypothetical_indexes=[])
-            await app.explain_query(query, analyze=False, hypothetical_indexes=[{"table": "evil", "columns": ["id"]}])
+            plain = await app.explain_query(query, analyze=False, hypothetical_indexes=[])
+            hypothetical = await app.explain_query(query, analyze=False, hypothetical_indexes=[{"table": "evil", "columns": ["id"]}])
             await app.analyze_query_indexes([query])
             assert conn.execute("SELECT to_regclass('victim') IS NOT NULL").fetchone() == (True,)
+            # A failed call would prove nothing. Two are expected: the value of lower(name) is guessed as a number,
+            # and the restricted mode refuses LIKE with a parameter.
+            restricted = app.current_access_mode == app.AccessMode.RESTRICTED
+            fails = "lower(name)" in condition or (restricted and "LIKE $1" in condition)
+            for response in (plain, hypothetical):
+                assert isinstance(response, CallToolResult) == fails, response
         finally:
             conn.execute("DROP TABLE IF EXISTS victim, evil")
 

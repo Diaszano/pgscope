@@ -294,15 +294,23 @@ INTEGER = {"data_type": "integer", "common_vals": [7], "common_freqs": [1.0], "h
         ("zip between 1 and $1", {**INTEGER, "common_vals": None}, "zip between 1 and 9"),
         ("$1 = zip", INTEGER, "7 = zip"),
         ("zip in (1, $1) and other = $2", INTEGER, "zip in (1, 7) and other = 7"),
-        ("name = any($1)", {"data_type": "text", "common_vals": [HOSTILE]}, None),
-        ("name in ($1, $2)", {"data_type": "text", "common_vals": [HOSTILE]}, None),
-        ("name = any($1)", {"data_type": "text", "common_vals": ['a","b"}']}, None),
+        # HOSTILE is x\'; DROP TABLE o; --
+        (
+            "name = any($1)",
+            {"data_type": "text", "common_vals": [HOSTILE]},
+            r"""name = any(E'{"x\\\\''; DROP TABLE o; --"}')""",
+        ),
+        (
+            "name in ($1, $2)",
+            {"data_type": "text", "common_vals": [HOSTILE]},
+            r"""name in (E'x\\''; DROP TABLE o; --', E'x\\''; DROP TABLE o; --')""",
+        ),
+        ("name = any($1)", {"data_type": "text", "common_vals": ['a","b"}']}, r"""name = any(E'{"a\\",\\"b\\"}"}')"""),
     ],
 )
 async def test_list_and_cast_parameters(condition, stats, expected):
     result = await params_with(stats).replace_parameters(f"select * from people where {condition}")
-    if expected:
-        assert result == f"select * from people where {expected}"
+    assert result == f"select * from people where {expected}"
     assert len(parse_sql(result)) == 1
 
 
