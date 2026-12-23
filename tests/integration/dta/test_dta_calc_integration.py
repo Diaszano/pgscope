@@ -46,7 +46,8 @@ async def db_connection(test_postgres_connection_string):
     connection_string, version = test_postgres_connection_string
     logger.info(f"Using connection string: {connection_string}")
     logger.info(f"Using version: {version}")
-    driver = SqlDriver(engine_url=connection_string)
+    # HypoPG indexes live in one backend: with more connections the analysis never sees them and every test skips itself.
+    driver = SqlDriver(conn=DbConnPool(connection_string, min_size=1, max_size=1))
 
     # Verify connection
     result = await driver.execute_query("SELECT 1")

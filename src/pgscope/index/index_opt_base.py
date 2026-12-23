@@ -353,8 +353,8 @@ class IndexTuningBase(ABC):
             return session
 
         # Pre-check 2: Check if ANALYZE has been run at least once
-        result = await self.sql_driver.execute_query("SELECT s.last_analyze FROM pg_stat_user_tables s ORDER BY s.last_analyze LIMIT 1;")
-        if not result or not any(row.cells.get("last_analyze") is not None for row in result):
+        result = await self.sql_driver.execute_query("SELECT max(greatest(last_analyze, last_autoanalyze)) AS analyzed_at FROM pg_stat_user_tables")
+        if not result or result[0].cells["analyzed_at"] is None:
             error_message = (
                 "Statistics are not up-to-date. The database needs to be analyzed first. "
                 "Please run 'ANALYZE;' on your database before using the tuning advisor. "
@@ -577,16 +577,16 @@ class IndexTuningBase(ABC):
             # Use parameterized query instead of f-string for security
             stats_query = """
             SELECT COALESCE(SUM(s.avg_width), 0) AS total_width,
-                   COALESCE(SUM(s.n_distinct), 0) AS total_distinct
+                   MAX(t.reltuples) AS row_count
             FROM pg_class t
             JOIN pg_namespace n ON n.oid = t.relnamespace
-            JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname
-            WHERE t.oid = to_regclass({}) AND s.attname = ANY({})
+            LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = ANY({})
+            WHERE t.oid = to_regclass({})
             """
             result = await SafeSqlDriver.execute_param_query(
                 self.sql_driver,
                 stats_query,
-                [table, [raw_name(column) for column in columns]],
+                [[raw_name(column) for column in columns], table],
             )
             if result and result[0].cells:
                 size_estimate = self._estimate_index_size_internal(dict(result[0].cells))
@@ -599,12 +599,8 @@ class IndexTuningBase(ABC):
             raise ValueError("Error estimating index size") from e
 
     def _estimate_index_size_internal(self, stats: dict[str, Any]) -> int:
-        width = (stats["total_width"] or 0) + 8  # 8 bytes for the heap TID
-        ndistinct = stats["total_distinct"] or 1.0
-        ndistinct = ndistinct if ndistinct > 0 else 1.0
-        # simplistic formula
-        size_estimate = int(width * ndistinct * 2.0)
-        return size_estimate
+        # Per row: 8 bytes of header and 4 of line pointer. Pages are 90% full. reltuples is -1 before the first ANALYZE.
+        return int(max(stats["row_count"] or 0, 0) * (stats["total_width"] + 12) / 0.9)
 
     async def _format_recommendations(
         self, query_weights: list[tuple[str, SelectStmt, float]], best_config: tuple[set[IndexRecommendation], float]

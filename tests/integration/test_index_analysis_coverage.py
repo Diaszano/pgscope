@@ -1,6 +1,7 @@
 """Index analysis over schemas, quoted names, CTEs and existing indexes, against a real PostgreSQL with HypoPG."""
 
 import ast
+from typing import LiteralString
 from typing import cast
 
 import pytest
@@ -8,6 +9,9 @@ from mcp.types import CallToolResult
 from mcp.types import TextContent
 
 import pgscope.server as app
+from pgscope.index.dta_calc import DatabaseTuningAdvisor
+from pgscope.sql import DbConnPool
+from pgscope.sql import SqlDriver
 
 pytestmark = pytest.mark.asyncio
 
@@ -136,7 +140,7 @@ async def test_bad_query_is_skipped(any_mode):
 
 @pytest.mark.parametrize("condition", ["payload->>'a' = '5'", "place <@ box '((0,0),(1,1))'"])
 async def test_column_without_btree_support_does_not_stop_the_analysis(any_mode, condition):
-    result = await analyze([f"SELECT * FROM items WHERE {condition}", "SELECT * FROM people WHERE zip = 5"])
+    result = await analyze([f"SELECT * FROM items WHERE {condition}", *(f"SELECT * FROM people WHERE zip = {i}" for i in range(3))])
     assert recommended(result) == {("people", "zip")}
 
 
@@ -184,3 +188,39 @@ async def test_connection_survives_a_skipped_query(any_mode, unrestricted_tools)
         before = physical.get_stats().get("connections_num", 0)
         await analyze(["SELECT * FROM missing_table WHERE a = 1", "SELECT * FROM items WHERE email_id = 5"])
         assert physical.get_stats().get("connections_num", 0) == before
+
+
+async def test_size_budget_is_enforced(any_mode, unrestricted_tools):
+    with unrestricted_tools.admin("app_development") as conn:
+        try:
+            conn.execute("CREATE TABLE big AS SELECT i AS id, i AS code, repeat('x', 100) AS filler FROM generate_series(1, 200000) i")
+            conn.execute("GRANT SELECT ON big TO mcp_test_role; ANALYZE big")
+            query = "SELECT * FROM big WHERE code = 5"
+            assert (await analyze([query], max_index_size_mb=1))["recommendations"] == "No index recommendations found."
+
+            # HypoPG indexes live in one backend, so the pool has a single connection.
+            pool = DbConnPool(unrestricted_tools.uri(unrestricted_tools.mcp_role, "app_development"), max_size=1)
+            try:
+                session = await DatabaseTuningAdvisor(SqlDriver(conn=pool)).analyze_workload(query_list=[query], max_index_size_mb=100)
+            finally:
+                await pool.close()
+            (recommendation,) = session.recommendations
+            conn.execute(cast(LiteralString, recommendation.definition))
+            row = conn.execute("SELECT pg_relation_size(indexrelid) FROM pg_index WHERE indrelid = 'big'::regclass").fetchone()
+            assert row is not None
+            assert row[0] / 2 <= recommendation.estimated_size_bytes <= row[0] * 2
+        finally:
+            conn.execute("DROP TABLE IF EXISTS big")
+
+
+async def test_table_never_analyzed_has_no_negative_size(any_mode, unrestricted_tools):
+    with unrestricted_tools.admin("app_development") as conn:
+        try:
+            conn.execute("CREATE TABLE fresh (a int) WITH (autovacuum_enabled = false); GRANT SELECT ON fresh TO mcp_test_role")
+            assert conn.execute("SELECT reltuples FROM pg_class WHERE oid = 'fresh'::regclass").fetchone() == (-1,)
+            result = await analyze(["SELECT * FROM fresh WHERE a = 5"])
+            assert "error" not in result, result
+            assert recommended(result) == {("fresh", "a")}
+            assert result["recommendations"][0]["index_estimated_size"] == "0 Bytes"
+        finally:
+            conn.execute("DROP TABLE IF EXISTS fresh")

@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 import asyncio
 import json
 from logging import getLogger
@@ -17,6 +18,7 @@ from pgscope.index.dta_calc import ColumnCollector
 from pgscope.index.dta_calc import ConditionColumnCollector
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.index.dta_calc import IndexRecommendation
+from pgscope.index.index_opt_base import IndexTuningResult
 from pgscope.security.errors import PublicToolError
 
 logger = getLogger(__name__)
@@ -154,12 +156,6 @@ async def test_generate_candidates(async_sql_driver, create_dta):
                 }
             )
         ],
-        # create index users.name
-        [MockCell({"indexrelid": 123})],
-        # pg_stat_statements
-        [MockCell({"index_name": "crystaldba_idx_users_name_1", "index_size": 81920})],
-        # hypopg_reset
-        [],
     ]
     global responses_index
     responses_index = 0
@@ -183,7 +179,7 @@ async def test_generate_candidates(async_sql_driver, create_dta):
     candidates = await dta.generate_candidates(queries)
 
     assert any(c.table == "users" and c.columns == ("name",) for c in candidates)
-    assert candidates[0].estimated_size_bytes == 10 * 8192
+    assert responses_index == 2  # only the catalog is read: no hypothetical index is created here
 
 
 @pytest.mark.asyncio
@@ -224,7 +220,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
                 ),
             ]
         elif "pg_stats" in query:
-            return [MockCell({"total_width": 10, "total_distinct": 100})]  # For index size estimation
+            return [MockCell({"total_width": 10, "row_count": 100})]  # For index size estimation
         elif "pg_extension" in query:
             return [MockCell({"exists": 1})]
         elif "hypopg_disable_index" in query:
@@ -234,7 +230,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
         elif "pg_total_relation_size" in query:
             return [MockCell({"rel_size": 100000})]
         elif "pg_stat_user_tables" in query:
-            return [MockCell({"last_analyze": "2023-01-01"})]
+            return [MockCell({"analyzed_at": "2023-01-01"})]
         return None  # Default response for unrecognized queries
 
     async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
@@ -375,36 +371,48 @@ async def test_index_exists(create_dta):
             )
 
 
+@pytest.mark.parametrize(("rows", "width", "expected"), [(1_000_000, 8, 22_222_222), (0, 8, 0), (-1, 8, 0)])
+def test_index_size_uses_row_count(rows, width, expected):
+    dta = DatabaseTuningAdvisor(MagicMock())
+    assert dta._estimate_index_size_internal({"total_width": width, "row_count": rows}) == expected
+
+
 @pytest.mark.asyncio
-async def test_ndistinct_handling(create_dta):
-    """Test handling of ndistinct values in row estimation calculations."""
-    dta = create_dta
+async def test_autoanalyze_satisfies_precheck(create_dta):
+    session = IndexTuningResult(session_id="1", budget_mb=1)
+    with patch("pgscope.index.index_opt_base.check_hypopg_installation_status", AsyncMock(return_value=(True, ""))):
+        create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"analyzed_at": "2024-01-01"})])
+        assert await create_dta._run_prechecks(session) is None
+        assert "last_autoanalyze" in create_dta.sql_driver.execute_query.call_args.args[0]
 
-    # Test cases with different ndistinct values
-    test_cases = [
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": 5,
-            },  # Positive ndistinct
-            "expected": 180,  # 18.0 * 5.0 * 2.0
-        },
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": -0.5,
-            },  # Negative ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
-        {
-            "stats": {"total_width": 10.0, "total_distinct": 0},  # Zero ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
-    ]
+        create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"analyzed_at": None})])
+        failed = await create_dta._run_prechecks(session)
+        assert failed is session and "ANALYZE" in (session.error or "")
 
-    for case in test_cases:
-        result = dta._estimate_index_size_internal(stats=case["stats"])
-        assert result == case["expected"], f"Failed for n_distinct={case['stats']['total_distinct']}. Expected: {case['expected']}, Got: {result}"
+
+@pytest.mark.asyncio
+async def test_greedy_stops_inside_a_round(create_dta):
+    create_dta._check_time = MagicMock(side_effect=lambda: create_dta._check_time.call_count > 2)
+    create_dta._evaluate_configuration_cost = AsyncMock(side_effect=[50.0, 40.0])
+    create_dta._estimate_index_size = AsyncMock(return_value=8192)
+    create_dta._get_table_size = AsyncMock(return_value=10_000_000)
+    candidates = {IndexRecommendation("t", (f"c{i}",)) for i in range(50)}
+
+    indexes, cost = await create_dta._enumerate_greedy([], set(), 100.0, candidates)
+
+    assert create_dta._evaluate_configuration_cost.await_count == 2
+    assert (len(indexes), cost) == (1, 40.0)  # the best index found before the limit is kept
+
+
+@pytest.mark.asyncio
+async def test_greedy_accepts_a_table_without_known_size(create_dta):
+    """A table never analyzed and still empty gives zero bytes for the table and for the index."""
+    create_dta._check_time = MagicMock(return_value=False)
+    create_dta._evaluate_configuration_cost = AsyncMock(return_value=40.0)
+    create_dta._estimate_index_size = AsyncMock(return_value=0)
+    create_dta._get_table_size = AsyncMock(return_value=0)
+    indexes, cost = await create_dta._enumerate_greedy([], set(), 100.0, {IndexRecommendation("t", ("a",))})
+    assert (len(indexes), cost) == (1, 40.0)
 
 
 @pytest.mark.asyncio
@@ -530,7 +538,7 @@ async def test_basic_workload_analysis(async_sql_driver):
         if "pg_extension" in query:
             return [MockCell({"extversion": "1.4"})]
         if "last_analyze" in query:
-            return [MockCell({"last_analyze": "2024-01-01 00:00:00"})]
+            return [MockCell({"analyzed_at": "2024-01-01 00:00:00"})]
         if "pg_stat_statements" in query:
             return [MockCell({"queryid": i, "avg_exec_time": 10.0, **entry}) for i, entry in enumerate(workload)]
         if "pg_indexes" in query:
@@ -541,15 +549,10 @@ async def test_basic_workload_analysis(async_sql_driver):
                 for table, column in (("users", "name"), ("orders", "user_id"))
                 if f"to_regclass('{table}')" in query
             ]
-        if "hypopg_list_indexes" in query:
-            return [
-                MockCell({"index_name": f"crystaldba_idx_{table}_{column}_1", "index_size": 4000})
-                for table, column in (("users", "name"), ("orders", "user_id"))
-            ]
         if "pg_total_relation_size" in query:
             return [MockCell({"rel_size": 10000})]
         if "pg_stats" in query:
-            return [MockCell({"total_width": 8, "total_distinct": 50})]
+            return [MockCell({"total_width": 8, "row_count": 50})]
         raise AssertionError(f"Unexpected test query: {query}")
 
     async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
@@ -1073,7 +1076,7 @@ async def test_hostile_names_never_leave_the_catalog_literals(create_dta):
     create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"definition": None, "column_name": "z", "potential_long_text": False})])
     ((table, columns),) = _collected(query)[0].items()
     await create_dta.generate_candidates([(query, parse_sql(query)[0].stmt, 1.0)])
-    create_dta.sql_driver.execute_query.return_value = [MockCell({"rel_size": None, "total_width": 4, "total_distinct": 1})]
+    create_dta.sql_driver.execute_query.return_value = [MockCell({"rel_size": None, "total_width": 4, "row_count": 1})]
     assert await create_dta._get_table_size(table) == 0
     await create_dta._estimate_index_size(table, list(columns))
     statements = [call.args[0] for call in create_dta.sql_driver.execute_query.call_args_list]

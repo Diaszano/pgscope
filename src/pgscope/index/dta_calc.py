@@ -139,7 +139,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         return best_config
 
     async def generate_candidates(self, workload: list[tuple[str, SelectStmt, float]]) -> list[IndexRecommendation]:
-        """Generate index candidates from queries and estimate their sizes."""
+        """Generate index candidates from queries."""
         table_columns_usage = {}  # table -> {col -> usage_count}
         # Extract columns from all queries
         for _q, stmt, _ in workload:
@@ -185,22 +185,6 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         self.dta_trace(f"Filtered to {len(filtered_candidates)} after removing existing indexes.")
         self.dta_trace(f"Filtered to {len(condition_filtered1)} after removing unused columns.")
         self.dta_trace(f"Filtered to {len(condition_filtered)} after removing long text columns.")
-        # Create all hypothetical indexes and store their size estimates
-        if len(condition_filtered) > 0:
-            for idx in condition_filtered:
-                await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT hypopg_create_index({});", [idx.definition])
-
-            # Get estimated sizes without resetting indexes yet
-            result = await self.sql_driver.execute_query(
-                "SELECT index_name, hypopg_relation_size(indexrelid) as index_size FROM hypopg_list_indexes;"
-            )
-            if result is not None:
-                index_map = {r.cells["index_name"]: r.cells["index_size"] for r in result}
-                for idx in condition_filtered:
-                    if idx.name in index_map:
-                        idx.estimated_size_bytes = index_map[idx.name]
-
-            await self.sql_driver.execute_query("SELECT hypopg_reset();")
         return condition_filtered
 
     async def _enumerate_greedy(
@@ -266,6 +250,9 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             best_time_improvement = 0
 
             for candidate in candidate_indexes:
+                if self._check_time():
+                    self.dta_trace("  - Time limit reached: keeping the best index found so far")
+                    break
                 self.dta_trace(f"Evaluating candidate: {candidate_str([candidate])}")
                 # Calculate additional size from this index
                 index_size = await self._estimate_index_size(candidate.table, list(candidate.columns))
@@ -296,7 +283,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                     continue
 
                 # Calculate objective for this configuration
-                test_objective = math.log(test_time) + alpha * math.log(test_space)
+                test_objective = math.log(test_time) + alpha * math.log(max(test_space, 1))  # an empty table without statistics has size 0
 
                 # Select the index with the best time improvement that meets our threshold
                 if test_objective < best_objective and time_improvement > best_time_improvement:
@@ -316,7 +303,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
             # Calculate improvements/changes
             time_improvement = (current_time - best_time) / current_time
-            space_increase = (best_space - current_space) / current_space
+            space_increase = (best_space - current_space) / max(current_space, 1)
             objective_improvement = current_objective - best_objective
 
             # Log this step
