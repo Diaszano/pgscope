@@ -215,7 +215,7 @@ O pgscope oferece suporte a vários *modos de acesso* para dar a você controle 
 - **Modo Unrestricted**: permite acesso total de leitura e escrita para modificar dados e esquema quando os limites de consulta estão desabilitados. É adequado para ambientes de desenvolvimento.
 - **Modo Restricted**: limita as operações a transações somente leitura, valida o SQL e limita o tempo de execução. Com os limites de consulta desabilitados, `execute_sql` aceita `SELECT`, `EXPLAIN` (sem `ANALYZE`) e `SHOW`; `ANALYZE` independente e `VACUUM` são rejeitados. Habilitar os limites de consulta restringe ainda mais `execute_sql` a uma única consulta segura, somente leitura e que retorna linhas, em ambos os modos de acesso; consulte a nota de migração abaixo.
 
-No modo irrestrito, os comandos que o PostgreSQL recusa dentro de uma transação (`VACUUM`, `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX` com `CONCURRENTLY` ou de um schema, sistema ou banco, `CREATE`/`DROP DATABASE`, `CREATE`/`DROP TABLESPACE` e `ALTER SYSTEM`) rodam fora de transação. Envie cada um sozinho: junto com outros comandos na mesma chamada de `execute_sql`, ele falha.
+No modo unrestricted com os limites de consulta desabilitados, estes comandos, e somente estes, rodam fora de transação, porque o PostgreSQL os recusa dentro de uma: `VACUUM`, `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX` com `CONCURRENTLY` ou de um schema, sistema ou banco, `CREATE`/`DROP DATABASE`, `CREATE`/`DROP TABLESPACE` e `ALTER SYSTEM`. Envie cada um sozinho: junto com outros comandos na mesma chamada de `execute_sql`, ele falha.
 
 Para usar o modo restricted, substitua `--access-mode=unrestricted` por `--access-mode=restricted` nos exemplos de configuração acima.
 
