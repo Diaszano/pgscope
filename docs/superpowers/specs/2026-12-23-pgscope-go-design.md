@@ -1,0 +1,302 @@
+# pgscope em Go: desenho
+
+Estado: aprovado em 2026-12-23, com duas correções: formas de instalação (seção 10) e só o protocolo MCP novo (seção 7.5).
+
+Legenda: **[Decidido]** foi escolhido por quem mantém o projeto. **[Proposta]** é uma escolha de quem escreveu o documento, aceita na revisão, e ainda pode ser corrigida.
+
+## 1. Intenção
+
+O pgscope é um servidor MCP para PostgreSQL: executa SQL com proteção, inspeciona o catálogo, mede a saúde do banco e recomenda índices. Ele será reescrito de Python para Go.
+
+Motivos:
+
+- **Distribuição mais leve.** O binário em Python tem 33 MB, demora cerca de 1 s para iniciar e usa cerca de 120 MB de memória. Um protótipo mínimo em Go teve cerca de 6 MB, início quase imediato e 17 MB de memória. O produto completo ficará acima disso.
+- **Vários bancos ao mesmo tempo.** Hoje cada chamada usa um banco. Em Go, uma chamada consulta vários em paralelo.
+
+A velocidade das consultas não é um motivo: ela depende do PostgreSQL.
+
+## 2. Objetivos
+
+1. Oferecer as 11 ferramentas, os 4 recursos, o autocompletar e os 3 prompts da versão Python.
+2. Aceitar vários bancos em toda ferramenta em que isso faz sentido. **[Decidido]**
+3. Responder em JSON em todas as ferramentas, inclusive `execute_sql`. **[Decidido]**
+4. Atender só a versão mais nova do protocolo MCP, a `2026-07-28`. **[Decidido]**
+5. Ser, no mínimo, tão restrito quanto o Python no modo `restricted`.
+
+### Fora do escopo
+
+- Transporte `sse`, que o protocolo já marca como obsoleto. Ficam `stdio` e `streamable-http`. **[Decidido]**
+- Clientes com protocolo MCP anterior à `2026-07-28`. **[Decidido]**
+- Escrita em vários bancos na mesma chamada. **[Decidido]**
+- Bancos em servidores diferentes. Todos continuam vindo da instância de `DATABASE_URI`.
+- Junção de dados entre bancos, transação distribuída, interface web e novos tipos de análise.
+
+### O que seria um fracasso
+
+- Uma consulta recusada hoje no modo `restricted` passar a ser aceita.
+- Um valor vindo do banco ou do cliente ser executado como SQL.
+- Um banco lento ou fora do ar impedir a resposta dos outros.
+
+## 3. Caminhos considerados
+
+| Caminho | Ponto a favor | Ponto contra |
+|---|---|---|
+| Go por etapas, ao lado do Python, na `main` | Diferenças aparecem cedo | Duas linguagens na `main` |
+| Repositório novo | Estrutura livre | Refazer releases, Homebrew e imagem |
+| **Do zero, na branch `main-go` deste repositório** **[Decidido]** | Estrutura livre, com histórico, issues e releases preservados | Correções feitas no Python durante a reescrita precisam ser levadas para o Go |
+
+## 4. Branch e troca final
+
+- `main-go` nasce da `main` logo depois do PR #88, o último da parte em Python (release 0.12.2). Neste documento, "o Python" é essa versão. O primeiro PR remove o código Python e deixa o esqueleto Go com CI.
+- Cada etapa da seção 12 entra por PR com destino `main-go`, com squash, como na `main`.
+- Os workflows de CI passam a rodar também para `main-go`. **Nenhum release sai dessa branch** antes da troca.
+- A configuração de release atual altera `pyproject.toml` e `uv.lock` e gera pacotes Python. A etapa 7 troca isso pelo equivalente em Go **antes** da troca de branches, porque o primeiro push na `main` nova já dispara um release.
+- Enquanto a troca não acontece, a `main` recebe só correções. Cada correção de comportamento ou segurança vira um item na lista de pendências `docs/go-port.md`, em `main-go`, e a troca exige a lista vazia.
+- **Troca. [Proposta]**
+  1. Juntar a `main` à `main-go` com `git merge -s ours`, para que as tags antigas façam parte do histórico e o semantic-release calcule a próxima versão corretamente.
+  2. Renomear `main` para `main-python`.
+  3. Renomear `main-go` para `main` e defini-la como padrão.
+  4. Conferir as regras da branch padrão e o primeiro release.
+
+  As etapas 2 e 3 mudam configurações do GitHub e só acontecem com confirmação de quem mantém o projeto no momento da troca.
+- **Versão. [Proposta]** O primeiro release em Go é a próxima versão minor 0.x, marcada como mudança incompatível.
+
+## 5. Tecnologia
+
+| Item | Escolha |
+|---|---|
+| Linguagem | Go 1.27 **[Decidido]** |
+| MCP | `github.com/modelcontextprotocol/go-sdk` v1.9.1. O código do SDK cobre a `2026-07-28`, confirmação em várias etapas, cache e autocompletar |
+| PostgreSQL | `github.com/jackc/pgx/v5` v5.13.0, com `pgxpool` |
+| Análise de SQL | `github.com/pganalyze/pg_query_go/v18` v18.1.0, que usa o parser real do PostgreSQL |
+| Concorrência | `golang.org/x/sync/errgroup` |
+| Opções de linha de comando | `flag`, da biblioteca padrão, com o cuidado da seção 10 |
+| Logs | `log/slog`, em stderr |
+| Testes | `testing`, da biblioteca padrão, com PostgreSQL em contêiner |
+
+O `pg_query_go` exige CGO, ou seja, um compilador C na hora de compilar. Quem usa o binário pronto não precisa dele.
+
+Módulo: `github.com/Diaszano/pgscope`.
+
+## 6. Arquitetura
+
+Hexagonal com DDD. **[Decidido]** O domínio não conhece banco, protocolo nem parser.
+
+```text
+cmd/pgscope/            main: lê a configuração, monta as peças e inicia
+internal/
+  domain/
+    access/             modo de acesso, política do SQL permitido, comandos destrutivos
+    query/              limites, resultado limitado, paginação e cursores
+    catalog/            schemas, objetos, nomes SQL
+    plan/               plano de execução e comparação de planos
+    indexing/           candidatos, busca gulosa, custo-benefício
+    health/             verificações, limiares e severidade
+    workload/           consultas mais caras
+  app/                  casos de uso, um por ferramenta, e a execução em vários bancos
+  adapters/
+    postgres/           pools, descoberta de bancos, sessões, SQL do catálogo, HypoPG
+    sqlparse/           pg_query: transforma SQL em fatos para o domínio
+    mcpserver/          ferramentas, recursos, prompts, transportes, autenticação
+    config/             variáveis de ambiente e opções
+```
+
+Regras:
+
+- `domain` importa só a biblioteca padrão e outros pacotes de `domain`.
+- `app` importa `domain`. As interfaces (portas) ficam em `app`, junto de quem as usa.
+- `adapters` importam `app` e `domain`, nunca uns aos outros. Só `cmd/pgscope` conhece todos.
+- Um teste lê a lista de imports de cada pacote e falha se uma regra for quebrada.
+- Não há estado global mutável. Tudo é criado em `main` e passado adiante.
+
+Portas principais:
+
+| Porta | Papel |
+|---|---|
+| `Databases` | lista bancos permitidos e empresta uma sessão de um deles |
+| `Session` | executa SQL, com transação e savepoint, em uma única conexão |
+| `SQLInspector` | transforma um texto SQL em fatos: tipos de comando, todos os tipos de nó, funções, tabelas, colunas, parâmetros e posições |
+| `Clock` | hora atual, para cursores e tempo de vida |
+
+A política de acesso recebe os fatos do `SQLInspector` e decide. Ela é uma lista do que é permitido: um tipo de nó ou função desconhecido é recusado.
+
+## 7. Contrato das ferramentas
+
+Nomes, descrições, dicas (`readOnlyHint`, `destructiveHint`), limites e códigos de erro são os da versão Python, exceto pelo que está nesta seção.
+
+### 7.1 Escolha dos bancos
+
+As ferramentas ganham o argumento opcional `databases`, uma lista de nomes, ao lado de `database`.
+
+- Sem nenhum dos dois, vale o banco padrão.
+- Os dois juntos, lista vazia ou nome vazio dão `INVALID_ARGUMENT`. Nomes repetidos contam uma vez.
+- Sem `DATABASE_AUTO_DISCOVER=true`, só o banco de `DATABASE_URI` é aceito.
+
+| Ferramenta | Vários bancos |
+|---|---|
+| `list_schemas`, `list_objects`, `get_object_details` | sim |
+| `get_top_queries`, `analyze_db_health` | sim |
+| `analyze_workload_indexes`, `analyze_query_indexes` | sim |
+| `execute_sql` | sim, só leitura; com um banco, segue o modo de acesso **[Decidido]** |
+| `explain_query` | sim com `analyze=false`; um banco com `analyze=true` **[Decidido]** |
+| `fetch_query_page` | não recebe banco: o cursor já sabe qual é **[Decidido]** |
+| `list_databases` | não se aplica |
+
+Recursos, autocompletar e prompts continuam com um banco.
+
+### 7.2 Formato da resposta **[Proposta]**
+
+Toda ferramenta que recebe banco responde com o mesmo envelope, com um ou vários bancos:
+
+```json
+{
+  "results": [
+    {"database": "app", "ok": true, "data": {"...": "..."}},
+    {"database": "analytics", "ok": false,
+     "error": {"code": "DATABASE_UNAVAILABLE", "message": "...", "retryable": true}}
+  ]
+}
+```
+
+- A ordem é a do pedido, não a de chegada.
+- `isError` é verdadeiro só quando todos os bancos falham.
+- O JSON vai em `structuredContent`, com `outputSchema` declarado, e também como texto, para clientes que só leem texto.
+- `list_databases` e `fetch_query_page` respondem sem envelope.
+- `data` de cada ferramenta:
+  - catálogo: os mesmos campos da versão Python;
+  - consultas caras: `{"queries": [...]}`, com os nomes de coluna atuais, no lugar do texto;
+  - índices: `recommendations` é sempre uma lista, vazia quando não há sugestão. Custos e tamanhos são números, em unidades de custo e em bytes, e não textos formatados;
+  - saúde: o relatório estruturado da versão Python. O relatório em texto deixa de existir;
+  - `explain_query`: `{"plan": <JSON do EXPLAIN>, "text": "<plano legível>"}`;
+  - `execute_sql`: `rows`, `returned_rows`, `truncated`, `limit_reached` e `execution_time_ms`. Comando sem linhas devolve `rows` vazio e `command`, como `UPDATE 3`.
+
+Extensão ausente (`pg_stat_statements` ou `hypopg`) é erro daquele banco: `ok: false`, código novo `EXTENSION_NOT_INSTALLED`, `retryable: false` e o comando de instalação na mensagem. Hoje ela volta como sucesso. **[Proposta]**
+
+Valores em JSON: inteiros, booleanos e `float` finito como número ou booleano; `numeric` como texto, para não perder precisão; `NaN` e infinito como `null`; datas em ISO 8601; `bytea` em hexadecimal; `json` e arrays como JSON; outros tipos como o texto do PostgreSQL. Colunas de mesmo nome ganham sufixo: `id`, `id_2`.
+
+### 7.3 `execute_sql` em vários bancos
+
+- Aceita um único `SELECT`, validado pela **política completa do modo `restricted`**, mesmo no modo `unrestricted`. As regras dos guardrails não bastam: `READ ONLY` não impede funções como `pg_terminate_backend`, e uma chamada teria efeito em todos os bancos. O custo é recusar funções criadas pelo usuário; para elas, usa-se um banco por chamada. **[Proposta]**
+- Roda em transação `READ ONLY` em cada banco.
+- Usa sempre os limites de linhas, tempo, bytes e concorrência, mesmo com os guardrails desligados, como a paginação já faz.
+- `max_rows` vale por banco. O limite de bytes vale para a resposta inteira e é dividido em partes iguais. **[Proposta]**
+- Paginação com vários bancos é recusada com `INVALID_QUERY_OPTIONS`.
+
+### 7.4 Confirmação de comandos destrutivos
+
+O comportamento é o do Python, inclusive `CONFIRMATION_UNAVAILABLE` e `CONFIRMATION_DECLINED`.
+
+No protocolo `2026-07-28` não há sessão: o servidor devolve o pedido de confirmação, e o cliente repete a chamada com a resposta. Para o SDK, o estado que vai e volta é um texto qualquer, então o pgscope o assina com HMAC, com chave criada ao iniciar. A assinatura cobre a ferramenta, todos os argumentos, a credencial HTTP e o vencimento, de 10 minutos como hoje. Qualquer diferença invalida a confirmação.
+
+### 7.5 Versão do protocolo **[Decidido]**
+
+O servidor aceita só a `2026-07-28`, em `stdio` e em HTTP, com `SupportedProtocolVersions` do SDK. Em HTTP, usa só o modo sem sessão.
+
+Um cliente antigo recebe o erro de versão não suportada, com a lista de versões aceitas, e nenhuma ferramenta roda. Há teste para isso nos dois transportes. O README diz qual versão o cliente precisa falar e indica a 0.12.x para quem ainda não pode atualizar.
+
+## 8. Execução em vários bancos
+
+Um único componente em `app` faz isso para todas as ferramentas:
+
+1. Resolve e autoriza todos os nomes antes de abrir conexão. Nome não permitido vira erro só daquele banco.
+2. Abre uma goroutine por banco, com no máximo `DATABASE_MAX_POOLS` ao mesmo tempo. As demais esperam.
+3. Cada banco tem sua sessão, transação e prazo. Erro ou `panic` em um não cancela os outros.
+4. Cancelamento ou prazo da chamada cancela todos, e nenhuma goroutine sobra depois da resposta.
+5. Se o limite de pools estiver ocupado por outra chamada, espera uma vaga pelo tempo da tabela abaixo e só então responde `POOL_CAPACITY_EXCEEDED`. **[Proposta]** O Python falha na hora.
+
+Prazos **[Proposta]**:
+
+| Operação | Prazo por banco | Hoje |
+|---|---|---|
+| Catálogo, saúde, consultas caras, `explain_query` sem `analyze` | 30 s | sem prazo no modo `unrestricted` |
+| `execute_sql` em vários bancos ou com limites | o limite de tempo da consulta | igual, com um banco |
+| Análise de índices | 30 s de busca | igual |
+| `execute_sql` sem limites e `analyze=true`, em um banco, no modo `unrestricted` | nenhum | igual |
+
+- No modo `restricted`, o limite de 30 s por comando continua valendo.
+- O prazo do banco começa quando ele recebe a vaga.
+- A espera por uma vaga ocupada por **outra** chamada tem limite próprio de 30 s. A espera pelos bancos da mesma chamada não conta.
+- Cada `SELECT` limitado usa uma vaga de `DATABASE_QUERY_MAX_CONCURRENCY`, por banco.
+
+Uma sessão nunca é usada por duas goroutines ao mesmo tempo.
+
+## 9. Segurança
+
+As regras do Python valem todas. As mais importantes, com os erros que a auditoria encontrou:
+
+1. **Lista de permissão completa.** Todo nó da árvore é visitado, em qualquer profundidade. O percurso usa a descrição do protobuf, para que um tipo novo não seja esquecido.
+2. **Mesmo texto para o validador e o servidor.** `standard_conforming_strings = on` em cada conexão nova e no início de cada transação que executa SQL do cliente.
+3. **Parâmetros só de tokens reais.** As posições de `$n` vêm do scanner do parser, em bytes. Um `$1` em texto, comentário ou nome entre aspas não é parâmetro. Depois da troca, o número de comandos precisa ser o mesmo.
+4. **Somente leitura no servidor.** O modo `restricted` usa transação `READ ONLY`, `search_path` fixo e limite de 30 s, além da validação.
+5. **Consultas do próprio pgscope** usam parâmetros do pgx. Nomes de objetos passam por uma única função de aspas.
+6. **Erros públicos.** Texto do driver, URI e senha nunca chegam ao cliente. Só código, mensagem fixa e SQLSTATE.
+7. **HTTP.** Fora de `localhost`, exige token, hosts e origens, com as mesmas variáveis e respostas (401, 421, 403). A comparação do token leva tempo constante. O SDK responde 403 para host inválido, então a verificação de host é do pgscope.
+8. **Cursores** continuam ligados à credencial e guardados em memória, com uso único.
+
+O parser é da versão 18, e os servidores vão da 15 à 18. Sintaxe que só um lado conhece resulta em recusa ou erro do servidor, nunca em aceitação sem validação.
+
+No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` na conexão. Em Go, a conexão tem as configurações restauradas ao voltar para o pool. O `DISCARD ALL` também apaga os comandos preparados que o pgx guarda, então o cache do pgx precisa ser limpo junto ou desligado. **[Proposta]**
+
+## 10. Configuração e distribuição
+
+- Todas as variáveis `DATABASE_*` e `MCP_HTTP_*` mantêm nome, padrão e validação.
+- Opções: `database_url` posicional, `--access-mode`, `--transport`, `--streamable-http-host` e `--streamable-http-port`. As duas formas, `--opcao=valor` e `--opcao valor`, funcionam.
+- **As opções valem antes e depois da URL.** O pacote `flag` para no primeiro argumento posicional: sem tratamento, `pgscope postgres://... --access-mode=restricted` ignoraria a opção e iniciaria sem restrição. Argumento que sobrar impede o início. Há teste para isso.
+- `--transport=sse`, `--sse-host` e `--sse-port` param o início com uma mensagem que indica `streamable-http`.
+- `PGSCOPE_INCLUDE_LANGFUSE_TRACE` passa a se chamar `PGSCOPE_INCLUDE_TRACE`. O nome antigo não é aceito. **[Proposta]**
+- **Binários** para macOS e Linux, amd64 e arm64, com os nomes de arquivo atuais, para que o Homebrew continue funcionando. O binário de Linux é estático. **[Proposta]**
+- **Imagem Docker** com o mesmo nome e as mesmas tags, sem shell e com usuário sem privilégios. A troca de `localhost` pelo host do Docker passa do script para o binário e continua dependendo de `DATABASE_DOCKER_REMAP_LOCALHOST=true`. **[Proposta]**
+- **Formas de instalar. [Decidido]**
+
+  | Forma | Comando ou origem |
+  |---|---|
+  | Homebrew | o tap atual |
+  | Docker | a imagem atual no GHCR |
+  | Binário | os arquivos do release no GitHub |
+  | mise | `mise use -g github:Diaszano/pgscope`, que baixa o binário do release |
+  | Go | `go install github.com/Diaszano/pgscope/cmd/pgscope@latest`, que exige um compilador C |
+
+  O release testa as cinco. O mise depende dos nomes atuais dos arquivos, mais um motivo para mantê-los.
+- **`uvx`, `pipx` e `uv` deixam de funcionar.** O README traz um guia de migração.
+
+## 11. Testes
+
+1. **Domínio:** testes de tabela, sem banco. O corpus de SQL aceito e recusado do Python (`test_safe_sql.py`, `test_sql_policy.py`, `test_restricted_security.py`) é portado inteiro.
+2. **Integração:** PostgreSQL 15, 16, 17 e 18 em contêiner com HypoPG. As ferramentas são chamadas por um cliente MCP real, em `stdio` e em HTTP.
+3. **Comparação com o Python:** um conjunto de testes roda o mesmo pedido no binário Go e na imagem publicada do Python 0.12.2, contra o mesmo banco. Compara a decisão de aceitar ou recusar SQL, o relatório de saúde, a lista de bancos e as recomendações de índices. Diferença intencional precisa estar em uma lista, com motivo. Esses testes saem na troca.
+4. **Segurança:** os ataques da auditoria viram testes que confirmam que a tabela alvo continua existindo. Fuzzing nativo do Go cobre a substituição de parâmetros e a política de acesso.
+5. **Concorrência:** tudo roda com `-race`. Casos: um banco fora do ar, um lento, cancelamento no meio, mais bancos que pools, e nenhuma goroutine ou conexão sobrando.
+
+CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
+
+## 12. Ordem de entrega
+
+Cada etapa é um ou mais PRs em `main-go`, com testes e utilizável sozinha.
+
+1. **Esqueleto:** remove o Python, cria módulo, CI, configuração, transportes, autenticação HTTP e `list_databases`.
+2. **Conexões e validação de SQL:** pools, descoberta, sessões, política de acesso e o corpus de segurança.
+3. **Execução em vários bancos e catálogo:** `list_schemas`, `list_objects`, `get_object_details`, recursos, autocompletar.
+4. **`execute_sql`:** limites, paginação, `fetch_query_page` e confirmação.
+5. **Saúde, consultas caras e `explain_query`:** inclui HypoPG e a troca de parâmetros por valores, com o caminho próprio do PostgreSQL 15.
+6. **Análise de índices:** as duas ferramentas e os prompts.
+7. **Distribuição e troca:** binários, imagem, Homebrew, README nos dois idiomas, guia de migração e a troca da seção 4.
+
+A troca acontece quando os objetivos da seção 2 estão cobertos, a comparação com o Python não tem diferença sem justificativa e a lista de pendências está vazia.
+
+## 13. Melhorias que entram na reescrita
+
+Limites conhecidos do Python que não devem ser copiados:
+
+- views materializadas não recebem sugestões de índice;
+- nomes de índice podem colidir, como `"userId"` e `userid`;
+- o alias de uma subconsulta pode encobrir o de fora;
+- comandos que não são `SELECT` somem da análise sem aviso; passam a constar em `skipped_queries`;
+- valores de amostra são lidos cortando o array nas vírgulas; o pgx lê o array de verdade;
+- `explain_query` com `analyze=true` e parâmetros falha no PostgreSQL 16 ou mais novo;
+- parâmetros dentro de expressões, como `lower(name) = $1`, são pulados.
+
+O peso do espaço na escolha de índices é 0,5, como decidido no PR #88.
+
+## 14. O que fica com quem implementa
+
+Nomes internos, divisão de arquivos dentro dos pacotes, estrutura dos testes, forma de compilar o binário estático e ordem dos PRs dentro de cada etapa.
