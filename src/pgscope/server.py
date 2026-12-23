@@ -47,7 +47,6 @@ from .database_health import HealthReport
 from .database_health import HealthType
 from .explain import ExplainPlanTool
 from .index.index_opt_base import MAX_NUM_INDEX_TUNING_QUERIES
-from .index.llm_opt import LLMOptimizerTool
 from .index.presentation import TextPresentation
 from .mcp_catalog import register_catalog
 from .mcp_response import ToolResult
@@ -581,24 +580,18 @@ async def _report_analysis_done(ctx: Context | None, index_tuning: Any) -> None:
 @validate_call
 async def analyze_workload_indexes(
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
-    method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
+    method: Literal["dta"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
     ctx: Context | None = None,
 ) -> ResponseType:
     """Analyze frequently executed queries in the database and recommend optimal indexes."""
     try:
-        driver_context = (
-            database_session(database, restricted=current_access_mode == AccessMode.RESTRICTED, registry=registry, bootstrap_pool=db_connection)
-            if method == "dta"
-            else get_sql_driver(database)
-        )
-        async with driver_context as sql_driver:
-            if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
+        async with database_session(
+            database, restricted=current_access_mode == AccessMode.RESTRICTED, registry=registry, bootstrap_pool=db_connection
+        ) as sql_driver:
+            if current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
-            if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
-            else:
-                index_tuning = LLMOptimizerTool(sql_driver)
+            index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_workload(max_index_size_mb=max_index_size_mb)
             await _report_analysis_done(ctx, index_tuning)
@@ -618,7 +611,7 @@ async def analyze_workload_indexes(
 async def analyze_query_indexes(
     queries: list[str] = Field(description="List of Query strings to analyze"),
     max_index_size_mb: int = Field(description="Max index size in MB", default=10000),
-    method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
+    method: Literal["dta"] = Field(description="Method to use for analysis", default="dta"),
     database: Annotated[str | None, Field(description="Database to use; omit for the default database")] = None,
     ctx: Context | None = None,
 ) -> ResponseType:
@@ -629,18 +622,12 @@ async def analyze_query_indexes(
         return format_error_response(f"Please provide a list of up to {MAX_NUM_INDEX_TUNING_QUERIES} queries to analyze.")
 
     try:
-        driver_context = (
-            database_session(database, restricted=current_access_mode == AccessMode.RESTRICTED, registry=registry, bootstrap_pool=db_connection)
-            if method == "dta"
-            else get_sql_driver(database)
-        )
-        async with driver_context as sql_driver:
-            if method == "dta" and current_access_mode == AccessMode.RESTRICTED:
+        async with database_session(
+            database, restricted=current_access_mode == AccessMode.RESTRICTED, registry=registry, bootstrap_pool=db_connection
+        ) as sql_driver:
+            if current_access_mode == AccessMode.RESTRICTED:
                 sql_driver = SafeSqlDriver(sql_driver=sql_driver, timeout=30)
-            if method == "dta":
-                index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
-            else:
-                index_tuning = LLMOptimizerTool(sql_driver)
+            index_tuning = DatabaseTuningAdvisor(sql_driver, progress=ctx.report_progress if ctx else None)
             dta_tool = TextPresentation(sql_driver, index_tuning)
             result = await dta_tool.analyze_queries(queries=queries, max_index_size_mb=max_index_size_mb)
             await _report_analysis_done(ctx, index_tuning)

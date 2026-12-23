@@ -32,8 +32,7 @@ async def unrestricted(multidb_postgres, hypopg_postgres, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["llm", "dta"])
-async def test_second_statement_of_an_analyzed_query_never_runs(unrestricted, multidb_postgres, method):
-    await app.analyze_query_indexes(queries=["SELECT * FROM scratch_idx WHERE id = 1; DROP TABLE scratch_idx"], method=method)
+async def test_second_statement_of_an_analyzed_query_never_runs(unrestricted, multidb_postgres):
+    await app.analyze_query_indexes(queries=["SELECT * FROM scratch_idx WHERE id = 1; DROP TABLE scratch_idx"])
     with multidb_postgres.admin("app_development") as conn:
         assert conn.execute("SELECT to_regclass('public.scratch_idx')").fetchone()[0] is not None
