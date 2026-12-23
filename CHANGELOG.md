@@ -1,3 +1,9 @@
+## [0.11.1](https://github.com/Diaszano/pgscope/compare/v0.11.0...v0.11.1) (2026-12-23)
+
+### Bug Fixes
+
+* make the database tools safer and their errors useful ([#85](https://github.com/Diaszano/pgscope/issues/85)) ([4bcb61a](https://github.com/Diaszano/pgscope/commit/4bcb61af95b61a5679d4fb2b9e22723db5c17513))
+
 # CHANGELOG
 
 <!-- version list -->
