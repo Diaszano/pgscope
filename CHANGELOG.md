@@ -1,3 +1,9 @@
+## [0.12.1](https://github.com/Diaszano/pgscope/compare/v0.12.0...v0.12.1) (2026-12-23)
+
+### Bug Fixes
+
+* close sql injection paths and repair index analysis ([#87](https://github.com/Diaszano/pgscope/issues/87)) ([74d2317](https://github.com/Diaszano/pgscope/commit/74d23170d2e4acde2ded295cdb0ca105c2e2265e))
+
 ## [0.12.0](https://github.com/Diaszano/pgscope/compare/v0.11.1...v0.12.0) (2026-12-23)
 
 ### ⚠ BREAKING CHANGES
