@@ -94,6 +94,9 @@ class TopQueriesCalc:
 
         Returns:
             A string with the top queries or installation instructions
+
+        Raises:
+            Exception: database failures propagate to the caller.
         """
         logger.debug(f"Getting top queries by time. limit={limit}, sort_by={sort_by}")
         extension_status = await check_extension(
@@ -155,7 +158,10 @@ class TopQueriesCalc:
             frac_threshold: Fraction threshold for filtering queries (default: 0.05)
 
         Returns:
-            A string with the resource-heavy queries or error message
+            A string with the resource-heavy queries or installation instructions
+
+        Raises:
+            Exception: database failures propagate to the caller.
         """
 
         logger.debug(f"Getting top resource queries with threshold {frac_threshold}")
