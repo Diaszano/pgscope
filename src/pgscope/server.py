@@ -112,6 +112,7 @@ class AccessMode(StrEnum):
 
 # Global variables (set once at startup; never changed per call)
 db_connection = DbConnPool()
+bootstrap_connection: asyncio.Task[None] | None = None  # legacy mode: first connection attempt, runs while serving
 current_access_mode = AccessMode.UNRESTRICTED
 shutdown_in_progress = False
 query_budget_config = QueryBudgetConfig()
@@ -260,7 +261,10 @@ async def list_database_rows(refresh: bool = False) -> list[dict[str, Any]]:
             raise RuntimeError("Database registry is not initialized")
         return [asdict(info) for info in await registry.list_databases(refresh=refresh)]
     # Legacy: only the DATABASE_URI database; name is None when the URI has no dbname (none is invented).
-    state = "connected" if db_connection.is_valid else "unavailable"
+    if db_connection.is_valid:
+        state = "connected"
+    else:
+        state = "not_connected" if db_connection.last_error is None else "unavailable"
     return [{"name": _bootstrap_database(), "is_default": True, "connection_state": state, "catalog_stale": False}]
 
 
@@ -724,6 +728,26 @@ async def get_top_queries(
         return format_exception_response("get_top_queries", e)
 
 
+async def _connect_bootstrap_pool(uri: str) -> None:
+    """Open the legacy pool, tolerant of an unavailable database."""
+    try:
+        await db_connection.pool_connect(uri)
+        logger.info("Successfully connected to database and initialized connection pool")
+    except Exception as e:
+        log_public_error(logger, "startup_database_connection", e, level=logging.WARNING)
+        logger.warning(
+            "The MCP server will start but database operations will fail until a valid connection is established.",
+        )
+
+
+async def _close_bootstrap_pool() -> None:
+    """Stop a connection attempt still running, then close the pool it may have left half open."""
+    if bootstrap_connection is not None and not bootstrap_connection.done():
+        bootstrap_connection.cancel()
+        await asyncio.gather(bootstrap_connection, return_exceptions=True)
+    await db_connection.close()
+
+
 async def main():
     # Parse command line arguments
     parser = argparse.ArgumentParser(description="PostgreSQL MCP Server")
@@ -779,7 +803,7 @@ async def main():
         except ValueError as exc:
             parser.error(str(exc))
 
-    global current_access_mode, database_config, registry, query_budget_config, query_admission
+    global current_access_mode, database_config, registry, query_budget_config, query_admission, bootstrap_connection
     # Configuration errors (including a default database denied by the filters) propagate: never masked.
     database_config = parse_database_config(os.environ, args.database_url, args.access_mode)
     try:
@@ -830,15 +854,10 @@ async def main():
         registry = DatabaseRegistry(database_config, DatabaseCatalog(database_config))
         await registry.start()  # transient discovery outage starts degraded; config errors raise
     else:
-        # Legacy: single pool, tolerant of an unavailable database
-        try:
-            await db_connection.pool_connect(database_config.bootstrap_uri)
-            logger.info("Successfully connected to database and initialized connection pool")
-        except Exception as e:
-            log_public_error(logger, "startup_database_connection", e, level=logging.WARNING)
-            logger.warning(
-                "The MCP server will start but database operations will fail until a valid connection is established.",
-            )
+        # Legacy: single pool, opened in the background so an unreachable database does not delay the client.
+        # Tools called meanwhile wait for this attempt in pool_connect, which needs the URI set beforehand.
+        db_connection.connection_url = database_config.bootstrap_uri
+        bootstrap_connection = asyncio.create_task(_connect_bootstrap_pool(database_config.bootstrap_uri))
 
     # Set up proper shutdown handling
     try:
@@ -868,6 +887,7 @@ async def main():
     finally:
         if registry is not None:
             await registry.close_all()  # idempotent
+        await _close_bootstrap_pool()
 
 
 async def shutdown(sig=None):
@@ -889,7 +909,7 @@ async def shutdown(sig=None):
     try:
         if registry is not None:
             await registry.close_all()
-        await db_connection.close()
+        await _close_bootstrap_pool()
         logger.info("Closed database connections")
     except Exception as e:
         log_public_error(logger, "close_database_connections", e)

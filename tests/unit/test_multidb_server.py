@@ -17,6 +17,7 @@ from pgscope.server import get_object_details
 from pgscope.server import get_sql_driver
 from pgscope.server import list_objects
 from pgscope.server import list_schemas
+from pgscope.sql import DbConnPool
 from pgscope.sql import SafeSqlDriver
 from pgscope.sql import SqlDriver
 from tests.type_helpers import text_at
@@ -485,6 +486,120 @@ async def test_startup_degraded_does_not_list_falsely(monkeypatch):
         text = text_at(await server.list_databases())
     assert text == "Error: The database is temporarily unavailable."
     assert "boom s3cret" not in text
+
+
+class _HangingPool:
+    """AsyncConnectionPool stand-in whose first connection never arrives."""
+
+    created: list[_HangingPool]
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.closed = False
+        self.waiting = asyncio.Event()
+        type(self).created.append(self)
+
+    async def open(self) -> None:
+        self.waiting.set()
+        await asyncio.Event().wait()
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def legacy_startup(monkeypatch):
+    """main() in legacy mode with a fresh bootstrap pool that never finishes connecting."""
+    monkeypatch.setattr(sys, "argv", ["pgscope", BOOTSTRAP])
+    monkeypatch.setattr(server, "current_access_mode", server.current_access_mode)
+    monkeypatch.setattr(server, "database_config", None)
+    monkeypatch.setattr(server, "registry", None)
+    monkeypatch.setattr(server, "bootstrap_connection", None)
+    monkeypatch.setattr(server, "shutdown_in_progress", False)
+    monkeypatch.setattr(server, "db_connection", DbConnPool())
+    _HangingPool.created = []
+    monkeypatch.setattr("pgscope.sql.sql_driver.AsyncConnectionPool", _HangingPool)
+
+
+@pytest.mark.asyncio
+async def test_stdio_starts_while_database_is_unreachable(legacy_startup, monkeypatch):
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def never_connects(_uri):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(server.db_connection, "pool_connect", never_connects)
+    run = AsyncMock(side_effect=started.wait)
+    monkeypatch.setattr(server.mcp, "run_stdio_async", run)
+    await asyncio.wait_for(server.main(), 1)
+    run.assert_awaited_once()
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_tool_waits_for_startup_connection_and_exit_closes_it(legacy_startup, monkeypatch):
+    async def serve():
+        tool = asyncio.create_task(server.list_schemas())
+        while not _HangingPool.created:
+            await asyncio.sleep(0)
+        await _HangingPool.created[0].waiting.wait()
+        await asyncio.sleep(0.01)
+        assert not tool.done()
+        assert len(_HangingPool.created) == 1
+        tool.cancel()
+        await asyncio.gather(tool, return_exceptions=True)
+
+    monkeypatch.setattr(server.mcp, "run_stdio_async", serve)
+    await asyncio.wait_for(server.main(), 1)
+    assert [pool.closed for pool in _HangingPool.created] == [True]
+    assert server.db_connection.pool is None
+
+
+@pytest.mark.asyncio
+async def test_signal_shutdown_cancels_startup_connection_before_closing(legacy_startup, monkeypatch):
+    async def serve():
+        while not _HangingPool.created:
+            await asyncio.sleep(0)
+        with pytest.raises(SystemExit):
+            await server.shutdown()
+        assert server.bootstrap_connection is not None and server.bootstrap_connection.cancelled()
+        assert [pool.closed for pool in _HangingPool.created] == [True]
+
+    monkeypatch.setattr(server.mcp, "run_stdio_async", serve)
+    await asyncio.wait_for(server.main(), 1)
+
+
+@pytest.mark.asyncio
+async def test_startup_connection_failure_is_logged_without_password(legacy_startup, monkeypatch, caplog):
+    monkeypatch.setattr(_HangingPool, "open", AsyncMock(side_effect=OSError(f"cannot reach {BOOTSTRAP}")))
+
+    async def serve():
+        while server.db_connection.last_error is None:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        rows = json.loads(text_at(await server.list_databases()))
+        assert rows[0]["connection_state"] == "unavailable"
+
+    monkeypatch.setattr(server.mcp, "run_stdio_async", serve)
+    with caplog.at_level(logging.WARNING, logger="pgscope.server"):
+        await asyncio.wait_for(server.main(), 1)
+    assert "startup_database_connection" in [getattr(record, "operation", None) for record in caplog.records]
+    assert "database operations will fail until a valid connection is established" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_error,state", [(None, "not_connected"), ("connection refused", "unavailable")])
+async def test_legacy_state_is_not_connected_before_first_attempt(last_error, state):
+    conn = MagicMock(is_valid=False, last_error=last_error)
+    with patch("pgscope.server.database_config", _config(False)), patch("pgscope.server.db_connection", conn):
+        rows = await server.list_database_rows()
+    assert rows[0]["connection_state"] == state
 
 
 # --- Task 12: execute_sql and explain_query routed to the selected database ---
