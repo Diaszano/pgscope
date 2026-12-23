@@ -24,9 +24,9 @@ updates:
       actions:
         patterns: ['*']
 
-  # Python / uv dependencies. Dependencies that ship in the artifact use "fix", so
+  # Go modules. Dependencies that ship in the artifact use "fix", so
   # semantic-release cuts a version
-  - package-ecosystem: 'uv'
+  - package-ecosystem: 'gomod'
     directory: '/'
     schedule:
       interval: 'weekly'
@@ -38,17 +38,11 @@ updates:
     open-pull-requests-limit: 10
     labels:
       - 'dependencies'
-      - 'python'
+      - 'go'
     commit-message:
       prefix: 'fix'
-      prefix-development: 'chore'
       include: 'scope'
     groups:
-      dev-dependencies:
-        patterns:
-          - 'pytest*'
-          - 'ruff*'
-          - 'pyright*'
       dependencies:
         patterns: ['*']
         update-types: ['minor', 'patch']

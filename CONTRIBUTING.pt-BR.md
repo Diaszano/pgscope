@@ -67,24 +67,22 @@ Os títulos de pull requests devem seguir o mesmo formato do Conventional Commit
 1. **Template de Pull Request**: Preencha todas as seções do template de pull request.
 2. **Verificação Automatizada**: Reproduza localmente as verificações exigidas pelo CI de lock, lint, tipos, testes unitários/de release e pacote:
    ```bash
-   uv lock --check
-   uv run ruff check .
-   uv run ruff format --check .
-   uv run pyright
-   uv run pytest -q tests/unit tests/release
-   uv run python scripts/ci/check_version.py
-   uv build
+   mise run fmt-check
+   mise run lint
+   mise run vuln
+   mise run test
+   mise run build
    ```
-   O `mise run ci` roda todas elas, mais o `actionlint`, exatamente como o job de CI `quality`. As receitas `just lock-check`, `just lint`, `just typecheck`, `just test-unit` e `just build` oferecem os atalhos equivalentes. O CI executa os testes de integração com PostgreSQL separadamente, com sua matriz PG16/17; consulte [CI/CD](docs/ci-cd.md) para o comando que usa Docker.
+   O `mise run ci` roda todas elas, exatamente como o job de CI `quality`. O `mise run test-integration` roda os testes de integração com PostgreSQL, que precisam de Docker; o CI os executa com sua matriz PG15/16/17/18, consulte [CI/CD](docs/ci-cd.md). A partir da etapa 2 da migração para Go, é preciso um compilador C.
 3. **Estratégia de Squash Merge**: Todos os pull requests são integrados à `main` usando **Squash and Merge**. Isso garante que cada funcionalidade ou correção represente um commit limpo e atômico, com histórico semântico na linha principal.
-4. **Propriedade de Código e Revisão**: Caminhos críticos (`.github/workflows/`, `scripts/ci/`, `pyproject.toml`) exigem aprovação dos mantenedores designados em [`.github/CODEOWNERS`](.github/CODEOWNERS).
+4. **Propriedade de Código e Revisão**: Caminhos críticos (`.github/workflows/`, `scripts/ci/`, `go.mod`) exigem aprovação dos mantenedores designados em [`.github/CODEOWNERS`](.github/CODEOWNERS).
 
 ---
 
 ## 5. Atualizações Automatizadas de Dependências (Dependabot)
 
 - O Dependabot é configurado por meio de [`.github/dependabot.yml`](.github/dependabot.yml) para gerar pull requests semanais de atualização para:
-  - Dependências Python / uv (`package-ecosystem: uv`)
+  - Módulos Go (`package-ecosystem: gomod`)
   - Workflows reutilizáveis e actions do GitHub Actions (`package-ecosystem: github-actions`)
   - Imagens base do Docker (`package-ecosystem: docker`)
 - As branches automatizadas de dependências seguem `dependabot/<ecosystem>/<package>-<version>`.

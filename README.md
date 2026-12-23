@@ -1,3 +1,5 @@
+> **Note:** this branch (`main-go`) is the Go version under development. The published version is on [`main`](https://github.com/Diaszano/pgscope/tree/main).
+
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

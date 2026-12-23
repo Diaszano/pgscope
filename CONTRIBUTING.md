@@ -68,24 +68,22 @@ Pull request titles must follow the same Conventional Commits format because squ
 1. **Pull Request Template**: Fill out all sections in the pull request template.
 2. **Automated Verification**: Match CI's required lock, lint, type, unit/release, and package checks locally:
    ```bash
-   uv lock --check
-   uv run ruff check .
-   uv run ruff format --check .
-   uv run pyright
-   uv run pytest -q tests/unit tests/release
-   uv run python scripts/ci/check_version.py
-   uv build
+   mise run fmt-check
+   mise run lint
+   mise run vuln
+   mise run test
+   mise run build
    ```
-   `mise run ci` runs all of them, plus `actionlint`, exactly as the `quality` CI job does. The `just lock-check`, `just lint`, `just typecheck`, `just test-unit`, and `just build` recipes provide the matching shortcuts. CI runs PostgreSQL integration tests separately with its PG16/17 matrix; see [CI/CD](docs/ci-cd.md) for that Docker-backed command.
+   `mise run ci` runs all of them, exactly as the `quality` CI job does. `mise run test-integration` runs the PostgreSQL integration tests, which need Docker; CI runs them with its PG15/16/17/18 matrix, see [CI/CD](docs/ci-cd.md). A C compiler is required from stage 2 of the Go port onwards.
 3. **Squash Merge Strategy**: All pull requests are integrated into `main` using **Squash and Merge**. This ensures that each feature or fix represents a clean, atomic commit with semantic history on the mainline.
-4. **Code Ownership & Review**: Critical paths (`.github/workflows/`, `scripts/ci/`, `pyproject.toml`) require approval from maintainers designated in [`.github/CODEOWNERS`](.github/CODEOWNERS).
+4. **Code Ownership & Review**: Critical paths (`.github/workflows/`, `scripts/ci/`, `go.mod`) require approval from maintainers designated in [`.github/CODEOWNERS`](.github/CODEOWNERS).
 
 ---
 
 ## 5. Automated Dependency Updates (Dependabot)
 
 - Dependabot is configured via [`.github/dependabot.yml`](.github/dependabot.yml) to generate weekly update pull requests for:
-  - Python / uv dependencies (`package-ecosystem: uv`)
+  - Go modules (`package-ecosystem: gomod`)
   - GitHub Actions reusable workflows and actions (`package-ecosystem: github-actions`)
   - Docker base images (`package-ecosystem: docker`)
 - Automated dependency branches follow `dependabot/<ecosystem>/<package>-<version>`.

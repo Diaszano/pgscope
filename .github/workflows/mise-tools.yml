@@ -16,6 +16,6 @@ jobs:
   update:
     uses: Diaszano/workflows/.github/workflows/mise-tools.yml@v2
     with:
-      install: uv sync --locked --group dev
+      install: go mod download
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
