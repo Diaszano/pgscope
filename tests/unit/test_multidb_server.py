@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from pgscope.database_config import parse_database_config
 from pgscope.security.errors import DatabaseNotAllowedError
@@ -743,8 +744,18 @@ def test_execute_sql_and_explain_signatures_keep_legacy_defaults():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["dta", "llm"])
-async def test_index_tools_use_database_specific_driver(method):
+async def test_index_tools_reject_the_removed_llm_method():
+    from pgscope.server import analyze_query_indexes
+    from pgscope.server import analyze_workload_indexes
+
+    with pytest.raises(ValidationError):
+        await analyze_query_indexes(queries=["SELECT 1"], method=cast(Any, "llm"))
+    with pytest.raises(ValidationError):
+        await analyze_workload_indexes(method=cast(Any, "llm"))
+
+
+@pytest.mark.asyncio
+async def test_index_tools_use_database_specific_driver():
     from pgscope.server import analyze_query_indexes
     from pgscope.server import analyze_workload_indexes
     from pgscope.server import get_top_queries
@@ -775,20 +786,18 @@ async def test_index_tools_use_database_specific_driver(method):
         patch("pgscope.server.database_session", fake_database_session),
         patch("pgscope.server.current_access_mode", AccessMode.UNRESTRICTED),
         patch("pgscope.server.DatabaseTuningAdvisor") as dta,
-        patch("pgscope.server.LLMOptimizerTool") as llm,
         patch("pgscope.server.TextPresentation", return_value=presentation) as text_presentation,
         patch("pgscope.server.TopQueriesCalc", return_value=top) as top_calc,
     ):
-        await analyze_workload_indexes(method=method, database="app_two")
-        await analyze_query_indexes(["select 1"], method=method, database="app_two")
+        await analyze_workload_indexes(method="dta", database="app_two")
+        await analyze_query_indexes(["select 1"], method="dta", database="app_two")
         await get_top_queries(sort_by="resources", database="app_two")
         await get_top_queries(sort_by="mean_time", limit=3, database="app_two")
 
     assert requested == ["app_two"] * 4
-    assert len(session_requests) == (2 if method == "dta" else 0)
+    assert len(session_requests) == 2
     assert all(options["restricted"] is False for options in session_requests)
-    tuner = dta if method == "dta" else llm
-    assert [c.args[0] for c in tuner.call_args_list] == [selected, selected]
+    assert [c.args[0] for c in dta.call_args_list] == [selected, selected]
     assert [c.args[0] for c in text_presentation.call_args_list] == [selected, selected]
     assert [c.kwargs["sql_driver"] for c in top_calc.call_args_list] == [selected, selected]
 

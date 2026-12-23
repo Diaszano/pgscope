@@ -5,14 +5,15 @@ from pathlib import Path
 
 import pytest
 from mcp import Client
+from mcp import types
 from mcp.server.mcpserver import MCPServer
 
 import pgscope.server as app
 from pgscope.database_config import parse_database_config
+from pgscope.mcp_response import ToolResult
 from pgscope.mcp_response import error_result
-from pgscope.mcp_response import format_mcp_result
-from pgscope.mcp_response import success_result
 from pgscope.security.errors import PublicToolError
+from pgscope.security.errors import to_public_error
 from pgscope.sql.database_catalog import DatabaseCatalog
 from pgscope.sql.database_registry import DatabaseRegistry
 from tests.type_helpers import text_at
@@ -46,7 +47,8 @@ async def test_structured_success_has_text_fallback():
 
     @server.tool()
     async def sample_success():
-        return success_result({"database": "app_db", "total": 42})
+        payload = {"database": "app_db", "total": 42}
+        return ToolResult(content=[types.TextContent(type="text", text=json.dumps(payload))], structured_content=payload, is_error=False)
 
     async with Client(server) as client:
         res = await client.call_tool("sample_success", {})
@@ -66,7 +68,7 @@ async def test_unexpected_exception_is_sanitized():
         try:
             raise RuntimeError("Database connection password=supersecret failed")
         except Exception as exc:
-            return format_mcp_result(exc)
+            return error_result(to_public_error(exc))
 
     async with Client(server) as client:
         res = await client.call_tool("sample_throw", {})

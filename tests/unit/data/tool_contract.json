@@ -246,12 +246,9 @@
      "type": "integer"
     },
     "method": {
+     "const": "dta",
      "default": "dta",
      "description": "Method to use for analysis",
-     "enum": [
-      "dta",
-      "llm"
-     ],
      "title": "Method",
      "type": "string"
     }
@@ -289,12 +286,9 @@
      "type": "integer"
     },
     "method": {
+     "const": "dta",
      "default": "dta",
      "description": "Method to use for analysis",
-     "enum": [
-      "dta",
-      "llm"
-     ],
      "title": "Method",
      "type": "string"
     },

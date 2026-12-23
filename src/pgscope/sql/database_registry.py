@@ -24,8 +24,6 @@ from typing import Literal
 
 from pgscope.database_config import DatabaseConfig
 from pgscope.database_config import build_database_conninfo
-from pgscope.observability.metrics import MetricsSink
-from pgscope.observability.metrics import NoopMetrics
 from pgscope.security.errors import DatabaseNotAllowedError
 
 from .database_catalog import DatabaseCatalog
@@ -75,7 +73,6 @@ class DatabaseRegistry:
         catalog: DatabaseCatalog | None = None,
         pool_factory: Callable[[str], DbConnPool] | None = None,
         clock: Callable[[], float] = time.monotonic,
-        metrics: MetricsSink | None = None,
     ) -> None:
         if isinstance(config, DatabaseCatalog):
             self._catalog = config
@@ -85,7 +82,6 @@ class DatabaseRegistry:
             self._catalog = catalog or DatabaseCatalog(config)
         self._factory = pool_factory or self._default_factory
         self._clock = clock
-        self.metrics = metrics or NoopMetrics()
         self._entries: dict[str, _Entry] = {}
         self._unavailable: set[str] = set()
         self._closers: set[asyncio.Task[None]] = set()

@@ -1,21 +1,15 @@
-import json
 from contextlib import asynccontextmanager
+from typing import cast
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
-import pytest_asyncio
 
+from pgscope.artifacts import ExplainPlanArtifact
+from pgscope.mcp_response import ToolResult
 from pgscope.server import explain_query
 from tests.type_helpers import text_at
-
-
-@pytest_asyncio.fixture
-async def mock_safe_sql_driver():
-    """Create a mock SafeSqlDriver for testing."""
-    driver = MagicMock()
-    return driver
 
 
 @pytest.fixture
@@ -38,149 +32,110 @@ def driver_context(driver):
     return fake_get_sql_driver
 
 
+def plan(node_type, **timing):
+    """Build the artifact ExplainPlanTool returns for a single-node plan."""
+    node = {"Node Type": node_type, "Total Cost": 10.5, "Startup Cost": 0.0, "Plan Rows": 7, "Plan Width": 4}
+    return ExplainPlanArtifact.from_json_data({"Plan": node, **timing})
+
+
 class MockCell:
     def __init__(self, data):
         self.cells = data
 
 
 @pytest.mark.asyncio
-async def test_explain_query_integration():
+async def test_explain_query_integration(mock_explain_plan_tool):
     """Test the entire explain_query tool end-to-end."""
-    # Mock response with format_text_response
-    result_text = json.dumps({"Plan": {"Node Type": "Seq Scan"}})
-    mock_text_result = MagicMock()
-    mock_text_result.text = result_text
+    mock_explain_plan_tool.explain.return_value = plan("Seq Scan")
+    driver = MagicMock()
+    with (
+        patch("pgscope.server.get_sql_driver", driver_context(driver)),
+        patch("pgscope.server.ExplainPlanTool", return_value=mock_explain_plan_tool) as tool_cls,
+    ):
+        result = await explain_query("SELECT * FROM users", analyze=False, hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
 
-    # Patch the format_text_response function
-    with patch("pgscope.server.format_text_response", return_value=[mock_text_result]):
-        # Patch the get_sql_driver
-        driver = MagicMock()
-        with patch("pgscope.server.get_sql_driver", driver_context(driver)):
-            # Patch the ExplainPlanTool
-            with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query("SELECT * FROM users", hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
-                tool_cls.assert_called_once_with(sql_driver=driver)
-
-                # Verify result matches our expected plan data
-                assert isinstance(result, list)
-                assert len(result) == 1
-                assert text_at(result) == result_text
+    tool_cls.assert_called_once_with(sql_driver=driver)
+    mock_explain_plan_tool.explain.assert_awaited_once_with("SELECT * FROM users")
+    # Successful calls return a plain content list; errors return a ToolResult.
+    assert isinstance(result, list)
+    assert len(result) == 1
+    assert text_at(result) == "→ Seq Scan (Cost: 0.00..10.50) [Rows: 7]"
 
 
 @pytest.mark.asyncio
-async def test_explain_query_with_analyze_integration():
+async def test_explain_query_with_analyze_integration(mock_explain_plan_tool):
     """Test the explain_query tool with analyze=True."""
-    # Mock response with format_text_response
-    result_text = json.dumps({"Plan": {"Node Type": "Seq Scan"}, "Execution Time": 1.23})
-    mock_text_result = MagicMock()
-    mock_text_result.text = result_text
+    mock_explain_plan_tool.explain_analyze.return_value = plan("Seq Scan", **{"Execution Time": 1.23})
+    driver = MagicMock()
+    with (
+        patch("pgscope.server.get_sql_driver", driver_context(driver)),
+        patch("pgscope.server.ExplainPlanTool", return_value=mock_explain_plan_tool) as tool_cls,
+    ):
+        result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
 
-    # Patch the format_text_response function
-    with patch("pgscope.server.format_text_response", return_value=[mock_text_result]):
-        # Patch the get_sql_driver
-        driver = MagicMock()
-        with patch("pgscope.server.get_sql_driver", driver_context(driver)):
-            # Patch the ExplainPlanTool
-            with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=None)  # pyright: ignore[reportArgumentType]
-                tool_cls.assert_called_once_with(sql_driver=driver)
-
-                # Verify result matches our expected plan data
-                assert isinstance(result, list)
-                assert len(result) == 1
-                assert text_at(result) == result_text
+    tool_cls.assert_called_once_with(sql_driver=driver)
+    mock_explain_plan_tool.explain_analyze.assert_awaited_once_with("SELECT * FROM users")
+    assert isinstance(result, list)
+    assert len(result) == 1
+    assert text_at(result) == "Execution Time: 1.230 ms\n→ Seq Scan (Cost: 0.00..10.50) [Rows: 7]"
 
 
 @pytest.mark.asyncio
-async def test_explain_query_with_hypothetical_indexes_integration():
+async def test_explain_query_with_hypothetical_indexes_integration(mock_explain_plan_tool):
     """Test the explain_query tool with hypothetical indexes."""
-    # Mock response with format_text_response
-    result_text = json.dumps({"Plan": {"Node Type": "Index Scan"}})
-    mock_text_result = MagicMock()
-    mock_text_result.text = result_text
-
-    # Test data
     test_sql = "SELECT * FROM users WHERE email = 'test@example.com'"
     test_indexes = [{"table": "users", "columns": ["email"]}]
+    mock_explain_plan_tool.explain_with_hypothetical_indexes.return_value = plan("Index Scan")
+    # The driver reports that the extension exists
+    mock_safe_driver = MagicMock()
+    mock_safe_driver.execute_query = AsyncMock(return_value=[MockCell({"extversion": "1.4"})])
 
-    # Patch the format_text_response function
-    with patch("pgscope.server.format_text_response", return_value=[mock_text_result]):
-        # Create mock SafeSqlDriver that returns extension exists
-        mock_safe_driver = MagicMock()
-        mock_execute_query = AsyncMock(return_value=[MockCell({"exists": 1})])
-        mock_safe_driver.execute_query = mock_execute_query
+    with (
+        patch("pgscope.server.get_sql_driver", driver_context(mock_safe_driver)),
+        patch("pgscope.server.database_session", driver_context(mock_safe_driver)),
+        patch("pgscope.server.ExplainPlanTool", return_value=mock_explain_plan_tool) as tool_cls,
+    ):
+        result = await explain_query(test_sql, analyze=False, hypothetical_indexes=test_indexes)
 
-        # Patch the get_sql_driver
-        with (
-            patch("pgscope.server.get_sql_driver", driver_context(mock_safe_driver)),
-            patch("pgscope.server.database_session", driver_context(mock_safe_driver)),
-        ):
-            # Patch the ExplainPlanTool
-            with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query(test_sql, analyze=False, hypothetical_indexes=test_indexes)
-                tool_cls.assert_called_once_with(sql_driver=mock_safe_driver)
-                mock_execute_query.assert_awaited()
-
-                # Verify result matches our expected plan data
-                assert isinstance(result, list)
-                assert len(result) == 1
-                assert text_at(result) == result_text
+    tool_cls.assert_called_once_with(sql_driver=mock_safe_driver)
+    mock_safe_driver.execute_query.assert_awaited()
+    mock_explain_plan_tool.explain_with_hypothetical_indexes.assert_awaited_once_with(test_sql, test_indexes)
+    assert isinstance(result, list)
+    assert len(result) == 1
+    assert text_at(result) == "→ Index Scan (Cost: 0.00..10.50) [Rows: 7]"
 
 
 @pytest.mark.asyncio
-async def test_explain_query_missing_hypopg_integration():
+async def test_explain_query_missing_hypopg_integration(mock_explain_plan_tool):
     """Test the explain_query tool when hypopg extension is missing."""
-    # Mock message about missing extension
-    missing_ext_message = "extension is required"
-    mock_text_result = MagicMock()
-    mock_text_result.text = missing_ext_message
-
-    # Test data
     test_sql = "SELECT * FROM users WHERE email = 'test@example.com'"
     test_indexes = [{"table": "users", "columns": ["email"]}]
-
-    # Create mock SafeSqlDriver that returns empty result (extension not exists)
+    # The driver reports that the extension is neither installed nor available
     mock_safe_driver = MagicMock()
-    mock_execute_query = AsyncMock(return_value=[])
-    mock_safe_driver.execute_query = mock_execute_query
+    mock_safe_driver.execute_query = AsyncMock(return_value=[])
 
-    # Patch the format_text_response function
-    with patch("pgscope.server.format_text_response", return_value=[mock_text_result]):
-        # Patch the get_sql_driver
-        with (
-            patch("pgscope.server.get_sql_driver", driver_context(mock_safe_driver)),
-            patch("pgscope.server.database_session", driver_context(mock_safe_driver)),
-        ):
-            # Patch the ExplainPlanTool
-            with patch("pgscope.server.ExplainPlanTool") as tool_cls:
-                result = await explain_query(test_sql, analyze=False, hypothetical_indexes=test_indexes)
-                tool_cls.assert_called_once_with(sql_driver=mock_safe_driver)
-                mock_execute_query.assert_awaited()
+    with (
+        patch("pgscope.server.get_sql_driver", driver_context(mock_safe_driver)),
+        patch("pgscope.server.database_session", driver_context(mock_safe_driver)),
+        patch("pgscope.server.ExplainPlanTool", return_value=mock_explain_plan_tool) as tool_cls,
+    ):
+        result = await explain_query(test_sql, analyze=False, hypothetical_indexes=test_indexes)
 
-                # Verify result
-                assert isinstance(result, list)
-                assert len(result) == 1
-                assert missing_ext_message in text_at(result)
+    tool_cls.assert_called_once_with(sql_driver=mock_safe_driver)
+    mock_safe_driver.execute_query.assert_awaited()
+    mock_explain_plan_tool.explain_with_hypothetical_indexes.assert_not_awaited()
+    assert isinstance(result, list)
+    assert len(result) == 1
+    assert "The **hypopg** extension is not available on this PostgreSQL server" in text_at(result)
 
 
 @pytest.mark.asyncio
 async def test_explain_query_error_handling_integration():
     """Test the explain_query tool's error handling."""
-    # Mock error response
-    error_message = "Error executing query"
-    mock_text_result = MagicMock()
-    mock_text_result.text = f"Error: {error_message}"
+    with patch("pgscope.server.get_sql_driver", side_effect=Exception("Error executing query")):
+        result = cast(ToolResult, await explain_query("INVALID SQL"))
 
-    # Patch the format_error_response function
-    with patch("pgscope.server.format_error_response", return_value=[mock_text_result]):
-        # Patch the get_sql_driver to throw an exception
-        with patch(
-            "pgscope.server.get_sql_driver",
-            side_effect=Exception(error_message),
-        ):
-            result = await explain_query("INVALID SQL")
-
-            # Verify error is correctly formatted
-            assert isinstance(result, list)
-            assert len(result) == 1
-            assert error_message in text_at(result)
+    assert result.is_error is True
+    assert len(result.content) == 1
+    # The original message never reaches the client
+    assert text_at(result.content) == "Error: The operation failed."

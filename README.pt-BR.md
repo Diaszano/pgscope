@@ -669,19 +669,6 @@ Isso nos permite gerar soluções melhores ao custo de um tempo de execução ma
 Também mostramos o trabalho feito em cada rodada da busca, incluindo uma comparação dos planos de consulta antes e depois da adição de cada índice.
 Isso dá ao LLM contexto adicional que ele pode usar ao responder às recomendações de indexação.
 
-### Experimental: ajuste de índices por LLM
-
-O pgscope inclui um recurso experimental de ajuste de índices baseado em [Optimization by LLM](https://arxiv.org/abs/2309.03409).
-Em vez de usar heurísticas para explorar possíveis configurações de índices, fornecemos o esquema do banco de dados e os planos de consulta a um LLM e pedimos que ele proponha configurações de índices.
-Em seguida, usamos o `hypopg` para prever o desempenho com os índices propostos e devolvemos esses resultados ao LLM para produzir um novo conjunto de sugestões.
-Repetimos esse processo até que várias rodadas de iteração não produzam mais melhorias.
-
-A otimização de índices por LLM tem vantagens quando o espaço de busca de índices é grande ou quando é preciso considerar índices com muitas colunas.
-Assim como as abordagens tradicionais baseadas em busca, ela depende da precisão das previsões de desempenho do `hypopg`.
-
-Para realizar a otimização de índices por LLM, você deve fornecer uma chave de API da OpenAI definindo a variável de ambiente `OPENAI_API_KEY`.
-
-
 ### Saúde do banco de dados
 
 As verificações de saúde do banco de dados identificam oportunidades de ajuste e necessidades de manutenção antes que elas levem a problemas críticos.

@@ -46,7 +46,6 @@ uv run --with pyinstaller pyinstaller \
   --collect-all pgscope \
   --collect-all psycopg \
   --collect-all pglast \
-  --collect-all instructor \
   --collect-all humanize \
   --collect-all mcp \
   --clean \

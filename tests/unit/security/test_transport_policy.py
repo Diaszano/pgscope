@@ -7,7 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
-import httpx
+import httpx2
 import pytest
 import uvicorn
 from mcp import ClientSession
@@ -122,6 +122,14 @@ def test_loopback_allowed(host):
     validate_http_deployment("streamable-http", host, HttpAuthConfig.from_env({}))
 
 
+def test_deployment_allowed_for_stdio_and_authenticated_loopback(auth_env):
+    from pgscope.security.transport import HttpAuthConfig
+    from pgscope.security.transport import validate_http_deployment
+
+    validate_http_deployment("streamable-http", "127.0.0.1", HttpAuthConfig.from_env(auth_env))
+    validate_http_deployment("stdio", "localhost", HttpAuthConfig())
+
+
 @pytest.mark.parametrize(
     "key,value",
     [
@@ -166,7 +174,7 @@ def test_partial_auth_config_rejected(auth_env, key):
 
 @asynccontextmanager
 async def run_asgi_lifespan(app):
-    """Drive the ASGI lifespan so MCP 2.x's session manager starts (httpx's ASGITransport does not)."""
+    """Drive the ASGI lifespan so MCP 2.x's session manager starts (httpx2's ASGITransport does not)."""
     to_app: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     from_app: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     task = asyncio.create_task(app({"type": "lifespan"}, to_app.get, from_app.put))
@@ -206,7 +214,7 @@ async def test_verified_authenticated_ingress(auth_env, transport):
     lifespan = run_asgi_lifespan(app) if transport == "streamable-http" else nullcontext()
     async with (
         lifespan,
-        httpx.AsyncClient(transport=httpx.ASGITransport(app, raise_app_exceptions=False), base_url="https://mcp.example.test") as client,
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app, raise_app_exceptions=False), base_url="https://mcp.example.test") as client,
     ):
         assert (await client.get(path)).status_code == 401
         assert (await client.get(path, headers={"Authorization": "Bearer incorrect"})).status_code == 401
