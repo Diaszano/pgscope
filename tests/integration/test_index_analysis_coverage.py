@@ -87,13 +87,15 @@ def recommended(result):
         ("SELECT * FROM cities c JOIN people p ON p.city_id = c.id WHERE zip = 5", "people", "zip"),
         ("WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x WHERE city_id = 1", "people", "zip"),
         ("SELECT * FROM items WHERE email_id = 5", "items", "email_id"),
+        ("SELECT zip AS zip FROM people WHERE zip = 5", "people", "zip"),
+        ("SELECT id + 1 AS id FROM people WHERE zip = 5 ORDER BY id", "people", "zip"),
         (
             """SELECT * FROM "Odd""; Schema"."it's; a\\ ""table" WHERE "x'); DROP TABLE items; --" = 5""",
             """"Odd""; Schema"."it's; a\\ ""table\"""",
             """"x'); DROP TABLE items; --\"""",
         ),
     ],
-    ids=["schema", "quotes", "keyword", "join-without-prefix", "cte", "partial-index", "hostile-names"],
+    ids=["schema", "quotes", "keyword", "join-without-prefix", "cte", "partial-index", "self-alias", "self-alias-order-by", "hostile-names"],
 )
 async def test_index_is_recommended(any_mode, unrestricted_tools, query, table, column):
     result = await analyze([query])

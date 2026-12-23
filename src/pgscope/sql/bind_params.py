@@ -6,16 +6,13 @@ import re
 from typing import Any
 
 from pglast import parse_sql
-from pglast.ast import A_Expr
 from pglast.ast import ColumnRef
-from pglast.ast import JoinExpr
 from pglast.ast import Node
 from pglast.ast import RangeVar
 from pglast.ast import SelectStmt
-from pglast.ast import SortBy
-from pglast.ast import SortGroupClause
 from pglast.parser import ParseError
 from pglast.parser import scan
+from pglast.visitors import Skip
 from pglast.visitors import Visitor
 
 from ..security.errors import PublicToolError
@@ -74,25 +71,26 @@ def sql_literal(value: Any) -> str:
 # --- Visitor Classes ---
 
 
-def cte_references(node: Any, visible: frozenset[str] = frozenset()) -> set[int]:
+def cte_references(statement: Any) -> set[int]:
     """Return the id() of each RangeVar that names a CTE in scope instead of a table."""
-    if isinstance(node, tuple):
-        return {ref for item in node for ref in cte_references(item, visible)}
-    if not isinstance(node, Node):
-        return set()
-    if isinstance(node, RangeVar):
-        return {id(node)} if node.schemaname is None and node.relname in visible else set()
     refs: set[int] = set()
-    with_clause: Any = getattr(node, "withClause", None)
-    if with_clause:
-        if with_clause.recursive:
-            visible |= {cte.ctename for cte in with_clause.ctes}
-        for cte in with_clause.ctes:
-            refs |= cte_references(cte.ctequery, visible)
-            visible |= {cte.ctename}
-    for member in node:
-        if member != "withClause":
-            refs |= cte_references(getattr(node, member), visible)
+    todo: list[tuple[Any, frozenset[str]]] = [(statement, frozenset())]
+    while todo:
+        node, visible = todo.pop()
+        if isinstance(node, tuple):
+            todo += [(item, visible) for item in node]
+        elif isinstance(node, RangeVar):
+            if node.schemaname is None and node.relname in visible:
+                refs.add(id(node))
+        elif isinstance(node, Node):
+            with_clause: Any = getattr(node, "withClause", None)
+            if with_clause:
+                if with_clause.recursive:
+                    visible |= {cte.ctename for cte in with_clause.ctes}
+                for cte in with_clause.ctes:
+                    todo.append((cte.ctequery, visible))
+                    visible |= {cte.ctename}
+            todo += [(getattr(node, member), visible) for member in node if member != "withClause"]
     return refs
 
 
@@ -118,29 +116,22 @@ class TableAliasVisitor(Visitor):
             self.tables.add(table)
             self.aliases[(node.alias and node.alias.aliasname) or node.relname] = table
 
-    def visit_JoinExpr(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """Visit both sides of JOIN expressions."""
-        if isinstance(node, JoinExpr):  # Type narrowing for JoinExpr
-            if node.larg is not None:
-                self(node.larg)  # type: ignore
-            if node.rarg is not None:
-                self(node.rarg)  # type: ignore
-
 
 class ColumnCollector(Visitor):
     """
-    Collects columns used in WHERE, JOIN, ORDER BY, GROUP BY, HAVING, and SELECT clauses.
-    With improved handling of column aliases.
+    Collects the columns of the WHERE, JOIN, ORDER BY, HAVING and SELECT clauses.
+
+    A SELECT alias is seen only by a bare ORDER BY name, as in PostgreSQL. A bare GROUP BY name can be one too, but the
+    aliased expression is already collected from the SELECT clause.
     """
+
+    clauses = frozenset({"targetList", "fromClause", "whereClause", "havingClause", "sortClause"})
 
     def __init__(self) -> None:
         super().__init__()
         self.context_stack = []  # Stack of (tables, aliases) for each scope
         self.columns = {}  # Collected columns, keyed by table
-        self.target_list = None
-        self.inside_select = False
-        self.column_aliases = {}  # Track column aliases and their definitions
-        self.current_query_level = 0  # Track nesting level for subqueries
+        self.collecting = False  # True inside one of the clauses above
         self.cte_refs: set[int] | None = None
 
     def __call__(self, node):
@@ -170,165 +161,37 @@ class ColumnCollector(Visitor):
                 return {aliases[fields[-2]]}
         return set()
 
-    def visit_SelectStmt(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """Visit a SelectStmt node and process its targetList for column aliases."""
-        if isinstance(node, SelectStmt):
-            self.inside_select = True
-            self.current_query_level += 1
-            query_level = self.current_query_level
+    def visit_SelectStmt(self, ancestors: list[Node], node: SelectStmt) -> Any:  # noqa: N802
+        """Visit each clause once, with the tables of this SELECT in scope."""
+        outer = self.collecting
+        self.context_stack.append(self._scope(*(node.fromClause or ())))
+        for member in node:
+            clause = getattr(node, member)
+            if member == "sortClause" and clause:
+                clause = self._sort_keys(clause, node.targetList or ())
+            if isinstance(clause, (tuple, Node)):
+                self.collecting = member in self.clauses
+                self(clause)
+        self.context_stack.pop()
+        self.collecting = outer
+        return Skip  # the clauses were visited above
 
-            # Push new context for this scope
-            self.context_stack.append(self._scope(*(node.fromClause or ())))
+    def _sort_keys(self, sort_clause: Any, target_list: Any) -> tuple[Any, ...]:
+        """ORDER BY expressions; a bare name that is a SELECT alias becomes the aliased expression."""
+        aliases = {target.name: target.val for target in target_list if target.name}
+        return tuple(
+            aliases.get(getattr(item.node.fields[0], "sval", None), item.node)
+            if isinstance(item.node, ColumnRef) and item.node.fields and len(item.node.fields) == 1
+            else item.node
+            for item in sort_clause
+        )
 
-            # First pass: collect column aliases from targetList
-            if hasattr(node, "targetList") and node.targetList:
-                self.target_list = node.targetList
-                for target_entry in self.target_list:
-                    if hasattr(target_entry, "name") and target_entry.name:
-                        # This is a column alias
-                        col_alias = target_entry.name
-                        # Store the expression node for this alias
-                        if hasattr(target_entry, "val"):
-                            self.column_aliases[col_alias] = {
-                                "node": target_entry.val,
-                                "level": query_level,
-                            }
-
-            # Second pass: process the rest of the query
-            self._process_query_clauses(node)
-
-            # Pop context after processing
-            self.context_stack.pop()
-            self.inside_select = False
-            self.current_query_level -= 1
-
-    def _process_query_clauses(self, node):
-        """Process various query clauses for column collection."""
-        # Process targetList expressions
-        if hasattr(node, "targetList") and node.targetList:
-            self.target_list = node.targetList
-            for target_entry in self.target_list:
-                if hasattr(target_entry, "val"):
-                    self(target_entry.val)
-
-        # Handle GROUP BY clause
-        if hasattr(node, "groupClause") and node.groupClause:
-            for group_item in node.groupClause:
-                if isinstance(group_item, SortGroupClause) and isinstance(group_item.tleSortGroupRef, int):
-                    ref_index = group_item.tleSortGroupRef
-                    if self.target_list and ref_index <= len(self.target_list):
-                        target_entry = self.target_list[ref_index - 1]  # 1-based index
-                        if hasattr(target_entry, "val"):
-                            self(target_entry.val)
-                        if hasattr(target_entry, "expr"):
-                            self(target_entry.expr)  # Visit the expression
-
-        # Process WHERE clause (including subqueries)
-        if hasattr(node, "whereClause") and node.whereClause:
-            self(node.whereClause)
-
-        # Process FROM clause (may contain subqueries)
-        if hasattr(node, "fromClause") and node.fromClause:
-            for from_item in node.fromClause:
-                self(from_item)
-
-        # Process HAVING clause
-        if hasattr(node, "havingClause") and node.havingClause:
-            self(node.havingClause)
-
-        # Handle ORDER BY clause
-        if hasattr(node, "sortClause") and node.sortClause:
-            for sort_item in node.sortClause:
-                self._process_sort_item(sort_item)
-
-    def _process_sort_item(self, sort_item):
-        """Process a sort item, resolving column aliases if needed."""
-        if not hasattr(sort_item, "node"):
-            return
-
-        # If it's a simple column reference, it might be an alias
-        if isinstance(sort_item.node, ColumnRef) and hasattr(sort_item.node, "fields") and sort_item.node.fields:
-            fields = [f.sval for f in sort_item.node.fields if hasattr(f, "sval")]
-            if len(fields) == 1:
-                col_name = fields[0]
-                # Check if this is a known alias
-                if col_name in self.column_aliases:
-                    # Process the original expression instead
-                    alias_info = self.column_aliases[col_name]
-                    if alias_info["level"] == self.current_query_level:
-                        self(alias_info["node"])
-                        return
-
-        # Regular processing for non-alias sort items
-        self(sort_item.node)
-
-    def visit_ColumnRef(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """Visit a ColumnRef node and collect column names, skipping aliases."""
-        if isinstance(node, ColumnRef) and self.inside_select:
-            if not hasattr(node, "fields") or not node.fields:
-                return
-
-            fields = [f.sval if hasattr(f, "sval") else "*" for f in node.fields]
-
-            # Skip collecting if this is a reference to a column alias
-            if len(fields) == 1 and (fields[0] == "*" or fields[0] in self.column_aliases):
-                return
-
-            if fields[-1] == "*" or not self.context_stack:
-                return
-
+    def visit_ColumnRef(self, ancestors: list[Node], node: ColumnRef) -> None:  # noqa: N802
+        """Collect a column name."""
+        fields: list[str] = [getattr(field, "sval", "*") for field in node.fields or ()]
+        if self.collecting and self.context_stack and fields and fields[-1] != "*":
             for table in self._tables_of(fields):
                 self.columns.setdefault(table, set()).add(sql_name(fields[-1]))
-
-    def visit_A_Expr(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Visit an A_Expr node (arithmetic or comparison expression).
-        """
-        if isinstance(node, A_Expr) and self.inside_select:
-            # Process left expression
-            if hasattr(node, "lexpr") and node.lexpr:
-                self(node.lexpr)
-                if isinstance(node.lexpr, SelectStmt):
-                    self.context_stack.append(self._scope(node.lexpr))
-                    self(node.lexpr)
-                    self.context_stack.pop()
-
-            # Process right expression
-            if hasattr(node, "rexpr") and node.rexpr:
-                if isinstance(node.rexpr, SelectStmt):
-                    self.context_stack.append(self._scope(node.rexpr))
-                    self(node.rexpr)
-                    self.context_stack.pop()
-                else:
-                    self(node.rexpr)
-
-            # Special handling for IN clauses with subqueries
-            if hasattr(node, "kind") and node.kind == 0:  # 0 is the kind for IN operator
-                if hasattr(node, "rexpr") and node.rexpr and isinstance(node.rexpr, SelectStmt):
-                    # Process the subquery in the IN clause
-                    self.context_stack.append(self._scope(node.rexpr))
-                    self(node.rexpr)
-                    self.context_stack.pop()
-
-    def visit_JoinExpr(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Visit a JoinExpr node to handle JOIN conditions.
-        """
-        if isinstance(node, JoinExpr) and self.inside_select:  # Type narrowing for JoinExpr
-            if hasattr(node, "larg") and node.larg:
-                self(node.larg)
-            if hasattr(node, "rarg") and node.rarg:
-                self(node.rarg)
-            if hasattr(node, "quals") and node.quals:
-                self(node.quals)
-
-    def visit_SortBy(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Visit a SortBy node (ORDER BY expression).
-        """
-        if isinstance(node, SortBy) and self.inside_select:  # Type narrowing for SortBy
-            if hasattr(node, "node") and node.node:
-                self(node.node)
 
 
 class SqlBindParams:

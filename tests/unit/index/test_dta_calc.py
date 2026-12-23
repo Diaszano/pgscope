@@ -884,7 +884,7 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
     LEFT JOIN orders o ON u.id = o.user_id
     WHERE u.status = 'active'
     GROUP BY u.name
-    HAVING order_count > 5
+    HAVING COUNT(o.id) > 5
     ORDER BY order_count DESC
     """
     parsed = parse_sql(query)[0].stmt
@@ -900,9 +900,6 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
         "orders": {"user_id", "id"},
     }
 
-    # Verify order_count is recognized as an alias
-    assert "order_count" in cond_collector.column_aliases
-
     collector = ColumnCollector()
     collector(parsed)
 
@@ -914,7 +911,7 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
 
 @pytest.mark.asyncio
 async def test_complex_query_with_alias_in_conditions(async_sql_driver):
-    """Test complex query with aliases used in multiple conditions."""
+    """Test complex query with aliased expressions; PostgreSQL accepts an alias only in GROUP BY and ORDER BY."""
     query = """
     SELECT
         u.name,
@@ -924,9 +921,9 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
         SUM(o.total) as revenue
     FROM users u
     LEFT JOIN orders o ON u.id = o.user_id
-    WHERE u.status = 'active' AND join_year > 2020
+    WHERE u.status = 'active' AND EXTRACT(YEAR FROM u.created_at) > 2020
     GROUP BY u.name, u.email, join_year
-    HAVING order_count > 10 AND revenue > 1000
+    HAVING COUNT(o.id) > 10 AND SUM(o.total) > 1000
     ORDER BY revenue DESC
     """
     parsed = parse_sql(query)[0].stmt
@@ -935,7 +932,7 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
     collector = ColumnCollector()
     collector(parsed)
 
-    # Should extract the underlying columns from aliases used in conditions
+    # Should extract the underlying columns of the conditions, never the aliases
     assert collector.columns == {
         "users": {"id", "status", "created_at", "name", "email"},
         "orders": {"user_id", "id", "total"},
@@ -944,16 +941,11 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
     collector = ConditionColumnCollector()
     collector(parsed)
 
-    # Should extract the underlying columns from aliases used in conditions
+    # Should extract the underlying columns of the conditions, never the aliases
     assert collector.condition_columns == {
         "users": {"id", "status", "created_at"},
         "orders": {"user_id", "id", "total"},
     }
-
-    # Verify aliases are recognized
-    assert "join_year" in collector.column_aliases
-    assert "order_count" in collector.column_aliases
-    assert "revenue" in collector.column_aliases
 
 
 @pytest.mark.asyncio

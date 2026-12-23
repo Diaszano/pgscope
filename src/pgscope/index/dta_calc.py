@@ -7,10 +7,10 @@ from typing import Any
 from typing import override
 
 import humanize
-from pglast.ast import ColumnRef
 from pglast.ast import JoinExpr
 from pglast.ast import Node
 from pglast.ast import SelectStmt
+from pglast.visitors import Skip
 
 from ..sql import ColumnCollector
 from ..sql import SafeSqlDriver
@@ -647,139 +647,20 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
 
 class ConditionColumnCollector(ColumnCollector):
-    """
-    A specialized version of ColumnCollector that only collects columns used in
-    WHERE, JOIN, HAVING conditions, and properly resolves column aliases.
-    """
+    """A ColumnCollector that keeps only the columns of the WHERE, JOIN, HAVING and ORDER BY clauses."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.condition_columns = {}  # Specifically for columns in conditions
-        self.in_condition = False  # Flag to track if we're inside a condition
+    clauses = frozenset({"whereClause", "havingClause", "sortClause"})
 
-    def __call__(self, node):
-        super().__call__(node)
-        return self.condition_columns
+    @property
+    def condition_columns(self) -> dict[str, set[str]]:
+        return self.columns
 
-    def visit_SelectStmt(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Visit a SelectStmt node but focus on condition-related clauses,
-        while still collecting column aliases.
-        """
-        if isinstance(node, SelectStmt):
-            self.inside_select = True
-            self.current_query_level += 1
-            query_level = self.current_query_level
-
-            # Store the context for this query
-            self.context_stack.append(self._scope(*(node.fromClause or ())))
-
-            # First pass: collect column aliases from targetList
-            if hasattr(node, "targetList") and node.targetList:
-                self.target_list = node.targetList
-                for target_entry in self.target_list:
-                    if hasattr(target_entry, "name") and target_entry.name:
-                        # This is a column alias
-                        col_alias = target_entry.name
-                        # Store the expression node for this alias
-                        if hasattr(target_entry, "val"):
-                            self.column_aliases[col_alias] = {
-                                "node": target_entry.val,
-                                "level": query_level,
-                            }
-
-            # Process WHERE clause
-            if node.whereClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                self(node.whereClause)
-                self.in_condition = in_condition_cache
-
-            # Process JOIN conditions in fromClause
-            if node.fromClause:
-                for item in node.fromClause:
-                    if isinstance(item, JoinExpr) and item.quals:
-                        in_condition_cache = self.in_condition
-                        self.in_condition = True
-                        self(item.quals)
-                        self.in_condition = in_condition_cache
-
-            # Process HAVING clause - may reference aliases
-            if node.havingClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                self._process_having_with_aliases(node.havingClause)
-                self.in_condition = in_condition_cache
-
-            # Process ORDER BY clause - also important for indexes
-            if hasattr(node, "sortClause") and node.sortClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                for sort_item in node.sortClause:
-                    self._process_node_with_aliases(sort_item.node)
-                self.in_condition = in_condition_cache
-
-            # # Process GROUP BY clause - can also benefit from indexes
-            # if hasattr(node, "groupClause") and node.groupClause:
-            #     in_condition_cache = self.in_condition
-            #     self.in_condition = True
-            #     for group_item in node.groupClause:
-            #         self._process_node_with_aliases(group_item)
-            #     self.in_condition = in_condition_cache
-
-            # Clean up the context stack
-            self.context_stack.pop()
-            self.inside_select = False
-            self.current_query_level -= 1
-
-    def _process_having_with_aliases(self, having_clause):
-        """Process HAVING clause with special handling for column aliases."""
-        self._process_node_with_aliases(having_clause)
-
-    def _process_node_with_aliases(self, node):
-        """Process a node, resolving any column aliases it contains."""
-        if node is None:
-            return
-
-        # If node is a column reference, it might be an alias
-        if isinstance(node, ColumnRef) and hasattr(node, "fields") and node.fields:
-            fields = [f.sval for f in node.fields if hasattr(f, "sval")] if node.fields else []
-            if len(fields) == 1:
-                col_name = fields[0]
-                # Check if this is a known alias
-                if col_name in self.column_aliases:
-                    # Process the original expression instead
-                    alias_info = self.column_aliases[col_name]
-                    if alias_info["level"] == self.current_query_level:
-                        self(alias_info["node"])
-                        return
-
-        # For non-alias nodes, process normally
-        self(node)
-
-    def visit_ColumnRef(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Process column references, but only if we're in a condition context.
-        Skip known column aliases but process their underlying expressions.
-        """
-        if not self.in_condition:
-            return  # Skip if not in a condition context
-
-        if not isinstance(node, ColumnRef) or not self.context_stack:
-            return
-
-        # Extract table and column names
-        fields = [f.sval for f in node.fields if hasattr(f, "sval")] if node.fields else []
-
-        # Check if this is a reference to a column alias
-        if len(fields) == 1 and fields[0] in self.column_aliases:
-            # Process the original expression node instead
-            alias_info = self.column_aliases[fields[0]]
-            if alias_info["level"] == self.current_query_level:
-                self.in_condition = True  # Ensure we collect from the aliased expression
-                self(alias_info["node"])
-            return
-
-        if fields:
-            for table in self._tables_of(fields):
-                self.condition_columns.setdefault(table, set()).add(sql_name(fields[-1]))
+    def visit_JoinExpr(self, ancestors: list[Node], node: JoinExpr) -> Any:  # noqa: N802
+        """Collect the JOIN condition, but not other expressions of the FROM clause."""
+        outer = self.collecting
+        self((node.larg, node.rarg))
+        self.collecting = True
+        if node.quals:
+            self(node.quals)
+        self.collecting = outer
+        return Skip

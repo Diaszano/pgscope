@@ -1,12 +1,17 @@
 # pyright: reportPrivateUsage=false
+from types import MethodType
+from typing import cast
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
 from pglast import parse_sql
+from pglast.ast import SelectStmt
 
+from pgscope.index.dta_calc import ConditionColumnCollector
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.security.errors import PublicToolError
+from pgscope.sql import ColumnCollector
 from pgscope.sql import SqlBindParams
 from pgscope.sql.bind_params import sql_literal
 from pgscope.sql.names import sql_name
@@ -214,3 +219,60 @@ async def test_text_that_changes_the_number_of_statements_is_refused(monkeypatch
 async def test_text_that_cannot_be_parsed_is_refused():
     with pytest.raises(PublicToolError, match="could not be parsed"):
         await params_with(None).replace_parameters("selec * from o where name = $1")
+
+
+def columns_of(query):
+    statement = cast(SelectStmt, parse_sql(query)[0].stmt)
+    return ColumnCollector()(statement), ConditionColumnCollector()(statement)
+
+
+@pytest.mark.parametrize(
+    ("query", "conditions"),
+    [
+        ("SELECT lower(name) AS name FROM people WHERE zip = 5 ORDER BY name", {"zip", "name"}),
+        ("SELECT zip AS zip FROM people WHERE zip = 5", {"zip"}),
+        ("SELECT city AS zip FROM people WHERE zip = 5", {"zip"}),  # WHERE reads the column, not the alias
+        ("SELECT city AS place FROM people ORDER BY place", {"city"}),
+        ("SELECT city AS zip FROM people ORDER BY zip", {"city"}),  # ORDER BY prefers the alias
+        ("SELECT city AS zip FROM people ORDER BY zip + 1", {"zip"}),  # but not inside an expression
+        ("SELECT city AS zip, count(*) FROM people GROUP BY zip", set()),  # GROUP BY is not a condition
+        ("SELECT city AS a, a AS b FROM people ORDER BY b", {"a"}),  # the aliased expression is not resolved again
+        ("SELECT 1 FROM people WHERE id = (SELECT max(id) FROM people WHERE a = 1) AND zip = 5", {"id", "a", "zip"}),
+    ],
+)
+async def test_select_aliases_follow_postgres(query, conditions):
+    assert columns_of(query)[1].get("people", set()) == conditions
+
+
+async def test_join_condition_never_reads_an_alias():
+    query = "SELECT a.x AS y FROM a JOIN b ON y = b.id"
+    assert columns_of(query)[1] == {"a": {"y"}, "b": {"y", "id"}}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM t WHERE " + " + ".join(["a"] * 200) + " = 5",
+        "SELECT * FROM t WHERE a = 5" + "".join(f" AND a IN (SELECT a FROM t WHERE a = {i}" for i in range(60)) + ")" * 60,
+        "SELECT * FROM t " + " ".join(f"JOIN t t{i} ON t{i}.a = t.a" for i in range(60)),
+    ],
+    ids=["operators", "subqueries", "joins"],
+)
+async def test_each_node_is_visited_once(query):
+    statement = cast(SelectStmt, parse_sql(query)[0].stmt)
+    for collector in (ColumnCollector(), ConditionColumnCollector()):
+        visit = collector.visit_ColumnRef
+        visits = 0
+
+        def counted(ancestors, node, visit=visit):
+            nonlocal visits
+            visits += 1
+            assert visits <= 400  # stop at once instead of running for hours
+            return visit(ancestors, node)
+
+        collector.visit_ColumnRef = MethodType(lambda _self, ancestors, node, counted=counted: counted(ancestors, node), collector)
+        assert collector(statement) == {"t": {"a"}}
+
+
+async def test_very_long_expression_is_not_an_error():
+    assert columns_of("SELECT * FROM t WHERE " + " + ".join(["a"] * 2000) + " = 5") == ({"t": {"a"}}, {"t": {"a"}})
