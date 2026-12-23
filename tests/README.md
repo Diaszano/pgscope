@@ -59,7 +59,7 @@ To run the performance benchmark suite:
 uv run --group dev pytest -q tests/performance --run-performance
 ```
 
-The performance suite benchmarks bounded memory usage during large result encoding, metrics overhead budgets, and concurrency admission fairness.
+The performance suite benchmarks bounded memory usage during large result encoding and concurrency admission fairness.
 
 ## HypoPG session baseline
 

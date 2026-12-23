@@ -1,10 +1,7 @@
-import time
 import tracemalloc
 
 import pytest
 
-from pgscope.observability.metrics import NoopMetrics
-from pgscope.observability.metrics import SimpleMetrics
 from pgscope.query_limits.results import BoundedQueryResult
 from pgscope.query_limits.results import encode_bounded_result
 
@@ -35,23 +32,3 @@ def test_large_result_memory_bound():
     top_stats = snapshot_after.compare_to(snapshot_before, "lineno")
     total_diff = sum(stat.size_diff for stat in top_stats)
     assert total_diff < 50 * 1024 * 1024
-
-
-@pytest.mark.performance
-def test_metrics_cost_budget():
-    """Capture overhead relative to disabled metrics and ensure minimal overhead."""
-    noop = NoopMetrics()
-    simple = SimpleMetrics(enabled=True)
-
-    start_noop = time.perf_counter()
-    for _ in range(5000):
-        noop.record_query(0.001, "success", "restricted")
-    time_noop = time.perf_counter() - start_noop
-
-    start_simple = time.perf_counter()
-    for _ in range(5000):
-        simple.record_query(0.001, "success", "restricted")
-    time_simple = time.perf_counter() - start_simple
-
-    # The simple in-memory metric sink should not add more than 50ms for 5000 operations
-    assert (time_simple - time_noop) < 0.1

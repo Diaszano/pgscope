@@ -94,6 +94,12 @@ async def settle() -> None:
 
 
 @pytest.mark.asyncio
+async def test_registry_takes_its_config_from_a_lone_catalog():
+    registry = DatabaseRegistry(DatabaseCatalog(make_config(), discover=AsyncMock(return_value=NAMES)))
+    assert [d.name for d in await registry.list_databases() if d.is_default] == ["app_testing"]
+
+
+@pytest.mark.asyncio
 async def test_first_use_opens_only_requested_pool():
     h = Harness()
     async with h.registry.acquire("app_testing") as pool_a:

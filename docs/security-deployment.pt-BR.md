@@ -62,7 +62,6 @@ Para grandes conjuntos de dados, os resultados são entregues em páginas limita
 Ao executar com transporte HTTP / SSE (`--transport=sse` ou `--transport=streamable-http`):
 - Execute atrás de um reverse proxy que faça a terminação de TLS (por exemplo, Nginx, Envoy, Cloudflare).
 - Imponha autenticação em todos os endpoints HTTP remotos. Ingress anônimo é estritamente proibido em produção.
-- Mantenha `DATABASE_METRICS_ENABLED=true` vinculado ao loopback ou a redes administrativas protegidas.
 
 ## 6. Segurança da Cadeia de Suprimentos e Integridade de Artefatos no GHCR
 

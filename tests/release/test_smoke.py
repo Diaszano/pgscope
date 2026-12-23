@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from pgscope.pagination.cursors import CursorState
 from pgscope.pagination.cursors import InMemoryCursorStore
+from pgscope.pagination.eligibility import PageableQuery
 from pgscope.server import mcp
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +43,17 @@ async def test_http_anonymous_denied():
 def test_example_pagination():
     """Verify end-to-end cursor issuance and single-use reservation lifecycle."""
     store = InMemoryCursorStore(ttl_seconds=300, max_active_cursors=50)
-    token = store.create(sql="SELECT id, name FROM users", order_by="id", database="app_development", principal="test_agent")
+    token = store.issue(
+        CursorState(
+            query=PageableQuery(sql="SELECT id, name FROM users", key_column="id"),
+            database="app_development",
+            mode="offset",
+            max_rows=1000,
+            timeout_seconds=30.0,
+            page_size=100,
+            principal="test_agent",
+        )
+    )
     assert token is not None
     assert len(token) > 20
 

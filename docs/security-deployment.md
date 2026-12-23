@@ -62,7 +62,6 @@ For large datasets, results are delivered in capped pages using the `fetch_query
 When running with HTTP / SSE transport (`--transport=sse` or `--transport=streamable-http`):
 - Run behind a TLS-terminating reverse proxy (e.g. Nginx, Envoy, Cloudflare).
 - Enforce authentication on all remote HTTP endpoints. Anonymous ingress is strictly prohibited in production.
-- Keep `DATABASE_METRICS_ENABLED=true` bound to loopback or protected administrative networks.
 
 ## 6. Supply Chain Security and GHCR Artifact Integrity
 

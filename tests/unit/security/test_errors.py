@@ -62,6 +62,19 @@ def test_logger_uses_allowlisted_fields_only(caplog):
     assert not caplog.records[0].exc_info
 
 
+def test_public_error_text_is_not_logged(caplog):
+    err = PublicToolError("DATABASE_UNAVAILABLE", "Connection refused to secret_db")
+    with caplog.at_level(logging.ERROR):
+        log_public_error(logging.getLogger("security-test"), "test_operation", err, request_id="req-999")
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.operation == "test_operation"
+    assert record.request_id == "req-999"
+    assert record.error_class == "PublicToolError"
+    assert "secret_db" not in str(record.__dict__)
+
+
 def test_public_tool_error_has_stable_text_contract():
     error = PublicToolError("INTERNAL_ERROR", "The operation failed.")
     assert str(error) == "The operation failed."

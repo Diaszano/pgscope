@@ -122,6 +122,14 @@ def test_loopback_allowed(host):
     validate_http_deployment("streamable-http", host, HttpAuthConfig.from_env({}))
 
 
+def test_deployment_allowed_for_stdio_and_authenticated_loopback(auth_env):
+    from pgscope.security.transport import HttpAuthConfig
+    from pgscope.security.transport import validate_http_deployment
+
+    validate_http_deployment("streamable-http", "127.0.0.1", HttpAuthConfig.from_env(auth_env))
+    validate_http_deployment("stdio", "localhost", HttpAuthConfig())
+
+
 @pytest.mark.parametrize(
     "key,value",
     [
