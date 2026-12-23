@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -73,9 +74,8 @@ func stopPostgres() {
 	if shared.containerID == "" {
 		return
 	}
-	out, err := exec.CommandContext(context.Background(), "docker", "rm", "-f", shared.containerID).CombinedOutput() //nolint:gosec // the id comes from docker run
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "removing container %s: %v\n%s", shared.containerID, err, out)
+	if _, err := docker("rm", "-f", shared.containerID); err != nil {
+		fmt.Fprintf(os.Stderr, "removing container %s: %v\n", shared.containerID, err)
 	}
 }
 
@@ -87,8 +87,17 @@ func randomHex() string {
 	return hex.EncodeToString(b)
 }
 
+// docker runs one docker command with a time bound and returns its stdout.
 func docker(args ...string) (string, error) {
-	out, err := exec.CommandContext(context.Background(), "docker", args...).CombinedOutput() //nolint:gosec // arguments are built by this file
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", args...).Output() //nolint:gosec // arguments are built by this file
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
+	}
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -97,18 +106,21 @@ func createPostgres() (*testServer, error) {
 	if image == "" {
 		image = "postgres-hypopg:16"
 	}
-	if out, err := docker("image", "inspect", image); err != nil {
-		return nil, fmt.Errorf("image %s not found (build it with scripts/ci/build_hypopg_image.sh 16): %w\n%s", image, err, out)
+	if _, err := docker("image", "inspect", image); err != nil {
+		return nil, fmt.Errorf("image %s not found (build it with scripts/ci/build_hypopg_image.sh 16): %w", image, err)
 	}
 	s := &testServer{host: "127.0.0.1", adminPassword: randomHex(), mcpPassword: randomHex()}
-	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD="+s.adminPassword, image)
+	// The server stops by itself after 15 minutes, so a panic or a go test
+	// timeout, which skip TestMain's cleanup, cannot leave it running.
+	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD="+s.adminPassword,
+		image, "timeout", "900", "docker-entrypoint.sh", "postgres")
 	if err != nil {
-		return nil, fmt.Errorf("docker run: %w\n%s", err, id)
+		return nil, fmt.Errorf("docker run: %w", err)
 	}
 	shared.containerID = id
 	mapped, err := docker("port", id, "5432/tcp")
 	if err != nil {
-		return nil, fmt.Errorf("docker port: %w\n%s", err, mapped)
+		return nil, fmt.Errorf("docker port: %w", err)
 	}
 	_, s.port, err = net.SplitHostPort(strings.Fields(mapped)[0])
 	if err != nil {
@@ -157,9 +169,10 @@ func prepare(ctx context.Context, s *testServer) error {
 	for _, name := range visibleDatabases {
 		stmts = append(stmts, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", name, mcpRole))
 	}
-	for _, q := range stmts {
+	for i, q := range stmts {
+		// The statements carry the role password, so only their position is reported.
 		if _, err := conn.Exec(ctx, q); err != nil {
-			return fmt.Errorf("%s: %w", q, err)
+			return fmt.Errorf("setup statement %d: %w", i, err)
 		}
 	}
 	var allowed bool

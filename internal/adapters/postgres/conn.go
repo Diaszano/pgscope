@@ -5,33 +5,85 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
+// libpqOption is a libpq connection keyword that pgx does not implement and
+// would otherwise send to the server as a startup parameter, together with the
+// environment variable libpq reads for it (pgx ignores those silently).
+// Values in accept are harmless and dropped; with dropAny every value is
+// dropped; any other value is refused.
+type libpqOption struct {
+	key, env string
+	dropAny  bool
+	accept   []string
+}
+
+// options is the single source for keywords and variables, so they cannot drift.
+func options() []libpqOption {
+	return []libpqOption{
+		// Transport tuning: dropping keeps the same target and security.
+		{key: "keepalives", dropAny: true},
+		{key: "keepalives_idle", dropAny: true},
+		{key: "keepalives_interval", dropAny: true},
+		{key: "keepalives_count", dropAny: true},
+		{key: "tcp_user_timeout", dropAny: true},
+		{key: "sslcompression", dropAny: true},
+		{key: "load_balance_hosts", dropAny: true},
+		{key: "fallback_application_name", dropAny: true},
+		{key: "gsslib", dropAny: true},
+		{key: "gssdelegation", dropAny: true},
+		// pgx never uses GSS encryption, so only the values that do not demand it are harmless.
+		{key: "gssencmode", env: "PGGSSENCMODE", accept: []string{"disable", "prefer"}},
+		// TLSv1.2 is both libpq's default and Go's.
+		{key: "ssl_min_protocol_version", env: "PGSSLMINPROTOCOLVERSION", accept: []string{"TLSv1.2"}},
+		// Ignoring any of these would weaken TLS or authentication, or change the target.
+		{key: "ssl_max_protocol_version", env: "PGSSLMAXPROTOCOLVERSION"},
+		{key: "sslcrl", env: "PGSSLCRL"},
+		{key: "sslcrldir", env: "PGSSLCRLDIR"},
+		{key: "sslkeylogfile"},
+		{key: "requirepeer", env: "PGREQUIREPEER"},
+		{key: "hostaddr", env: "PGHOSTADDR"},
+		{key: "requiressl", env: "PGREQUIRESSL"},
+		{key: "scram_client_key"},
+		{key: "scram_server_key"},
+		{key: "oauth_issuer"},
+		{key: "oauth_client_id"},
+		{key: "oauth_client_secret"},
+		{key: "oauth_scope"},
+	}
+}
+
+func (o libpqOption) accepts(value string) bool {
+	if o.dropAny {
+		return true
+	}
+	for _, a := range o.accept {
+		if value == a {
+			return true
+		}
+	}
+	return false
+}
+
+func unsupported(name string) error {
+	return fmt.Errorf("connection option %s is not supported", name)
+}
+
+// settingName is the shape of a PostgreSQL server setting name. Anything else
+// in RuntimeParams means pgx read something that is not a keyword/value pair
+// (for example a malformed URI) as a parameter name.
+var settingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$`)
+
 // ParseURI turns DATABASE_URI, in URL or keyword/value form, into a pgx
-// configuration. Any failure returns the same fixed message: pgx and libpq
-// errors can quote the password.
+// configuration. Any failure to parse returns the same fixed message: pgx and
+// libpq errors can quote the password.
 func ParseURI(uri string) (*pgx.ConnConfig, error) {
 	invalid := errors.New("DATABASE_URI is not a valid PostgreSQL connection URI")
-	// libpq keywords that pgx has no concept of and would send to the server as
-	// startup parameters, which the server rejects. They only tune the transport,
-	// so dropping them keeps the same target and the same security.
-	dropped := []string{
-		"gssencmode", "gsslib", "gssdelegation",
-		"keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout",
-		"sslcompression", "load_balance_hosts", "fallback_application_name",
-	}
-
-	// libpq keywords that pgx does not implement and that, if ignored, would
-	// weaken TLS or authentication or change the target host.
-	refused := []string{
-		"sslcrl", "sslcrldir", "requirepeer", "hostaddr", "requiressl",
-		"ssl_min_protocol_version", "ssl_max_protocol_version",
-		"oauth_issuer", "oauth_client_id", "oauth_client_secret", "oauth_scope",
-	}
-
 	// pgx would fall back to defaults for an empty string.
 	if strings.TrimSpace(uri) == "" {
 		return nil, invalid
@@ -40,16 +92,25 @@ func ParseURI(uri string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, invalid
 	}
-	for _, key := range refused {
-		if _, ok := cfg.RuntimeParams[key]; ok {
-			return nil, fmt.Errorf("connection option %s is not supported: ignoring it would weaken the connection", key)
+	for key := range cfg.RuntimeParams {
+		if !settingName.MatchString(key) {
+			return nil, invalid
 		}
 	}
-	for _, key := range dropped {
-		delete(cfg.RuntimeParams, key)
+	for _, o := range options() {
+		if value, ok := cfg.RuntimeParams[o.key]; ok {
+			if !o.accepts(value) {
+				return nil, unsupported(o.key)
+			}
+			delete(cfg.RuntimeParams, o.key)
+		}
+		if value := os.Getenv(o.env); o.env != "" && value != "" && !o.accepts(value) {
+			return nil, unsupported(o.env)
+		}
 	}
 	return cfg, nil
 }
 
-// DatabaseName returns the database named by the URI, or "" when it names none.
+// DatabaseName returns the database the connection names, from the URI or
+// PGDATABASE, or "" when neither names one.
 func DatabaseName(c *pgx.ConnConfig) string { return c.Database }

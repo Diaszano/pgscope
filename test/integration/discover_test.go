@@ -32,17 +32,14 @@ func TestDiscoverReturnsOnlyConnectableDatabases(t *testing.T) {
 	}
 }
 
-func TestDiscoverClosesItsConnection(t *testing.T) {
-	s := startPostgres(t)
-	if _, err := discover(t, s.mcpURI("postgres", "sslmode=disable")); err != nil {
-		t.Fatal(err)
-	}
+// waitNoMCPConnections waits for the server to notice closed sockets.
+func waitNoMCPConnections(t *testing.T, s *testServer) {
+	t.Helper()
 	admin, err := s.admin(t.Context(), "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer admin.Close(context.Background()) //nolint:errcheck // test cleanup
-	// The server notices the closed socket asynchronously.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var n int
@@ -57,6 +54,14 @@ func TestDiscoverClosesItsConnection(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func TestDiscoverClosesItsConnection(t *testing.T) {
+	s := startPostgres(t)
+	if _, err := discover(t, s.mcpURI("postgres", "sslmode=disable")); err != nil {
+		t.Fatal(err)
+	}
+	waitNoMCPConnections(t, s)
 }
 
 func TestLibpqOnlyOptionsStillConnect(t *testing.T) {
@@ -77,4 +82,47 @@ func TestDiscoverObeysItsContext(t *testing.T) {
 	if _, err := postgres.NewDiscovery(cfg).Discover(ctx); err == nil {
 		t.Error("Discover with a cancelled context succeeded")
 	}
+}
+
+// With pg_database locked by another session the server never answers; the
+// context must still end the call and the connection must still be closed.
+func TestDiscoverObeysItsContextWhileTheServerBlocks(t *testing.T) {
+	s := startPostgres(t)
+	locker, err := s.admin(t.Context(), "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Close(context.Background()) //nolint:errcheck // test cleanup
+	if _, err := locker.Exec(t.Context(), "BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := postgres.ParseURI(s.mcpURI("postgres", "sslmode=disable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := postgres.NewDiscovery(cfg).Discover(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Discover returned while the catalog was locked: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Discover succeeded after cancellation")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Discover ignored its context")
+	}
+	if _, err := locker.Exec(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	waitNoMCPConnections(t, s)
 }
