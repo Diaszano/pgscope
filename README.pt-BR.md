@@ -666,8 +666,11 @@ Nossa implementação é mais próxima do [Anytime Algorithm](https://www.micros
 Em comparação com o [Dexter](https://github.com/ankane/dexter/), uma ferramenta de indexação automática para Postgres, pesquisamos um espaço maior e usamos heurísticas diferentes.
 Isso nos permite gerar soluções melhores ao custo de um tempo de execução maior.
 
-Também mostramos o trabalho feito em cada rodada da busca, incluindo uma comparação dos planos de consulta antes e depois da adição de cada índice.
-Isso dá ao LLM contexto adicional que ele pode usar ao responder às recomendações de indexação.
+A resposta compara os planos de consulta antes e depois dos índices recomendados, o que dá ao LLM contexto adicional ao responder às recomendações.
+Para receber também o trabalho feito em cada rodada da busca, defina a variável de ambiente `PGSCOPE_INCLUDE_LANGFUSE_TRACE=true`. Ela vem desativada por padrão porque o rastro é longo.
+
+Consultas que o PostgreSQL não consegue planejar não interrompem a análise. Elas são listadas em `skipped_queries`, cada uma com o início do texto da consulta e o motivo.
+Se nenhuma das consultas puder ser planejada, a ferramenta retorna um erro com o primeiro motivo.
 
 ### Saúde do banco de dados
 

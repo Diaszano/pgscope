@@ -293,12 +293,9 @@ class IndexTuningBase(ABC):
                 recommendations: tuple[set[IndexRecommendation], float] = await self._generate_recommendations(query_weights)
                 session.recommendations = await self._format_recommendations(query_weights, recommendations)
 
-        except BaseException as e:
+        except BaseException:
             failed = True
-            if not isinstance(e, Exception) or isinstance(e, PublicToolError):
-                raise
-            log_public_error(logger, "analyze_workload", e)
-            session.error = to_public_error(e).message
+            raise
         finally:
             if hypopg_ready:
                 cleanup = asyncio.create_task(self._reset_hypopg(failed))

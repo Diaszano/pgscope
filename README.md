@@ -656,8 +656,11 @@ Our implementation is most closely related to the [Anytime Algorithm](https://ww
 Compared to [Dexter](https://github.com/ankane/dexter/), an automatic indexing tool for Postgres, we search a larger space and use different heuristics.
 This allows us to generate better solutions at the cost of longer runtime.
 
-We also show the work done in each round of the search, including a comparison of the query plans before and after the addition of each index.
-This give the LLM additional context that it can use when responding to the indexing recommendations.
+The response compares the query plans before and after the recommended indexes, which gives the LLM additional context when responding to the recommendations.
+To also receive the work done in each round of the search, set the environment variable `PGSCOPE_INCLUDE_LANGFUSE_TRACE=true`. It is off by default because the trace is long.
+
+Queries that PostgreSQL cannot plan do not stop the analysis. They are listed in `skipped_queries`, each with the start of the query text and the reason.
+If none of the queries can be planned, the tool returns an error with the first reason.
 
 ### Database Health
 

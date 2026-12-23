@@ -36,7 +36,8 @@ CREATE TABLE tokens AS
 CREATE TABLE "Odd""; Schema"."it's; a\\ ""table" AS SELECT i AS "x'); DROP TABLE items; --" FROM generate_series(1, 20000) i;
 CREATE INDEX items_email_deleted ON items (email_id) WHERE deleted;
 GRANT USAGE ON SCHEMA sales, "Odd""; Schema" TO mcp_test_role;
-GRANT SELECT ON ALL TABLES IN SCHEMA public, sales, "Odd""; Schema" TO mcp_test_role;
+GRANT SELECT ON ALL TABLES IN SCHEMA sales, "Odd""; Schema" TO mcp_test_role;
+GRANT SELECT ON public.orders, "Users", items, people, cities, tokens TO mcp_test_role;
 ANALYZE;
 """
 

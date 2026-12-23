@@ -249,9 +249,8 @@ async def test_error_handling(async_sql_driver, create_dta):
     # Test HypoPG setup failure
     async_sql_driver.execute_query = AsyncMock(side_effect=RuntimeError("HypoPG not available"))
     dta = create_dta
-    session = await dta.analyze_workload(min_calls=50, min_avg_time_ms=5.0)
-    assert session.error == "The operation failed."
-    assert "HypoPG not available" not in session.error
+    with pytest.raises(RuntimeError, match="HypoPG not available"):
+        await dta.analyze_workload(min_calls=50, min_avg_time_ms=5.0)
 
     # Test invalid query handling
     async_sql_driver.execute_query = AsyncMock(return_value=None)
