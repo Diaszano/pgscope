@@ -6,6 +6,7 @@ import pytest
 from pglast import parse_sql
 
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
+from pgscope.security.errors import PublicToolError
 from pgscope.sql import SqlBindParams
 from pgscope.sql.bind_params import sql_literal
 from pgscope.sql.names import sql_name
@@ -163,3 +164,53 @@ async def test_column_statistics_query_quotes_hostile_names():
     await SqlBindParams(driver)._get_column_statistics(sql_name("public", name), sql_name(name))
     statements = parse_sql(driver.execute_query.call_args.args[0])
     assert len(statements) == 1
+
+
+FAKE_PARAMETERS = [
+    "'limit $1 offset $1 interval $1 x = $1'",
+    "E'it\\'s (name = $1) between $1 and $1'",
+    "$q$ name = $1 between $1 and $1 $q$",
+    '"name = $1"',
+    "7 -- limit $1 name = $1\n",
+    "7 /* interval $1 /* name between $1 and $1 */ */",
+]
+
+
+@pytest.mark.parametrize("fake", FAKE_PARAMETERS, ids=["string", "escape", "dollar", "identifier", "line-comment", "block-comment"])
+@pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("name = $1", "name = '; DROP TABLE o; --'"),
+        ("name between $1 and $2", "name between '; DROP TABLE o; --' and '; DROP TABLE o; --'"),
+        ("name like $1", "name like '%test%'"),
+        ("lower(name) = $1", "lower(name) = 44"),
+        ("d > now() - interval $1", "d > now() - interval '2 days'"),
+        ("true limit $1 offset $2", "true limit 100 offset 0"),
+    ],
+)
+async def test_only_real_parameters_are_replaced(fake, clause, expected):
+    params = params_with({"data_type": "text", "common_vals": ["; DROP TABLE o; --"], "common_freqs": [1.0]})
+    # The text before the parameter is not ASCII, so byte and character offsets differ
+    query = "select 'ação 😀', {} from o where {}"
+    assert await params.replace_parameters(query.format(fake, clause)) == query.format(fake, expected)
+    assert await params.replace_parameters(f"select {fake}") == f"select {fake}"
+
+
+@pytest.mark.parametrize("fake", FAKE_PARAMETERS)
+async def test_generic_replacement_ignores_fake_parameters(fake):
+    query = "update o set a = {} where n between $1 and $2 and id = $3 and name like $4 and v > $5"
+    expected = "update o set a = {} where n between 10 and 100 and id = 46 and name like '%' and v > 'sample_value'"
+    assert await params_with(None).replace_parameters(query.format(fake)) == expected.format(fake)
+
+
+async def test_text_that_changes_the_number_of_statements_is_refused(monkeypatch):
+    monkeypatch.setattr("pgscope.sql.bind_params.sql_literal", lambda value: f"'{value}'")  # a value that is not escaped
+    params = params_with({"data_type": "text", "common_vals": ["'; DROP TABLE o; --"]})
+    with pytest.raises(PublicToolError) as refused:
+        await params.replace_parameters("select * from o where name = $1")
+    assert refused.value.code == "SQL_VALIDATION_FAILED"
+
+
+async def test_text_that_cannot_be_parsed_is_refused():
+    with pytest.raises(PublicToolError, match="could not be parsed"):
+        await params_with(None).replace_parameters("selec * from o where name = $1")

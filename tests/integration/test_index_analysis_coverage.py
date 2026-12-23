@@ -225,3 +225,29 @@ async def test_table_never_analyzed_has_no_negative_size(any_mode, unrestricted_
             assert result["recommendations"][0]["index_estimated_size"] == "0 Bytes"
         finally:
             conn.execute("DROP TABLE IF EXISTS fresh")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "note LIKE '%(name = $1)%'",
+        "note LIKE '%(name = $1)%' AND name = $1",
+        "note LIKE '%(name = $2)%' AND name BETWEEN $1 AND $2",
+        "note LIKE E'\\'(name = $1)' AND name LIKE $1",
+        "note LIKE $q$(name = $1)$q$ AND lower(name) = $1 LIMIT $2",
+        "note LIKE '%' /* (name = $1) */ AND name = $1 -- (name = $1)",
+    ],
+)
+async def test_stored_value_never_runs_as_sql(any_mode, unrestricted_tools, condition):
+    with unrestricted_tools.admin("app_development") as conn:
+        try:
+            conn.execute("CREATE TABLE victim (id int); CREATE TABLE evil (id int, name text, note text)")
+            conn.execute("ALTER TABLE victim OWNER TO mcp_test_role; ALTER TABLE evil OWNER TO mcp_test_role")
+            conn.execute("INSERT INTO evil SELECT i, '; DROP TABLE victim; --', 'x' FROM generate_series(1, 100) i; ANALYZE evil")
+            query = f"SELECT id, name FROM evil WHERE {condition}"
+            await app.explain_query(query, analyze=False, hypothetical_indexes=[])
+            await app.explain_query(query, analyze=False, hypothetical_indexes=[{"table": "evil", "columns": ["id"]}])
+            await app.analyze_query_indexes([query])
+            assert conn.execute("SELECT to_regclass('victim') IS NOT NULL").fetchone() == (True,)
+        finally:
+            conn.execute("DROP TABLE IF EXISTS victim, evil")

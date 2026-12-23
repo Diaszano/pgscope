@@ -14,8 +14,11 @@ from pglast.ast import RangeVar
 from pglast.ast import SelectStmt
 from pglast.ast import SortBy
 from pglast.ast import SortGroupClause
+from pglast.parser import ParseError
+from pglast.parser import scan
 from pglast.visitors import Visitor
 
+from ..security.errors import PublicToolError
 from ..security.errors import log_public_error
 from .names import raw_name
 from .names import sql_name
@@ -26,6 +29,35 @@ logger = logging.getLogger(__name__)
 
 _IDENTIFIER = r'(?:\w+|"(?:[^"]|"")+")'
 _NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision"}
+
+# Parameters whose value depends only on the keyword before them
+_KEYWORD_VALUES = {"LIMIT": "100", "OFFSET": "0", "INTERVAL": "'2 days'"}
+
+
+def find_parameters(query: str) -> list[tuple[int, int, str]]:
+    """Start, end and previous token of each real parameter: "$1" inside a string, a quoted name or a comment is only text."""
+    parameters = []
+    previous = ""
+    for token in scan(query):
+        if token.name == "PARAM":
+            parameters.append((token.start, token.end + 1, previous))
+        if not token.name.endswith("COMMENT"):
+            previous = token.name
+    return parameters
+
+
+def _insert_literals(query: str, literals: list[tuple[int, int, str]]) -> str:
+    """Put each literal in its position, and refuse a text that is no longer the same statements."""
+    result = query
+    for start, end, literal in reversed(literals):
+        result = result[:start] + literal + result[end:]
+    try:
+        same = len(parse_sql(result)) == len(parse_sql(query))
+    except ParseError as e:
+        raise PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.") from e
+    if not same:
+        raise PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement changed when its parameters were replaced.")
+    return result
 
 
 def sql_literal(value: Any) -> str:
@@ -315,43 +347,21 @@ class SqlBindParams:
         have been replaced with $1, $2, etc.
         """
         try:
-            modified_query = query
-            # Find all parameter placeholders
-            param_matches = list(re.finditer(r"\$\d+", query))
-            if not param_matches:
+            parameters = find_parameters(query)
+            if not parameters:
                 logger.debug("No bind parameters found in query")
                 return query
 
-            # Handle common special cases in a specific order to prevent incorrect replacements
-
-            # 1. Handle LIMIT clauses - these should always be replaced with integers
-            limit_pattern = re.compile(r"limit\s+\$(\d+)", re.IGNORECASE)
-            modified_query = limit_pattern.sub(r"limit 100", modified_query)
-
-            # 2. Handle static INTERVAL expressions
-            interval_pattern = re.compile(r"interval\s+'(\d+)\s+([a-z]+)'", re.IGNORECASE)
-            modified_query = interval_pattern.sub(lambda m: f"interval '2 {m.group(2)}'", modified_query)
-
-            # 3. Handle parameterized INTERVAL expressions (INTERVAL $1)
-            param_interval_pattern = re.compile(r"interval\s+\$(\d+)", re.IGNORECASE)
-            modified_query = param_interval_pattern.sub("interval '2 days'", modified_query)
-
-            # 4. Handle OFFSET clauses - similar to LIMIT
-            offset_pattern = re.compile(r"offset\s+\$(\d+)", re.IGNORECASE)
-            modified_query = offset_pattern.sub(r"offset 0", modified_query)
-
-            # Find all remaining parameter placeholders
-            param_matches = list(re.finditer(r"\$(\d+)", modified_query))
-            if not param_matches:
-                return modified_query
-
             table_columns = self.extract_columns(query)
-            # Parameter number -> literal. Kept apart from the query text, so a "$1" inside a sampled value is never replaced.
+            # Parameter number -> literal
             bounds: dict[str, str] = {}
 
             # Then, handle BETWEEN clauses as special cases
             between_pattern = re.compile(rf"((?:{_IDENTIFIER}\.)*{_IDENTIFIER})\s+between\s+\$(\d+)\s+and\s+\$(\d+)", re.IGNORECASE)
+            starts = {start for start, _, _ in parameters}
             for match in between_pattern.finditer(query):
+                if match.start(2) - 1 not in starts:
+                    continue  # text inside a string or a comment
                 column_ref, param1, param2 = match.groups()
                 # As PostgreSQL does, fold only the names without quotes
                 parts = [raw_name(part) if part.startswith('"') else part.lower() for part in re.findall(_IDENTIFIER, column_ref)]
@@ -376,37 +386,35 @@ class SqlBindParams:
                 bounds[param2] = sql_literal(upper_bound)
 
             if not table_columns:
-                return self._replace_parameters_generic(re.sub(r"\$(\d+)", lambda m: bounds.get(m[1], m[0]), modified_query))
+                return self._replace_parameters_generic(query, bounds)
 
-            # Process each parameter from the last to the first, so earlier positions stay valid
-            for match in reversed(param_matches):
-                param_position = match.start()
-                if match[1] in bounds:
-                    modified_query = modified_query[:param_position] + bounds[match[1]] + modified_query[match.end() :]
+            literals = []
+            for start, end, previous in parameters:
+                number = query[start + 1 : end]
+                if previous in _KEYWORD_VALUES or number in bounds:
+                    literals.append((start, end, _KEYWORD_VALUES.get(previous) or bounds[number]))
                     continue
 
                 # Extract a narrower context
-                clause_starts = [m.start() for m in re.finditer(r"\s(?:where|and|or)\s|[,(]", modified_query[:param_position], re.IGNORECASE)]
-                clause_start = clause_starts[-1] if clause_starts else max(0, param_position - 100)
-
-                preceding_text = modified_query[clause_start : param_position + 2]
+                clause_starts = [m.start() for m in re.finditer(r"\s(?:where|and|or)\s|[,(]", query[:start], re.IGNORECASE)]
+                clause_start = clause_starts[-1] if clause_starts else max(0, start - 100)
+                preceding_text = query[clause_start:end]
 
                 # Try to identify which column this parameter belongs to
                 column_info = self._identify_parameter_column(preceding_text, table_columns)
+                stats = None
                 if column_info:
                     table_name, column_name = column_info
                     others = [tbl for tbl, cols in table_columns.items() if tbl != table_name and column_name in cols]
                     stats = await self._first_column_statistics([table_name, *others], column_name)
-                    if stats:
-                        replacement = self._get_replacement_value(stats, preceding_text)
-                    else:
-                        replacement = self._get_generic_replacement(preceding_text)
-                else:
-                    replacement = self._get_generic_replacement(preceding_text)
+                literal = self._get_replacement_value(stats, preceding_text) if stats else self._get_generic_replacement(preceding_text)
+                literals.append((start, end, literal))
 
-                modified_query = modified_query[: match.start()] + replacement + modified_query[match.end() :]
-
-            return modified_query
+            return _insert_literals(query, literals)
+        except PublicToolError:
+            raise
+        except ParseError as e:
+            raise PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.") from e
         except Exception as e:
             raise ValueError("Error replacing parameters") from e
 
@@ -729,69 +737,48 @@ class SqlBindParams:
         # Default to string
         return "'sample_value'"
 
-    def _replace_parameters_generic(self, query: str) -> str:
+    def _replace_parameters_generic(self, query: str, bounds: dict[str, str] | None = None) -> str:
         """Fallback generic parameter replacement when catalog lookup fails."""
-        try:
-            modified_query = query
+        literals = []
+        for start, end, previous in find_parameters(query):
+            literal = _KEYWORD_VALUES.get(previous) or (bounds or {}).get(query[start + 1 : end])
+            literals.append((start, end, literal or self._guess_literal(query[:start], query[end:])))
+        return _insert_literals(query, literals)
 
-            # Replace string parameters
-            modified_query = re.sub(r"(like) \$\d+", r"\1 '%'", modified_query, flags=re.IGNORECASE)
+    def _guess_literal(self, before: str, after: str) -> str:
+        """Guess a value from the text around a parameter."""
+        if re.search(r"like\s+$", before, re.IGNORECASE):
+            return "'%'"
+        if compared := re.search(r"(\w+)\s*[=<>]\s*$", before):
+            return self._guess_literal_by_name(compared[1].lower())
+        if re.search(r"\d+ and $", before, re.IGNORECASE):
+            return "100"
+        if re.match(r" and \d+", after, re.IGNORECASE):
+            return "1"
+        if operator := re.search(r"[=<>]\s*$", before):
+            return {"=": "45", "<": "100", ">": "1"}[operator[0].strip()]
+        return "'sample_value'"
 
-            # Context-aware replacements
-            modified_query = re.sub(
-                r"(\w+)\s*=\s*\$\d+",
-                lambda m: self._context_replace(m, "="),
-                modified_query,
-            )
-            modified_query = re.sub(
-                r"(\w+)\s*<\s*\$\d+",
-                lambda m: self._context_replace(m, "<"),
-                modified_query,
-            )
-            modified_query = re.sub(
-                r"(\w+)\s*>\s*\$\d+",
-                lambda m: self._context_replace(m, ">"),
-                modified_query,
-            )
-
-            # Replace numeric parameters in inequalities
-            modified_query = re.sub(r"(\d+ and) \$\d+", r"\1 100", modified_query, flags=re.IGNORECASE)
-            modified_query = re.sub(r"\$\d+ (and \d+)", r"1 \1", modified_query, flags=re.IGNORECASE)
-            modified_query = re.sub(r">\s*\$\d+", "> 1", modified_query)
-            modified_query = re.sub(r"<\s*\$\d+", "< 100", modified_query)
-            modified_query = re.sub(r"=\s*\$\d+\b", "= 45", modified_query)
-
-            # For any remaining parameters, use a generic replacement
-            modified_query = re.sub(r"\$\d+", "'sample_value'", modified_query)
-
-            return modified_query
-        except Exception as e:
-            log_public_error(logger, "replace_generic_parameters", e)
-            return query
-
-    def _context_replace(self, match, op: str):
-        """Replace parameters based on column name context."""
-        column = match.group(1)
-        col_name = column.lower()
-
+    def _guess_literal_by_name(self, col_name: str) -> str:
+        """Guess a value from the name of the column."""
         # ID-like columns (numeric)
-        if col_name.endswith("id") or col_name.endswith("_id") or col_name == "id":
-            return f"{column} {op} 46"
+        if col_name.endswith("id"):
+            return "46"
 
         # Date/time columns
         if any(word in col_name for word in ["date", "time", "created", "updated"]):
-            return f"{column} {op} '2023-01-01'"
+            return "'2023-01-01'"
 
         # Numeric-looking columns
         if any(word in col_name for word in ["amount", "price", "cost", "count", "num", "qty"]):
-            return f"{column} {op} 46.5"
+            return "46.5"
 
         # Status-like columns (likely string enums)
         if "status" in col_name or "type" in col_name or "state" in col_name:
-            return f"{column} {op} 'active'"
+            return "'active'"
 
         # Default to string for other columns
-        return f"{column} {op} 'sample_value'"
+        return "'sample_value'"
 
     def extract_columns(self, query: str) -> dict[str, set[str]]:
         """Extract columns from a query using improved visitors."""

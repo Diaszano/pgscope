@@ -7,6 +7,8 @@ import re
 from typing import TYPE_CHECKING
 from typing import Any
 
+from pglast.parser import ParseError
+
 from ..artifacts import ErrorResult
 from ..artifacts import ExplainPlanArtifact
 from ..security.errors import log_public_error
@@ -15,6 +17,7 @@ from ..sql import IndexDefinition
 from ..sql import SafeSqlDriver
 from ..sql import SqlBindParams
 from ..sql import check_postgres_version_requirement
+from ..sql.bind_params import find_parameters
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +148,10 @@ class ExplainPlanTool:
 
     def _has_bind_variables(self, query: str) -> bool:
         """Check if a query contains bind variables ($1, $2, etc)."""
-        return bool(re.search(r"\$\d+", query))
+        try:
+            return bool(find_parameters(query))
+        except ParseError:
+            return False  # nothing is replaced: PostgreSQL gets the text as it is and reports the error
 
     def _has_like_expressions(self, query: str) -> bool:
         """Check if a query contains LIKE expressions, which don't work with GENERIC_PLAN."""
