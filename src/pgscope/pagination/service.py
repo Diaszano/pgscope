@@ -173,10 +173,18 @@ class PaginationService:
         next_state = None
         result.text = text
         if continuing:
+            last_key = result.rows[-1][state.query.key_column] if state.mode == "keyset" else None
+            # Keyset columns are NOT NULL, so None is a sanitized NaN or infinity; as last_key it would restart at the first page.
+            if state.mode == "keyset" and last_key is None:
+                raise PublicToolError(
+                    "PAGINATION_NOT_SUPPORTED",
+                    "Keyset pagination cannot continue after an ordering key that is NaN or Infinity. "
+                    "Use offset pagination, or filter out the non-finite values.",
+                )
             next_state = replace(
                 state,
                 total_returned_rows=result.total_returned_rows,
                 offset=state.offset + result.returned_rows,
-                last_key=result.rows[-1][state.query.key_column] if state.mode == "keyset" else None,
+                last_key=last_key,
             )
         return result, next_state
