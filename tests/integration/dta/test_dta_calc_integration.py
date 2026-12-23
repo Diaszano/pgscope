@@ -1135,7 +1135,6 @@ async def test_pareto_optimization_basic(db_connection, create_dta):
 
         # Try running DTA with clear settings
         dta.min_time_improvement = 0.01  # Use minimal threshold
-        dta.pareto_alpha = 1.5  # Balanced setting
 
         # Run with relaxed thresholds
         session = await dta.analyze_workload(
@@ -1144,11 +1143,7 @@ async def test_pareto_optimization_basic(db_connection, create_dta):
             min_avg_time_ms=0.01,  # Very low threshold to ensure queries are considered
         )
 
-        # Just verify that we get some recommendations
-        if len(session.recommendations) == 0:
-            logger.warning("No recommendations produced, but continuing")
-            pytest.skip("No recommendations produced - skipping validation")
-            return
+        assert session.recommendations
 
         logger.info(f"Number of recommendations: {len(session.recommendations)}")
 

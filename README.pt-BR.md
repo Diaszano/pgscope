@@ -659,8 +659,8 @@ A geração de sugestões de índices no pgscope ocorre em várias etapas:
     No entanto, existe uma abordagem mais simples e mais prática: olhar as mudanças em termos relativos.
     A maioria das pessoas concordaria que uma melhoria de desempenho de 100x vale a pena, mesmo que o custo de armazenamento seja 2x.
     Em nossa implementação, usamos um parâmetro configurável para definir esse limite.
-    Por padrão, exigimos que a mudança no log (base 10) da melhoria de desempenho seja 2x a diferença no log do custo de espaço.
-    Isso equivale a permitir, no máximo, um aumento de 10x no espaço para uma melhoria de desempenho de 100x.
+    Por padrão, exigimos que a mudança no log da melhoria de desempenho seja maior que a diferença no log do custo de espaço.
+    Isso equivale a permitir, no máximo, um aumento de 10x no espaço para uma melhoria de desempenho de 10x.
 
 Nossa implementação é mais próxima do [Anytime Algorithm](https://www.microsoft.com/en-us/research/wp-content/uploads/2020/06/Anytime-Algorithm-of-Database-Tuning-Advisor-for-Microsoft-SQL-Server.pdf) encontrado no Microsoft SQL Server.
 Em comparação com o [Dexter](https://github.com/ankane/dexter/), uma ferramenta de indexação automática para Postgres, pesquisamos um espaço maior e usamos heurísticas diferentes.

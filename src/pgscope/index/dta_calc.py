@@ -40,7 +40,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         max_index_width: int = 3,
         min_column_usage: int = 1,  # skip columns used in fewer than this many queries
         seed_columns_count: int = 3,  # how many single-col seeds to pick
-        pareto_alpha: float = 2.0,
+        pareto_alpha: float = 1.0,
         min_time_improvement: float = 0.1,
         progress: Callable[[float, float | None, str], Awaitable[None]] | None = None,
     ):
@@ -51,7 +51,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         :param max_index_width: Maximum columns in an index
         :param min_column_usage: skip columns that appear in fewer than X queries
         :param seed_columns_count: how many top single-column indexes to pick as seeds
-        :param pareto_alpha: stop when relative improvement falls below this threshold
+        :param pareto_alpha: weight of the space; with 1, twice the space must at least halve the cost
         :param min_time_improvement: stop when relative improvement falls below this threshold
         :param progress: optional async callback(progress, total, message) for the caller's progress display
         """
@@ -220,7 +220,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         - Cost: Size of base relation plus size of indexes (in bytes)
         - Benefit: Inverse of query execution time (1/time)
         - Objective function: log(time) + alpha * log(space)
-        - We want to minimize this function, with alpha=2 for 2x emphasis on performance
+        - We want to minimize this function: a larger alpha accepts fewer and smaller indexes
         - Primary stopping criterion: minimum relative time improvement threshold
         """
         import math
