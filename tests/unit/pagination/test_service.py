@@ -104,7 +104,7 @@ async def test_failed_page_does_not_advance_cursor(failure):
     if failure == "timeout":
         driver.failure = PublicToolError("QUERY_TIMEOUT", "Timed out")
     else:
-        driver.rows[100]["payload"] = object()
+        driver.rows[100]["payload"] = {(1, 2): 1}
     with pytest.raises(PublicToolError) as error:
         await service.next_page(first.next_cursor, None, None)
     assert error.value.code == ("QUERY_TIMEOUT" if failure == "timeout" else "RESULT_TOO_LARGE")

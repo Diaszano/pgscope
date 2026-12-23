@@ -193,3 +193,24 @@ async def test_failed_continuation_preserves_unconsumed_cursor(pagination_env):
         await env.service.next_page(first.next_cursor, None, "alice")
     assert replay.value.code == "CURSOR_INVALID"
     env.assert_idle()
+
+
+async def test_keyset_pages_over_uuid_key(pagination_env):
+    env = pagination_env
+    ids = [f"00000000-0000-0000-0000-00000000000{i}" for i in range(1, 6)]
+    with env.pg.admin("app_testing") as conn:
+        conn.execute("CREATE TABLE pagination_e2e_uuid (id uuid PRIMARY KEY)")
+        conn.execute("INSERT INTO pagination_e2e_uuid SELECT unnest(%s::uuid[])", (ids,))
+        conn.execute(sql.SQL("GRANT SELECT ON pagination_e2e_uuid TO {}").format(sql.Identifier(env.pg.mcp_role)))
+    try:
+        page = await env.service.first_page("SELECT id FROM pagination_e2e_uuid ORDER BY id", "app_testing", 500, 15, 2, "keyset", "alice")
+        pages = [page]
+        while page.next_cursor:
+            page = await env.service.next_page(page.next_cursor, None, "alice")
+            pages.append(page)
+    finally:
+        with env.pg.admin("app_testing") as conn:
+            conn.execute("DROP TABLE IF EXISTS pagination_e2e_uuid")
+    got = [str(row["id"]) for page in pages for row in page.rows]
+    assert len(pages) == 3
+    assert got == ids

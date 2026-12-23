@@ -1,6 +1,9 @@
 import importlib.util
 import json
+from datetime import timedelta
 from decimal import Decimal
+from ipaddress import IPv4Address
+from uuid import UUID
 
 import pytest
 
@@ -171,8 +174,26 @@ async def test_unserializable_later_row_returns_prior_prefix():
 
     class Cursor:
         async def fetchmany(self, size):
-            return [{"id": 1}, {"id": float("nan")}]
+            return [{"id": 1}, {"id": {(1, 2): 1}}]
 
     result = await read_bounded_result(Cursor(), max_rows=2, max_result_bytes=1000, timeout_seconds=5)
     assert result.rows == [{"id": 1}]
     assert result.truncated is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "encoded"),
+    [
+        (UUID("12345678-1234-5678-1234-567812345678"), "12345678-1234-5678-1234-567812345678"),
+        (timedelta(days=1, hours=2), "1 day, 2:00:00"),
+        (b"\x01\xff", "01ff"),
+        (IPv4Address("10.0.0.1"), "10.0.0.1"),
+        (float("nan"), None),
+        ([1.5, float("inf")], [1.5, None]),
+    ],
+)
+async def test_postgres_types_are_encoded(value, encoded):
+    results = results_module()
+    result = await results.read_bounded_result(GeneratedCursor(1, {"v": value}), max_rows=10, max_result_bytes=10_000, timeout_seconds=5)
+    assert json.loads(results.encode_bounded_result(result, 10_000))["rows"] == [{"v": encoded}]
