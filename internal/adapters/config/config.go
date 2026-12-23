@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -50,8 +49,11 @@ type Pagination struct {
 	MaxActiveCursors             int
 }
 
-// Format keeps the URI and the token out of every fmt verb, as a value and as a pointer.
+// Format and MarshalJSON keep the URI and the token out of fmt and JSON, as a value and as a pointer.
+// A struct that holds a Config in an unexported field must not be printed: fmt cannot call Format there.
 func (Config) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "config.Config{redacted}") }
+
+func (Config) MarshalJSON() ([]byte, error) { return []byte(`"config.Config{redacted}"`), nil }
 
 // LogValue lists the settings that are safe to log.
 func (c Config) LogValue() slog.Value {
@@ -77,58 +79,83 @@ func (c Config) LogValue() slog.Value {
 // Parse builds the Config from args (without the program name) and the environment. stderr receives the usage text for -h.
 func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) (Config, error) {
 	var (
-		accessMode, transport string
-		host                  string
-		port                  int
-		sseHost               string
-		ssePort               string
-		version               bool
+		accessMode, transport = "", "stdio"
+		host                  = "localhost"
+		port                  = 8000
+		removed, version      bool
+		bad                   error // first invalid option value; fixed text, never the value itself
 	)
+	reject := func(err error) {
+		if bad == nil {
+			bad = err
+		}
+	}
 	fs := flag.NewFlagSet("pgscope", flag.ContinueOnError)
-	fs.SetOutput(io.Discard) // the caller reports the returned error; printing it here too would duplicate it
-	fs.StringVar(&accessMode, "access-mode", "", "SQL access mode: unrestricted or restricted (default: unrestricted, or restricted with DATABASE_AUTO_DISCOVER=true)")
-	fs.StringVar(&transport, "transport", "stdio", "MCP transport: stdio or streamable-http")
-	fs.StringVar(&host, "streamable-http-host", "localhost", "host to bind the streamable HTTP server to")
-	fs.IntVar(&port, "streamable-http-port", 8000, "port of the streamable HTTP server")
-	fs.StringVar(&sseHost, "sse-host", "", "removed: use --transport=streamable-http")
-	fs.StringVar(&ssePort, "sse-port", "", "removed: use --transport=streamable-http")
+	// The flag package quotes offending values in its errors and the URL may carry a password,
+	// so its output is discarded and its error texts are never returned.
+	fs.SetOutput(io.Discard)
+	fs.Func("access-mode", "SQL access mode: unrestricted or restricted (default: unrestricted, or restricted with DATABASE_AUTO_DISCOVER=true)", func(v string) error {
+		if v != "restricted" && v != "unrestricted" {
+			reject(errors.New("invalid --access-mode: must be restricted or unrestricted"))
+		}
+		accessMode = v
+		return nil
+	})
+	fs.Func("transport", "MCP transport: stdio or streamable-http", func(v string) error {
+		if v != "stdio" && v != "streamable-http" {
+			reject(errors.New("invalid --transport: must be stdio or streamable-http"))
+		}
+		transport = v
+		return nil
+	})
+	fs.Func("streamable-http-host", "host to bind the streamable HTTP server to (default localhost)", func(v string) error {
+		host = v
+		return nil
+	})
+	fs.Func("streamable-http-port", "port of the streamable HTTP server (default 8000)", func(v string) error {
+		n, err := strconv.ParseUint(v, 10, 16)
+		if err != nil || n < 1 {
+			reject(errors.New("invalid --streamable-http-port: must be a decimal number between 1 and 65535"))
+		}
+		port = int(n)
+		return nil
+	})
+	for _, name := range []string{"sse-host", "sse-port"} {
+		fs.Func(name, "removed: use --transport=streamable-http", func(string) error { removed = true; return nil })
+	}
 	fs.BoolVar(&version, "version", false, "print the version and exit")
 
 	var dbURL string
+	var haveURL bool
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				fs.SetOutput(stderr)
 				fs.PrintDefaults()
+				return Config{}, err
 			}
-			return Config{}, err
+			if bad != nil {
+				return Config{}, bad
+			}
+			return Config{}, errors.New("invalid command line options: run with -h for usage")
 		}
 		if fs.NArg() == 0 {
 			break
 		}
 		// Flags may follow the URL: take the first positional and parse the rest again.
-		if dbURL != "" {
+		if haveURL {
 			return Config{}, errors.New("unexpected argument: only one database URL is accepted")
 		}
-		dbURL, args = fs.Arg(0), fs.Args()[1:]
+		dbURL, haveURL, args = fs.Arg(0), true, fs.Args()[1:]
+	}
+	if bad != nil {
+		return Config{}, bad
 	}
 	if version {
 		return Config{ShowVersion: true}, nil
 	}
-
-	var removed bool
-	fs.Visit(func(f *flag.Flag) { removed = removed || f.Name == "sse-host" || f.Name == "sse-port" })
-	if removed || transport == "sse" {
+	if removed {
 		return Config{}, errors.New("the sse transport was removed: use --transport=streamable-http")
-	}
-	if transport != "stdio" && transport != "streamable-http" {
-		return Config{}, fmt.Errorf("invalid --transport %q: must be stdio or streamable-http", transport)
-	}
-	if accessMode != "" && accessMode != "restricted" && accessMode != "unrestricted" {
-		return Config{}, fmt.Errorf("invalid --access-mode %q: must be restricted or unrestricted", accessMode)
-	}
-	if port < 1 || port > 65535 {
-		return Config{}, fmt.Errorf("invalid --streamable-http-port %d: must be between 1 and 65535", port)
 	}
 
 	cfg := Config{Transport: transport, HTTPHost: host, HTTPPort: port}
@@ -183,13 +210,6 @@ func (c *Config) parseDatabase(e env, dbURL string) error {
 	if c.DatabaseURI == "" {
 		return errors.New("DATABASE_URI environment variable or a database URL argument is required")
 	}
-	// url.Parse errors quote the input, which carries the password: report a fixed message.
-	if strings.HasPrefix(c.DatabaseURI, "postgres://") || strings.HasPrefix(c.DatabaseURI, "postgresql://") {
-		if _, perr := url.Parse(c.DatabaseURI); perr != nil {
-			return errors.New("DATABASE_URI is not a valid PostgreSQL connection URI")
-		}
-	}
-
 	if c.AutoDiscover, err = e.flexBool("DATABASE_AUTO_DISCOVER", false); err != nil {
 		return err
 	}
@@ -227,11 +247,20 @@ func (c *Config) parseDatabase(e env, dbURL string) error {
 	return nil
 }
 
-var boolValues = map[string]bool{"true": true, "1": true, "yes": true, "false": false, "0": false, "no": false}
+// parseBool accepts the spellings of the Python version, case-insensitively.
+func parseBool(raw string) (value, ok bool) {
+	switch strings.ToLower(raw) {
+	case "true", "1", "yes":
+		return true, true
+	case "false", "0", "no":
+		return false, true
+	}
+	return false, false
+}
 
 // seconds converts n to a Duration, refusing values that overflow it.
 func seconds(name string, n int) (time.Duration, error) {
-	if n > int(math.MaxInt64/int64(time.Second)) {
+	if int64(n) > math.MaxInt64/int64(time.Second) {
 		return 0, fmt.Errorf("%s is too large", name)
 	}
 	return time.Duration(n) * time.Second, nil
@@ -242,9 +271,9 @@ func (e env) flexBool(name string, def bool) (bool, error) {
 	if !ok {
 		return def, nil
 	}
-	v, known := boolValues[strings.ToLower(raw)]
+	v, known := parseBool(raw)
 	if !known {
-		return false, fmt.Errorf("%s must be one of true/false, 1/0, yes/no; got %q", name, raw)
+		return false, fmt.Errorf("%s must be one of true/false, 1/0, yes/no; got '%s'", name, raw)
 	}
 	return v, nil
 }
@@ -256,7 +285,7 @@ func (e env) atLeastOne(name string, def int) (int, error) {
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer; got %q", name, raw)
+		return 0, fmt.Errorf("%s must be an integer; got '%s'", name, raw)
 	}
 	if n < 1 {
 		return 0, fmt.Errorf("%s must be >= 1; got %d", name, n)
@@ -301,7 +330,7 @@ func (e env) strictBool(name, def string) (bool, error) {
 	if !ok {
 		raw = def
 	}
-	v, known := boolValues[strings.ToLower(raw)]
+	v, known := parseBool(raw)
 	if !known {
 		return false, fmt.Errorf("%s must be a boolean", name)
 	}

@@ -22,6 +22,8 @@ type HTTPAuth struct {
 // Format keeps the token out of every fmt verb, as a value and as a pointer.
 func (HTTPAuth) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "config.HTTPAuth{redacted}") }
 
+func (HTTPAuth) MarshalJSON() ([]byte, error) { return []byte(`"config.HTTPAuth{redacted}"`), nil }
+
 // LogValue keeps the token out of slog.
 func (a HTTPAuth) LogValue() slog.Value {
 	return slog.GroupValue(slog.Bool("token_set", a.Token != ""), slog.Any("hosts", a.Hosts), slog.Any("origins", a.Origins))

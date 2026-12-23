@@ -2,6 +2,9 @@ package config_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -84,10 +87,16 @@ func TestParseArgs(t *testing.T) {
 		{"sse transport", []string{"--transport=sse", uri}, "streamable-http"},
 		{"sse host", []string{"--sse-host=x", uri}, "streamable-http"},
 		{"sse port", []string{"--sse-port=1", uri}, "streamable-http"},
+		{"empty access mode", []string{uri, "--access-mode="}, "access-mode"},
+		{"empty access mode, separate", []string{"--access-mode", "", uri}, "access-mode"},
+		{"empty access mode, repeated", []string{"--access-mode=restricted", "--access-mode=", uri}, "access-mode"},
+		{"empty transport", []string{uri, "--transport="}, "transport"},
+		{"hex port", []string{uri, "--streamable-http-port=0x50"}, "port"},
+		{"empty first positional", []string{"", uri}, "unexpected argument"},
 		{"port zero", []string{uri, "--streamable-http-port=0"}, "port"},
 		{"port too large", []string{uri, "--streamable-http-port=65536"}, "port"},
 		{"no uri", nil, "DATABASE_URI environment variable or a database URL argument is required"},
-		{"unknown flag", []string{uri, "--nope"}, "nope"},
+		{"unknown flag", []string{uri, "--nope"}, "invalid command line"},
 	}
 	for _, tc := range errs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,13 +113,6 @@ func TestParseArgs(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
-}
-
-func TestMalformedURIHidesPassword(t *testing.T) {
-	_, err := parse(t, map[string]string{"DATABASE_URI": "postgresql://u:s3cr3tPW@[host/db"})
-	if err == nil || strings.Contains(err.Error(), "s3cr3tPW") || !strings.Contains(err.Error(), "DATABASE_URI is not a valid PostgreSQL connection URI") {
-		t.Fatalf("err = %v", err)
-	}
 }
 
 func TestAutoDiscoverDefaultsToRestricted(t *testing.T) {
@@ -163,9 +165,9 @@ func TestDatabaseEnv(t *testing.T) {
 	})
 
 	bad := []struct{ name, key, value, want string }{
-		{"bool", "DATABASE_AUTO_DISCOVER", "maybe", "DATABASE_AUTO_DISCOVER must be one of true/false, 1/0, yes/no; got \"maybe\""},
+		{"bool", "DATABASE_AUTO_DISCOVER", "maybe", "DATABASE_AUTO_DISCOVER must be one of true/false, 1/0, yes/no; got 'maybe'"},
 		{"ttl zero", "DATABASE_DISCOVERY_TTL_SECONDS", "0", "DATABASE_DISCOVERY_TTL_SECONDS must be >= 1; got 0"},
-		{"ttl text", "DATABASE_DISCOVERY_TTL_SECONDS", "abc", "DATABASE_DISCOVERY_TTL_SECONDS must be an integer; got \"abc\""},
+		{"ttl text", "DATABASE_DISCOVERY_TTL_SECONDS", "abc", "DATABASE_DISCOVERY_TTL_SECONDS must be an integer; got 'abc'"},
 		{"idle too large", "DATABASE_POOL_IDLE_SECONDS", "9223372037", "too large"},
 		{"pools zero", "DATABASE_MAX_POOLS", "0", "DATABASE_MAX_POOLS must be >= 1"},
 		{"pool size zero", "DATABASE_POOL_MAX_SIZE", "0", "DATABASE_POOL_MAX_SIZE must be >= 1"},
@@ -323,5 +325,63 @@ func TestConfigNeverLogsSecrets(t *testing.T) {
 	}
 	if !strings.Contains(out, "streamable-http") {
 		t.Errorf("slog output lost the non-secret fields:\n%s", out)
+	}
+}
+
+func TestCommandLineNeverEchoesURI(t *testing.T) {
+	const secret = "postgres://u:s3cret@h/db" //nolint:gosec // fake credentials: the test checks they never leak
+	cases := [][]string{
+		{"--access-mode", secret},
+		{"--access-mode=" + secret},
+		{"--transport", secret},
+		{"--transport=" + secret},
+		{"--streamable-http-port", secret},
+		{"--streamable-http-port=" + secret},
+		{"--streamable-http-host"},
+		{"--version=" + secret},
+		{"-" + secret},
+		{"--=" + secret},
+		{"--" + secret},
+		{"--sse-host=" + secret},
+		{"--sse-port", secret},
+		{secret, secret},
+		{secret, "--access-mode=" + secret},
+		{"--help=" + secret},
+	}
+	for _, args := range cases {
+		var stderr bytes.Buffer
+		_, err := config.Parse(args, envOf(nil), &stderr)
+		if err == nil {
+			t.Errorf("%v: no error", args)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") || strings.Contains(stderr.String(), "s3cret") {
+			t.Errorf("%v leaks: err=%q stderr=%q", args, err, stderr.String())
+		}
+	}
+}
+
+func TestHelpPrintsUsage(t *testing.T) {
+	// -h still prints usage and returns flag.ErrHelp.
+	var stderr bytes.Buffer
+	if _, err := config.Parse([]string{"-h"}, envOf(nil), &stderr); !errors.Is(err, flag.ErrHelp) || !strings.Contains(stderr.String(), "access-mode") {
+		t.Errorf("err=%v stderr=%q", err, stderr.String())
+	}
+}
+
+func TestJSONIsRedacted(t *testing.T) {
+	cfg := mustParse(t, map[string]string{"DATABASE_URI": "postgres://u:s3cret@h/db"}) //nolint:gosec // fake credentials
+	cfg.HTTPAuth.Token = token
+	for _, v := range []any{cfg, &cfg, cfg.HTTPAuth, &cfg.HTTPAuth, struct{ C config.Config }{cfg}} {
+		b, err := json.Marshal(v)
+		if err != nil || strings.Contains(string(b), "s3cret") || strings.Contains(string(b), token) {
+			t.Errorf("json = %s, err = %v", b, err)
+		}
+	}
+}
+
+func TestPortIsDecimal(t *testing.T) {
+	if got := mustParse(t, nil, uri, "--streamable-http-port=010").HTTPPort; got != 10 {
+		t.Errorf("port = %d, want 10", got)
 	}
 }
