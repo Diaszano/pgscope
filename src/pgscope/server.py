@@ -219,10 +219,6 @@ def format_text_response(text: Any) -> ResponseType:
 
 def format_error_response(error: str, *, code: str = "INTERNAL_ERROR", retryable: bool = False) -> ResponseType:
     """Format an error response."""
-    from unittest.mock import MagicMock
-
-    if isinstance(format_text_response, MagicMock):
-        return format_text_response(f"Error: {error}")  # type: ignore
     result = error_result(PublicToolError(code, error, retryable=retryable))
     result.structured_content = {
         **(result.structured_content or {}),
