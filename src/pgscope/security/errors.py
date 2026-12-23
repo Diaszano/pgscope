@@ -45,7 +45,8 @@ def to_public_error(exc: BaseException) -> PublicToolError:
         return PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement is not allowed.")
     if isinstance(exc, QueryCanceled):
         return PublicToolError("QUERY_TIMEOUT", "The query exceeded its time limit.", retryable=True)
-    if isinstance(exc, OperationalError):
+    # Class 54 is a program limit: the statement itself is too big, so trying again never helps
+    if isinstance(exc, OperationalError) and not (exc.sqlstate or "").startswith("54"):
         return PublicToolError("DATABASE_UNAVAILABLE", "The database is temporarily unavailable.", retryable=True)
     if isinstance(exc, PsycopgError) and exc.sqlstate:
         # Only the class name and SQLSTATE are exposed; the driver text may hold literals or identifiers.

@@ -8,6 +8,7 @@ from psycopg.errors import AdminShutdown
 from psycopg.errors import DeadlockDetected
 from psycopg.errors import LockNotAvailable
 from psycopg.errors import QueryCanceled
+from psycopg.errors import TooManyColumns
 from psycopg.errors import UndefinedColumn
 from psycopg.errors import UndefinedTable
 
@@ -91,6 +92,12 @@ def test_sql_error_subclass_is_reported_with_its_own_name():
     public = to_public_error(UndefinedTable("secret"))
     assert (public.code, public.retryable) == ("SQL_ERROR", False)
     assert public.message == "The database rejected the statement (UndefinedTable, SQLSTATE 42P01)."
+
+
+def test_program_limit_is_the_fault_of_the_statement():
+    public = to_public_error(TooManyColumns("secret"))
+    assert (public.code, public.retryable) == ("SQL_ERROR", False)
+    assert public.message == "The database rejected the statement (TooManyColumns, SQLSTATE 54011)."
 
 
 def test_operational_error_without_sqlstate_stays_unavailable():

@@ -12,10 +12,19 @@ import pytest_asyncio
 from pglast import parse_sql
 from pglast.ast import SelectStmt
 from psycopg import OperationalError
+from psycopg.errors import AdminShutdown
+from psycopg.errors import CannotConnectNow
+from psycopg.errors import ConnectionFailure
 from psycopg.errors import DivisionByZero
+from psycopg.errors import LockNotAvailable
+from psycopg.errors import OutOfMemory
+from psycopg.errors import ProgramLimitExceeded
 from psycopg.errors import QueryCanceled
+from psycopg.errors import StatementTooComplex
+from psycopg.errors import TooManyColumns
 from psycopg.errors import UndefinedObject
 from psycopg.errors import UndefinedTable
+from psycopg_pool import PoolTimeout
 
 from pgscope.artifacts import ExplainPlanArtifact
 from pgscope.index.dta_calc import ColumnCollector
@@ -24,6 +33,7 @@ from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.index.dta_calc import IndexRecommendation
 from pgscope.index.index_opt_base import IndexTuningResult
 from pgscope.security.errors import PublicToolError
+from pgscope.sql.database_registry import DatabaseUnavailableError
 
 logger = getLogger(__name__)
 
@@ -1352,10 +1362,37 @@ async def test_cancellation_is_not_a_skipped_query(create_dta):
 
 
 @pytest.mark.asyncio
-async def test_lost_connection_stops_the_workload_validation(create_dta):
-    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=OperationalError("connection lost"))
-    with pytest.raises(OperationalError):
+@pytest.mark.parametrize("error", [OperationalError, PoolTimeout, ConnectionFailure, AdminShutdown, CannotConnectNow, DatabaseUnavailableError])
+async def test_lost_connection_stops_the_workload_validation(create_dta, error):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=error("connection lost"))
+    with pytest.raises(error):
         await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE id = 1"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TooManyColumns, StatementTooComplex, OutOfMemory, LockNotAvailable, QueryCanceled])
+async def test_error_of_one_statement_skips_only_that_query(create_dta, error):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=[error("one statement"), {}])
+    queries = ["SELECT * FROM users WHERE id = 1", "SELECT * FROM users WHERE id = 2"]
+    kept = await create_dta._validate_and_parse_workload([{"query": query} for query in queries])
+    assert [entry["query"] for entry in kept] == queries[1:]
+    assert [skipped["query"] for skipped in create_dta._skipped_queries] == queries[:1]
+
+
+@pytest.mark.asyncio
+async def test_candidate_over_the_index_size_limit_is_skipped(create_dta):
+    async def cost(_queries, indexes):
+        if any("wide" in index.columns for index in indexes):
+            raise ProgramLimitExceeded("index row size")
+        return 40.0
+
+    create_dta._evaluate_configuration_cost = cost
+    create_dta._check_time = MagicMock(return_value=False)
+    create_dta._estimate_index_size = AsyncMock(return_value=8192)
+    create_dta._get_table_size = AsyncMock(return_value=10_000_000)
+    candidates = {IndexRecommendation("t", ("wide", "a")), IndexRecommendation("t", ("a",))}
+    indexes, found = await create_dta._enumerate_greedy([], set(), 100.0, candidates)
+    assert ([index.columns for index in indexes], found) == ([("a",)], 40.0)
 
 
 @pytest.mark.asyncio

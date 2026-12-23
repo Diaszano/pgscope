@@ -12,6 +12,7 @@ from typing import Any
 from pglast import parse_sql
 from pglast.ast import SelectStmt
 from pglast.parser import ParseError
+from psycopg.errors import ProgramLimitExceeded
 
 from ..artifacts import calculate_improvement_multiple
 from ..explain import ExplainPlanTool
@@ -400,8 +401,10 @@ class IndexTuningBase(ABC):
                     await self.get_explain_plan_with_indexes(query_text, frozenset())
             except Exception as e:
                 public_error = to_public_error(e)
-                if public_error.code == "DATABASE_UNAVAILABLE":
-                    raise  # no other query could be planned either
+                sqlstate = getattr(e, "sqlstate", None)
+                # That code also covers limits and locks that stop one statement; only a lost connection stops them all
+                if public_error.code == "DATABASE_UNAVAILABLE" and (sqlstate is None or sqlstate.startswith(("08", "57P"))):
+                    raise
                 log_public_error(logger, "plan_workload_query", e, level=logging.WARNING)
                 self._skipped_queries.append({"query": original_text[:200], "reason": public_error.message})
                 continue
@@ -549,6 +552,8 @@ class IndexTuningBase(ABC):
                     cost = self.extract_cost_from_json_plan(plan_data)
                     total_cost += cost * weight
                     valid_queries += 1
+                except ProgramLimitExceeded:
+                    raise  # the caller drops the index that is too wide
                 except Exception as e:
                     raise ValueError("Error executing explain for workload query") from e
 
@@ -561,6 +566,8 @@ class IndexTuningBase(ABC):
             self.dta_trace(f"    + config cost: {avg_cost:.2f} (from {valid_queries} queries)")
             return avg_cost
 
+        except ProgramLimitExceeded:
+            raise
         except Exception as e:
             self.dta_trace(f"    + error evaluating configuration: {to_public_error(e).message}")
             raise ValueError("Error evaluating configuration") from e

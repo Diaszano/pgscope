@@ -306,3 +306,27 @@ async def test_lost_connection_is_reported_as_unavailable(any_mode, unrestricted
     assert isinstance(response, CallToolResult) and response.is_error
     error = response.structured_content
     assert error is not None and "DATABASE_UNAVAILABLE" in str(error) and "'retryable': True" in str(error), error
+
+
+async def test_query_over_a_server_limit_is_skipped(any_mode):
+    wide = f"SELECT {','.join(['zip'] * 1665)} FROM people"
+    result = await analyze([wide, "SELECT * FROM people WHERE city_id = 5"])
+    assert recommended(result) == {("people", "city_id")}
+    assert result["skipped_queries"] == [{"query": wide[:200], "reason": "The database rejected the statement (TooManyColumns, SQLSTATE 54011)."}]
+
+
+@pytest.mark.parametrize(("size", "condition"), [(3200, "p = '\\x00'"), (1500, "p = '\\x00' AND q = '\\x00'")], ids=["column", "combination"])
+async def test_index_over_the_row_size_limit_is_dropped(any_mode, unrestricted_tools, size, condition):
+    with unrestricted_tools.admin("app_development") as conn:
+        try:
+            conn.execute("CREATE TABLE wide (id int, p bytea STORAGE PLAIN, q bytea STORAGE PLAIN)")
+            conn.execute(
+                "INSERT INTO wide SELECT i, decode(repeat(lpad(to_hex(i), 4, '0'), %s), 'hex'), NULL FROM generate_series(1, 50) i", [size // 2]
+            )
+            conn.execute("UPDATE wide SET q = p")
+            conn.execute("GRANT SELECT ON wide TO mcp_test_role; ANALYZE wide")
+            result = await analyze([f"SELECT id FROM wide WHERE {condition}", "SELECT * FROM people WHERE city_id = 5"])
+            assert ("people", "city_id") in recommended(result)
+            assert not {("wide", "p", "q"), ("wide", "q", "p")} & recommended(result)
+        finally:
+            conn.execute("DROP TABLE IF EXISTS wide")

@@ -13,6 +13,7 @@ from pglast.ast import SelectStmt
 from pglast.visitors import Skip
 from psycopg import NotSupportedError
 from psycopg import ProgrammingError
+from psycopg.errors import ProgramLimitExceeded
 
 from ..security.errors import log_public_error
 from ..sql import ColumnCollector
@@ -202,7 +203,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             try:
                 async with self.sql_driver.savepoint():
                     await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT hypopg_create_index({});", [index.definition])
-            except (ProgrammingError, NotSupportedError) as e:  # any other error says nothing about the column
+            except (ProgrammingError, NotSupportedError, ProgramLimitExceeded) as e:  # any other error says nothing about the column
                 log_public_error(logger, "create_candidate_index", e, level=logging.WARNING)
                 refused.add((table, column))
         return [candidate for candidate in candidates if not any((candidate.table, column) in refused for column in candidate.columns)]
@@ -291,7 +292,13 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                     continue
 
                 # Calculate new time (cost) with this index
-                test_time = await self._evaluate_configuration_cost(queries, frozenset(idx.index_definition for idx in current_indexes | {candidate}))
+                try:
+                    test_time = await self._evaluate_configuration_cost(
+                        queries, frozenset(idx.index_definition for idx in current_indexes | {candidate})
+                    )
+                except ProgramLimitExceeded:
+                    self.dta_trace(f"  - Skipping candidate: {candidate_str([candidate])} because its rows do not fit in an index page")
+                    continue
                 self.dta_trace(f"    + Eval cost (time): {test_time}")
 
                 # Calculate relative time improvement
