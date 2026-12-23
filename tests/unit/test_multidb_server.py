@@ -308,6 +308,7 @@ async def test_legacy_denied_database_never_queries_via_tools(call):
 
 import json  # noqa: E402
 import logging  # noqa: E402
+import signal  # noqa: E402
 import sys  # noqa: E402
 
 from pgscope import server  # noqa: E402
@@ -572,6 +573,15 @@ async def test_signal_shutdown_cancels_startup_connection_before_closing(legacy_
 
     monkeypatch.setattr(server.mcp, "run_stdio_async", serve)
     await asyncio.wait_for(server.main(), 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sig,code", [(signal.SIGTERM, 143), (None, 1)])
+async def test_forced_shutdown_keeps_the_signal_exit_code(monkeypatch, sig, code):
+    monkeypatch.setattr(server, "shutdown_in_progress", True)
+    with pytest.raises(SystemExit) as error:
+        await server.shutdown(sig)
+    assert error.value.code == code
 
 
 @pytest.mark.asyncio

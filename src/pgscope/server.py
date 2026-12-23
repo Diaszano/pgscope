@@ -897,7 +897,7 @@ async def shutdown(sig=None):
     if shutdown_in_progress:
         logger.warning("Forcing immediate exit")
         # Use sys.exit instead of os._exit to allow for proper cleanup
-        sys.exit(1)
+        sys.exit(128 + sig if sig is not None else 1)
 
     shutdown_in_progress = True
     cursor_store.invalidate_all()
