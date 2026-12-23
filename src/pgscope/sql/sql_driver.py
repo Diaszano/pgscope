@@ -4,6 +4,8 @@ import asyncio
 import logging
 import math
 import re
+from contextlib import AbstractAsyncContextManager
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 from typing import LiteralString
@@ -11,6 +13,7 @@ from urllib.parse import urlparse
 from urllib.parse import urlunparse
 from uuid import uuid4
 
+from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -84,6 +87,16 @@ def obfuscate_password(text: str | None) -> str | None:
     return text
 
 
+# The validator reads '\' as a complete string. With this setting off PostgreSQL does not, and text inside a string runs as SQL.
+SET_LOCAL_STRING_SYNTAX = "SET LOCAL standard_conforming_strings = on"
+
+
+async def _set_string_syntax(connection: AsyncConnection[Any]) -> None:
+    """Prepare a new pool connection; the read-only transactions repeat this, since a transaction pooler may lose it."""
+    await connection.execute("SET standard_conforming_strings = on")
+    await connection.commit()
+
+
 class DbConnPool:
     """Database connection manager using psycopg's connection pool."""
 
@@ -131,6 +144,7 @@ class DbConnPool:
                     min_size=self.min_size,
                     max_size=self.max_size,
                     open=False,  # Don't connect immediately, let's do it explicitly
+                    configure=_set_string_syntax,
                 )
 
                 # Open the pool explicitly
@@ -229,6 +243,13 @@ class SqlDriver:
         else:
             raise ValueError("Connection not established. Either conn or engine_url must be provided")
 
+    def savepoint(self) -> AbstractAsyncContextManager[Any]:
+        """Keep a failure inside the block from aborting the session's transaction; without a session there is nothing to protect."""
+        connection: Any = self.conn
+        if self.owns_transaction or connection is None:
+            return nullcontext()
+        return connection.transaction()  # already inside a transaction, so psycopg issues a SAVEPOINT
+
     async def execute_query(
         self,
         query: LiteralString,
@@ -321,6 +342,7 @@ class SqlDriver:
                     transaction_started = True
                     await control_cursor.execute("SET TRANSACTION READ ONLY")
                     await control_cursor.execute("SET LOCAL search_path = pg_catalog, public, pg_temp")
+                    await control_cursor.execute(SET_LOCAL_STRING_SYNTAX)
                 remaining = remaining_query_seconds()
                 if remaining is not None:
                     milliseconds = max(1, math.ceil(remaining * 1000))
@@ -388,6 +410,7 @@ class SqlDriver:
                     # BEGIN inside an existing transaction does not change its access mode.
                     await cursor.execute("SET TRANSACTION READ ONLY")
                     await cursor.execute("SET LOCAL search_path = pg_catalog, public, pg_temp")
+                    await cursor.execute(SET_LOCAL_STRING_SYNTAX)
                 elif remaining is not None and self.owns_transaction:
                     transaction_started = True
                     await cursor.execute("BEGIN")

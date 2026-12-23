@@ -7,15 +7,19 @@ from typing import Any
 from typing import override
 
 import humanize
-from pglast.ast import ColumnRef
 from pglast.ast import JoinExpr
 from pglast.ast import Node
 from pglast.ast import SelectStmt
+from pglast.visitors import Skip
+from psycopg import NotSupportedError
+from psycopg import ProgrammingError
+from psycopg.errors import ProgramLimitExceeded
 
+from ..security.errors import log_public_error
 from ..sql import ColumnCollector
 from ..sql import SafeSqlDriver
 from ..sql import SqlDriver
-from ..sql import TableAliasVisitor
+from ..sql.names import sql_name
 from .index_opt_base import IndexRecommendation
 from .index_opt_base import IndexTuningBase
 from .index_opt_base import candidate_str
@@ -36,7 +40,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         max_index_width: int = 3,
         min_column_usage: int = 1,  # skip columns used in fewer than this many queries
         seed_columns_count: int = 3,  # how many single-col seeds to pick
-        pareto_alpha: float = 2.0,
+        pareto_alpha: float = 1.0,
         min_time_improvement: float = 0.1,
         progress: Callable[[float, float | None, str], Awaitable[None]] | None = None,
     ):
@@ -47,7 +51,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         :param max_index_width: Maximum columns in an index
         :param min_column_usage: skip columns that appear in fewer than X queries
         :param seed_columns_count: how many top single-column indexes to pick as seeds
-        :param pareto_alpha: stop when relative improvement falls below this threshold
+        :param pareto_alpha: weight of the space; with 1, twice the space must at least halve the cost
         :param min_time_improvement: stop when relative improvement falls below this threshold
         :param progress: optional async callback(progress, total, message) for the caller's progress display
         """
@@ -88,14 +92,9 @@ class DatabaseTuningAdvisor(IndexTuningBase):
     async def _generate_recommendations(self, query_weights: list[tuple[str, SelectStmt, float]]) -> tuple[set[IndexRecommendation], float]:
         """Generate index recommendations using a hybrid 'seed + greedy' approach with a time cutoff."""
 
-        # Get existing indexes
-        existing_index_defs: set[str] = {idx["definition"] for idx in await self._get_existing_indexes()}
-
-        logger.debug("Existing indexes: %d", len(existing_index_defs))
-
         # generate initial candidates
         await self._report("Generating index candidates")
-        all_candidates = await self.generate_candidates(query_weights, existing_index_defs)
+        all_candidates = await self.generate_candidates(query_weights)
         await self._report(f"Evaluating {len(all_candidates)} candidates")
 
         self.dta_trace(f"All candidates ({len(all_candidates)}): {candidate_str(all_candidates)}")
@@ -143,8 +142,8 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         # Sort recs by benefit desc
         return best_config
 
-    async def generate_candidates(self, workload: list[tuple[str, SelectStmt, float]], existing_defs: set[str]) -> list[IndexRecommendation]:
-        """Generate index candidates from queries and estimate their sizes."""
+    async def generate_candidates(self, workload: list[tuple[str, SelectStmt, float]]) -> list[IndexRecommendation]:
+        """Generate index candidates from queries."""
         table_columns_usage = {}  # table -> {col -> usage_count}
         # Extract columns from all queries
         for _q, stmt, _ in workload:
@@ -164,15 +163,21 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                 table_columns[tbl] = kept_cols
 
         candidates = []
+        filtered_candidates = []
         for table, cols in table_columns.items():
+            existing_defs = await self._get_existing_indexes(table)
+            if existing_defs is None:
+                continue  # not a table: a view, a foreign table or a name the catalog does not know
+            logger.debug("Existing indexes on %s: %d", table, len(existing_defs))
             # TODO: Optimize by prioritizing columns from filters/joins; current approach generates all combinations
             col_list = list(cols)
             for width in range(1, min(self.max_index_width, len(cols)) + 1):
                 for combo in combinations(col_list, width):
-                    candidates.append(IndexRecommendation(table=table, columns=tuple(combo)))
-
-        # filter out duplicates with existing indexes
-        filtered_candidates = [c for c in candidates if not self._index_exists(c, existing_defs)]
+                    candidate = IndexRecommendation(table=table, columns=tuple(combo))
+                    candidates.append(candidate)
+                    # filter out duplicates with existing indexes
+                    if not self._index_exists(candidate, existing_defs):
+                        filtered_candidates.append(candidate)
 
         # filter out candidates with columns not used in query conditions
         condition_filtered1 = self._filter_candidates_by_query_conditions(workload, filtered_candidates)
@@ -180,27 +185,28 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         # filter out long text columns
         condition_filtered = await self._filter_long_text_columns(condition_filtered1)
 
+        # filter out columns that PostgreSQL cannot index
+        indexable = await self._filter_unindexable_columns(condition_filtered)
+
         self.dta_trace(f"Generated {len(candidates)} total candidates")
         self.dta_trace(f"Filtered to {len(filtered_candidates)} after removing existing indexes.")
         self.dta_trace(f"Filtered to {len(condition_filtered1)} after removing unused columns.")
         self.dta_trace(f"Filtered to {len(condition_filtered)} after removing long text columns.")
-        # Create all hypothetical indexes and store their size estimates
-        if len(condition_filtered) > 0:
-            for idx in condition_filtered:
-                await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT hypopg_create_index({});", [idx.definition])
+        self.dta_trace(f"Filtered to {len(indexable)} after removing columns that cannot be indexed.")
+        return indexable
 
-            # Get estimated sizes without resetting indexes yet
-            result = await self.sql_driver.execute_query(
-                "SELECT index_name, hypopg_relation_size(indexrelid) as index_size FROM hypopg_list_indexes;"
-            )
-            if result is not None:
-                index_map = {r.cells["index_name"]: r.cells["index_size"] for r in result}
-                for idx in condition_filtered:
-                    if idx.name in index_map:
-                        idx.estimated_size_bytes = index_map[idx.name]
-
-            await self.sql_driver.execute_query("SELECT hypopg_reset();")
-        return condition_filtered
+    async def _filter_unindexable_columns(self, candidates: list[IndexRecommendation]) -> list[IndexRecommendation]:
+        """Drop the candidates with a column whose hypothetical index PostgreSQL refuses, such as a type without btree support."""
+        refused = set()
+        for table, column in {(candidate.table, column) for candidate in candidates for column in candidate.columns}:
+            index = IndexRecommendation(table, (column,))
+            try:
+                async with self.sql_driver.savepoint():
+                    await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT hypopg_create_index({});", [index.definition])
+            except (ProgrammingError, NotSupportedError, ProgramLimitExceeded) as e:  # any other error says nothing about the column
+                log_public_error(logger, "create_candidate_index", e, level=logging.WARNING)
+                refused.add((table, column))
+        return [candidate for candidate in candidates if not any((candidate.table, column) in refused for column in candidate.columns)]
 
     async def _enumerate_greedy(
         self,
@@ -214,7 +220,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         - Cost: Size of base relation plus size of indexes (in bytes)
         - Benefit: Inverse of query execution time (1/time)
         - Objective function: log(time) + alpha * log(space)
-        - We want to minimize this function, with alpha=2 for 2x emphasis on performance
+        - We want to minimize this function: a larger alpha accepts fewer and smaller indexes
         - Primary stopping criterion: minimum relative time improvement threshold
         """
         import math
@@ -265,6 +271,9 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             best_time_improvement = 0
 
             for candidate in candidate_indexes:
+                if self._check_time():
+                    self.dta_trace("  - Time limit reached: keeping the best index found so far")
+                    break
                 self.dta_trace(f"Evaluating candidate: {candidate_str([candidate])}")
                 # Calculate additional size from this index
                 index_size = await self._estimate_index_size(candidate.table, list(candidate.columns))
@@ -283,7 +292,13 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                     continue
 
                 # Calculate new time (cost) with this index
-                test_time = await self._evaluate_configuration_cost(queries, frozenset(idx.index_definition for idx in current_indexes | {candidate}))
+                try:
+                    test_time = await self._evaluate_configuration_cost(
+                        queries, frozenset(idx.index_definition for idx in current_indexes | {candidate})
+                    )
+                except ProgramLimitExceeded:
+                    self.dta_trace(f"  - Skipping candidate: {candidate_str([candidate])} because its rows do not fit in an index page")
+                    continue
                 self.dta_trace(f"    + Eval cost (time): {test_time}")
 
                 # Calculate relative time improvement
@@ -295,7 +310,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                     continue
 
                 # Calculate objective for this configuration
-                test_objective = math.log(test_time) + alpha * math.log(test_space)
+                test_objective = math.log(test_time) + alpha * math.log(max(test_space, 1))  # an empty table without statistics has size 0
 
                 # Select the index with the best time improvement that meets our threshold
                 if test_objective < best_objective and time_improvement > best_time_improvement:
@@ -315,7 +330,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
             # Calculate improvements/changes
             time_improvement = (current_time - best_time) / current_time
-            space_increase = (best_space - current_space) / current_space
+            space_increase = (best_space - current_space) / max(current_space, 1)
             objective_improvement = current_objective - best_objective
 
             # Log this step
@@ -412,71 +427,55 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         if not candidates:
             return []
 
-        # First, get all unique table.column combinations
-        table_columns = set()
-        for candidate in candidates:
-            for column in candidate.columns:
-                table_columns.add((candidate.table, column))
-
-        # Create a list of table names for the query
-        tables_array = ",".join(f"'{table}'" for table, _ in table_columns)
-        columns_array = ",".join(f"'{col}'" for _, col in table_columns)
-
         # Query to get column types and their length limits from catalog
-        type_query = f"""
+        type_query = """
             SELECT
-                c.table_name,
                 c.column_name,
-                c.data_type,
-                c.character_maximum_length,
-                pg_stats.avg_width,
+                s.avg_width,
                 CASE
                     WHEN c.data_type = 'text' THEN true
                     WHEN (c.data_type = 'character varying' OR c.data_type = 'varchar' OR
                          c.data_type = 'character' OR c.data_type = 'char') AND
-                         (c.character_maximum_length IS NULL OR c.character_maximum_length > {max_text_length})
+                         (c.character_maximum_length IS NULL OR c.character_maximum_length > {})
                     THEN true
                     ELSE false
                 END as potential_long_text
-            FROM information_schema.columns c
-            LEFT JOIN pg_stats ON
-                pg_stats.tablename = c.table_name AND
-                pg_stats.attname = c.column_name
-            WHERE c.table_name IN ({tables_array})
-            AND c.column_name IN ({columns_array})
+            FROM pg_class t
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN information_schema.columns c ON c.table_schema = n.nspname AND c.table_name = t.relname
+            LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = c.column_name
+            WHERE t.oid = to_regclass({})
         """
 
-        result = await self.sql_driver.execute_query(type_query)  # type: ignore
-
-        logger.debug(f"Column types and length limits: {result}")
-
-        if not result:
-            logger.debug("No column types and length limits found")
-            return []
-
         # Process results and identify problematic columns
+        known_columns = set()
         problematic_columns = set()
         potential_problematic_columns = set()
 
-        for row in result:
-            table = row.cells["table_name"]
-            column = row.cells["column_name"]
-            potential_long = row.cells["potential_long_text"]
-            avg_width = row.cells.get("avg_width")
+        for table in {candidate.table for candidate in candidates}:
+            for row in await SafeSqlDriver.execute_param_query(self.sql_driver, type_query, [max_text_length, table]) or []:
+                column = sql_name(row.cells["column_name"])
+                known_columns.add((table, column))
+                potential_long = row.cells["potential_long_text"]
+                avg_width = row.cells.get("avg_width")
 
-            # Use avg_width from pg_stats as a heuristic - if it's high, likely contains long text
-            if potential_long and (avg_width is None or avg_width > max_text_length * 0.4):
-                problematic_columns.add((table, column))
-                logger.debug(f"Identified potentially long text column: {table}.{column} (avg_width: {avg_width})")
-            elif potential_long:
-                potential_problematic_columns.add((table, column))
+                # Use avg_width from pg_stats as a heuristic - if it's high, likely contains long text
+                if potential_long and (avg_width is None or avg_width > max_text_length * 0.4):
+                    problematic_columns.add((table, column))
+                    logger.debug(f"Identified potentially long text column: {table}.{column} (avg_width: {avg_width})")
+                elif potential_long:
+                    potential_problematic_columns.add((table, column))
 
         # Filter candidates based on column information
         filtered_candidates = []
         for candidate in candidates:
             valid = True
             for column in candidate.columns:
-                if (candidate.table, column) in problematic_columns:
+                if (candidate.table, column) not in known_columns:
+                    valid = False
+                    logger.debug(f"Skipping index candidate with unknown column: {candidate.table}.{column}")
+                    break
+                elif (candidate.table, column) in problematic_columns:
                     valid = False
                     logger.debug(f"Skipping index candidate with long text column: {candidate.table}.{column}")
                     break
@@ -488,22 +487,19 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
         return filtered_candidates
 
-    async def _get_existing_indexes(self) -> list[dict[str, Any]]:
-        """Get all existing indexes"""
-        # TODO: we should get the indexes that are relevant to the query
+    async def _get_existing_indexes(self, table: str) -> set[str] | None:
+        """Get the index definitions of a table, or None when the name is not a table that can be indexed."""
         query = """
-        SELECT schemaname as schema,
-               tablename as table,
-               indexname as name,
-               indexdef as definition
-        FROM pg_indexes
-        WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
-        ORDER BY schemaname, tablename, indexname
+        SELECT i.indexdef as definition
+        FROM pg_class t
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        LEFT JOIN pg_indexes i ON i.schemaname = n.nspname AND i.tablename = t.relname
+        WHERE t.oid = to_regclass({}) AND t.relkind IN ('r', 'p', 'm')
         """
-        result = await self.sql_driver.execute_query(query)
-        if result is not None:
-            return [dict(row.cells) for row in result]
-        return []
+        rows = await SafeSqlDriver.execute_param_query(self.sql_driver, query, [table])
+        if not rows:
+            return None
+        return {row.cells["definition"] for row in rows if row.cells["definition"]}
 
     def _index_exists(self, index: IndexRecommendation, existing_defs: set[str]) -> bool:
         """Check if an index with the same table, columns, and type already exists in the database.
@@ -535,6 +531,10 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                     # Parse the existing index
                     existing_stmt = parser.parse_sql(existing_def)[0]
                     existing_node = existing_stmt.stmt
+
+                    # A partial index serves only the rows of its condition
+                    if getattr(existing_node, "whereClause", None):
+                        continue
 
                     # Extract key information
                     existing_info = self._extract_index_info(existing_node)
@@ -587,8 +587,8 @@ class DatabaseTuningAdvisor(IndexTuningBase):
                 is_unique = index_stmt.unique
 
             return {
-                "table": table_name.lower(),
-                "columns": [col.lower() for col in columns],
+                "table": table_name,
+                "columns": columns,
                 "type": index_type.lower(),
                 "unique": is_unique,
             }
@@ -672,184 +672,20 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
 
 class ConditionColumnCollector(ColumnCollector):
-    """
-    A specialized version of ColumnCollector that only collects columns used in
-    WHERE, JOIN, HAVING conditions, and properly resolves column aliases.
-    """
+    """A ColumnCollector that keeps only the columns of the WHERE, JOIN, HAVING and ORDER BY clauses."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.condition_columns = {}  # Specifically for columns in conditions
-        self.in_condition = False  # Flag to track if we're inside a condition
+    clauses = frozenset({"whereClause", "havingClause", "sortClause"})
 
-    def __call__(self, node):
-        super().__call__(node)
-        return self.condition_columns
+    @property
+    def condition_columns(self) -> dict[str, set[str]]:
+        return self.columns
 
-    def visit_SelectStmt(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Visit a SelectStmt node but focus on condition-related clauses,
-        while still collecting column aliases.
-        """
-        if isinstance(node, SelectStmt):
-            self.inside_select = True
-            self.current_query_level += 1
-            query_level = self.current_query_level
-
-            # Get table aliases first
-            alias_visitor = TableAliasVisitor()
-            if hasattr(node, "fromClause") and node.fromClause:
-                for from_item in node.fromClause:
-                    alias_visitor(from_item)
-            tables = alias_visitor.tables
-            aliases = alias_visitor.aliases
-
-            # Store the context for this query
-            self.context_stack.append((tables, aliases))
-
-            # First pass: collect column aliases from targetList
-            if hasattr(node, "targetList") and node.targetList:
-                self.target_list = node.targetList
-                for target_entry in self.target_list:
-                    if hasattr(target_entry, "name") and target_entry.name:
-                        # This is a column alias
-                        col_alias = target_entry.name
-                        # Store the expression node for this alias
-                        if hasattr(target_entry, "val"):
-                            self.column_aliases[col_alias] = {
-                                "node": target_entry.val,
-                                "level": query_level,
-                            }
-
-            # Process WHERE clause
-            if node.whereClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                self(node.whereClause)
-                self.in_condition = in_condition_cache
-
-            # Process JOIN conditions in fromClause
-            if node.fromClause:
-                for item in node.fromClause:
-                    if isinstance(item, JoinExpr) and item.quals:
-                        in_condition_cache = self.in_condition
-                        self.in_condition = True
-                        self(item.quals)
-                        self.in_condition = in_condition_cache
-
-            # Process HAVING clause - may reference aliases
-            if node.havingClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                self._process_having_with_aliases(node.havingClause)
-                self.in_condition = in_condition_cache
-
-            # Process ORDER BY clause - also important for indexes
-            if hasattr(node, "sortClause") and node.sortClause:
-                in_condition_cache = self.in_condition
-                self.in_condition = True
-                for sort_item in node.sortClause:
-                    self._process_node_with_aliases(sort_item.node)
-                self.in_condition = in_condition_cache
-
-            # # Process GROUP BY clause - can also benefit from indexes
-            # if hasattr(node, "groupClause") and node.groupClause:
-            #     in_condition_cache = self.in_condition
-            #     self.in_condition = True
-            #     for group_item in node.groupClause:
-            #         self._process_node_with_aliases(group_item)
-            #     self.in_condition = in_condition_cache
-
-            # Clean up the context stack
-            self.context_stack.pop()
-            self.inside_select = False
-            self.current_query_level -= 1
-
-    def _process_having_with_aliases(self, having_clause):
-        """Process HAVING clause with special handling for column aliases."""
-        self._process_node_with_aliases(having_clause)
-
-    def _process_node_with_aliases(self, node):
-        """Process a node, resolving any column aliases it contains."""
-        if node is None:
-            return
-
-        # If node is a column reference, it might be an alias
-        if isinstance(node, ColumnRef) and hasattr(node, "fields") and node.fields:
-            fields = [f.sval for f in node.fields if hasattr(f, "sval")] if node.fields else []
-            if len(fields) == 1:
-                col_name = fields[0]
-                # Check if this is a known alias
-                if col_name in self.column_aliases:
-                    # Process the original expression instead
-                    alias_info = self.column_aliases[col_name]
-                    if alias_info["level"] == self.current_query_level:
-                        self(alias_info["node"])
-                        return
-
-        # For non-alias nodes, process normally
-        self(node)
-
-    def visit_ColumnRef(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
-        """
-        Process column references, but only if we're in a condition context.
-        Skip known column aliases but process their underlying expressions.
-        """
-        if not self.in_condition:
-            return  # Skip if not in a condition context
-
-        if not isinstance(node, ColumnRef) or not self.context_stack:
-            return
-
-        # Get the current query context
-        tables, aliases = self.context_stack[-1]
-
-        # Extract table and column names
-        fields = [f.sval for f in node.fields if hasattr(f, "sval")] if node.fields else []
-
-        # Check if this is a reference to a column alias
-        if len(fields) == 1 and fields[0] in self.column_aliases:
-            # Process the original expression node instead
-            alias_info = self.column_aliases[fields[0]]
-            if alias_info["level"] == self.current_query_level:
-                self.in_condition = True  # Ensure we collect from the aliased expression
-                self(alias_info["node"])
-            return
-
-        if len(fields) == 2:  # Table.column format
-            table_or_alias, column = fields
-            # Resolve alias to actual table
-            table = aliases.get(table_or_alias, table_or_alias)
-
-            # Add to condition columns
-            if table not in self.condition_columns:
-                self.condition_columns[table] = set()
-            self.condition_columns[table].add(column)
-
-        elif len(fields) == 1:  # Unqualified column
-            column = fields[0]
-
-            # For unqualified columns, check all tables in context
-            found_match = False
-            for table in tables:
-                # Skip schema qualification if present
-                if "." in table:
-                    _, table = table.split(".", 1)
-
-                # Add column to all tables that have it
-                if self._column_exists(table, column):
-                    if table not in self.condition_columns:
-                        self.condition_columns[table] = set()
-                    self.condition_columns[table].add(column)
-                    found_match = True
-
-            if not found_match:
-                logger.debug(f"Could not resolve unqualified column '{column}' to any table")
-
-    def _column_exists(self, table: str, column: str) -> bool:
-        """Check if column exists in table."""
-        # TODO
-        # This would normally query the database
-        # For now, we'll return True to collect all possible matches
-        # The actual filtering will happen later
-        return True
+    def visit_JoinExpr(self, ancestors: list[Node], node: JoinExpr) -> Any:  # noqa: N802
+        """Collect the JOIN condition, but not other expressions of the FROM clause."""
+        outer = self.collecting
+        self((node.larg, node.rarg))
+        self.collecting = True
+        if node.quals:
+            self(node.quals)
+        self.collecting = outer
+        return Skip

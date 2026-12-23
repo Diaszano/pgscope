@@ -60,14 +60,14 @@ class Observe:
         self.events: list[tuple[str, str, int, str]] = []
         self.list_sizes: list[int] = []
         self.definitions: dict[str, list[str]] = {}
-        self.after_list: Any = None
+        self.after_create: Any = None
         self.before_reset: Any = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         original = SqlDriver._execute_with_connection
 
         async def execute(driver, connection, query, params, force_readonly):
-            kind = next((name for name in ("hypopg_create_index", "hypopg_list_indexes", "EXPLAIN", "hypopg_reset") if name in query), "query")
+            kind = next((name for name in ("hypopg_create_index", "EXPLAIN", "hypopg_reset") if name in query), "query")
             if kind == "hypopg_reset" and self.before_reset is not None:
                 await self.before_reset(connection)
             async with connection.cursor() as cursor:
@@ -75,13 +75,13 @@ class Observe:
                 pid, database = await cursor.fetchone()
             self.events.append((operation.get(), kind, pid, database))
             rows = await original(driver, connection, query, params, force_readonly)
-            if kind == "hypopg_list_indexes":
-                self.list_sizes.append(len(rows or []))
+            if kind == "hypopg_create_index":
                 async with connection.cursor() as cursor:
                     await cursor.execute("SELECT hypopg_get_indexdef(indexrelid) FROM hypopg_list_indexes")
                     self.definitions[operation.get()] = [row[0] for row in await cursor.fetchall()]
-                if self.after_list is not None:
-                    await self.after_list(connection)
+                self.list_sizes.append(len(self.definitions[operation.get()]))
+                if self.after_create is not None:
+                    await self.after_create(connection)
             return rows
 
         monkeypatch.setattr(SqlDriver, "_execute_with_connection", execute)
@@ -99,7 +99,7 @@ async def test_tuning_sequence_uses_single_backend_pid(tuning_env: Any, monkeypa
     observer.install(monkeypatch)
     response = await server.analyze_query_indexes(["SELECT * FROM tuning_items WHERE value = 7"], 10000, "dta", "app_development")
     assert "Error" not in text_at(response), text_at(response)
-    assert {kind for _, kind, _, _ in observer.events} >= {"hypopg_create_index", "hypopg_list_indexes", "EXPLAIN", "hypopg_reset"}
+    assert {kind for _, kind, _, _ in observer.events} >= {"hypopg_create_index", "EXPLAIN", "hypopg_reset"}
     assert len({pid for _, _, pid, _ in observer.events}) == 1
     assert observer.list_sizes and all(size > 0 for size in observer.list_sizes)
 
@@ -125,7 +125,7 @@ async def _parallel_tuning(monkeypatch: pytest.MonkeyPatch, cross_database: bool
             both_created.set()
         await asyncio.wait_for(both_created.wait(), 10)
 
-    observer.after_list = rendezvous
+    observer.after_create = rendezvous
     responses = await asyncio.gather(
         _analyze("left", "app_development", "tuning_items", "value"),
         _analyze(
@@ -136,7 +136,8 @@ async def _parallel_tuning(monkeypatch: pytest.MonkeyPatch, cross_database: bool
         ),
     )
     assert all("Error" not in text_at(response) for response in responses), [text_at(response) for response in responses]
-    assert observer.list_sizes == [1, 1]
+    # Each analysis creates its index twice, to check the column and to plan the query, and never sees the other one
+    assert observer.list_sizes == [1, 1, 1, 1]
     assert len(observer.definitions["left"]) == len(observer.definitions["right"]) == 1
     assert "(value)" in observer.definitions["left"][0]
     assert ("(account)" if cross_database else "(other)") in observer.definitions["right"][0]
@@ -198,7 +199,7 @@ async def test_cleanup_after_cancel_and_error(
 
     monkeypatch.setattr(AsyncConnection, "close", close)
 
-    async def after_list(connection):
+    async def after_create(connection):
         connection_holder.append(connection)
         created.set()
         if failure == "success":
@@ -217,7 +218,7 @@ async def test_cleanup_after_cancel_and_error(
         else:
             raise RuntimeError("injected reset failure")
 
-    observer.after_list = after_list
+    observer.after_create = after_create
     observer.before_reset = before_reset
     task = asyncio.create_task(_analyze("failed", "app_development", "tuning_items", "value"))
     try:
@@ -243,7 +244,7 @@ async def test_cleanup_after_cancel_and_error(
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    observer.after_list = observer.before_reset = None
+    observer.after_create = observer.before_reset = None
     await _assert_pool_clean(tuning_env)
     response = await _analyze("next", "app_development", "tuning_items", "value")
     assert "Error" not in text_at(response), text_at(response)

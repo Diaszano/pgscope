@@ -10,6 +10,7 @@ from psycopg.conninfo import conninfo_to_dict
 from pgscope.security.errors import DatabaseNotAllowedError
 
 from .database_registry import DatabaseRegistry
+from .sql_driver import SET_LOCAL_STRING_SYNTAX
 from .sql_driver import DbConnPool
 from .sql_driver import SqlDriver
 
@@ -50,6 +51,7 @@ async def database_session(
         stack.push_async_callback(rollback)
         async with connection.cursor() as cursor:
             await cursor.execute("BEGIN TRANSACTION READ ONLY" if restricted else "BEGIN")
+            await cursor.execute(SET_LOCAL_STRING_SYNTAX)
             if restricted:
                 await cursor.execute("SET TRANSACTION READ ONLY")
                 await cursor.execute("SET LOCAL search_path = pg_catalog, public, pg_temp")

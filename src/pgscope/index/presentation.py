@@ -1,6 +1,5 @@
 """Database Tuning Advisor (DTA) tool for pgscope."""
 
-import logging
 import os
 from typing import Any
 
@@ -8,14 +7,10 @@ import humanize
 
 from ..artifacts import ExplainPlanArtifact
 from ..artifacts import calculate_improvement_multiple
-from ..security.errors import log_public_error
-from ..security.errors import to_public_error
 from ..sql import SqlDriver
 from .dta_calc import IndexTuningBase
 from .index_opt_base import IndexDefinition
 from .index_opt_base import IndexTuningResult
-
-logger = logging.getLogger(__name__)
 
 
 class TextPresentation:
@@ -110,64 +105,64 @@ class TextPresentation:
         Execute indexing analysis
 
         Returns:
-            Dict with recommendations or dict with error
+            Dict with recommendations, or dict with the error of a failed pre-check
         """
-        try:
-            # Run the index tuning analysis
-            session = await self.index_tuning.analyze_workload(
-                query_list=query_list,
-                min_calls=min_calls,
-                min_avg_time_ms=min_avg_time_ms,
-                limit=limit,
-                max_index_size_mb=max_index_size_mb,
-            )
+        # Run the index tuning analysis
+        session = await self.index_tuning.analyze_workload(
+            query_list=query_list,
+            min_calls=min_calls,
+            min_avg_time_ms=min_avg_time_ms,
+            limit=limit,
+            max_index_size_mb=max_index_size_mb,
+        )
 
-            # Prepare the response to send back to the caller
-            include_langfuse_trace = os.environ.get("PGSCOPE_INCLUDE_LANGFUSE_TRACE", "true").lower() == "true"
-            langfuse_trace = {"_langfuse_trace": session.dta_traces} if include_langfuse_trace else {}
+        # Prepare the response to send back to the caller
+        include_langfuse_trace = os.environ.get("PGSCOPE_INCLUDE_LANGFUSE_TRACE", "false").lower() == "true"
+        langfuse_trace = {"_langfuse_trace": session.dta_traces} if include_langfuse_trace else {}
 
-            if session.error:
-                return {
-                    "error": session.error,
-                    **langfuse_trace,
-                }
-
-            if not session.recommendations:
-                return {
-                    "recommendations": "No index recommendations found.",
-                    **langfuse_trace,
-                }
-
-            # Calculate overall statistics
-            total_size_bytes = sum(rec.estimated_size_bytes for rec in session.recommendations)
-
-            # Calculate overall performance improvement
-            initial_cost = session.recommendations[0].progressive_base_cost if session.recommendations else 0
-            new_cost = session.recommendations[-1].progressive_recommendation_cost if session.recommendations else 1.0
-            improvement_multiple = calculate_improvement_multiple(initial_cost, new_cost)
-
-            # Build recommendations list
-            recommendations = self._build_recommendations_list(session)
-
-            # Generate query impact section using helper function
-            query_impact = await self._generate_query_impact(session)
-
-            # Create the result JSON object with summary, recommendations, and query impact
+        if session.error:
             return {
-                "summary": {
-                    "total_recommendations": len(session.recommendations),
-                    "base_cost": f"{initial_cost:.1f}",
-                    "new_cost": f"{new_cost:.1f}",
-                    "total_size_bytes": humanize.naturalsize(total_size_bytes),
-                    "improvement_multiple": f"{improvement_multiple:.1f}",
-                },
-                "recommendations": recommendations,
-                "query_impact": query_impact,
+                "error": session.error,
                 **langfuse_trace,
             }
-        except Exception as e:
-            log_public_error(logger, "present_query_analysis", e)
-            return {"error": to_public_error(e).message}
+
+        skipped = {"skipped_queries": session.skipped_queries} if session.skipped_queries else {}
+
+        if not session.recommendations:
+            return {
+                "recommendations": "No index recommendations found.",
+                **skipped,
+                **langfuse_trace,
+            }
+
+        # Calculate overall statistics
+        total_size_bytes = sum(rec.estimated_size_bytes for rec in session.recommendations)
+
+        # Calculate overall performance improvement
+        initial_cost = session.recommendations[0].progressive_base_cost if session.recommendations else 0
+        new_cost = session.recommendations[-1].progressive_recommendation_cost if session.recommendations else 1.0
+        improvement_multiple = calculate_improvement_multiple(initial_cost, new_cost)
+
+        # Build recommendations list
+        recommendations = self._build_recommendations_list(session)
+
+        # Generate query impact section using helper function
+        query_impact = await self._generate_query_impact(session)
+
+        # Create the result JSON object with summary, recommendations, and query impact
+        return {
+            "summary": {
+                "total_recommendations": len(session.recommendations),
+                "base_cost": f"{initial_cost:.1f}",
+                "new_cost": f"{new_cost:.1f}",
+                "total_size_bytes": humanize.naturalsize(total_size_bytes),
+                "improvement_multiple": f"{improvement_multiple:.1f}",
+            },
+            "recommendations": recommendations,
+            "query_impact": query_impact,
+            **skipped,
+            **langfuse_trace,
+        }
 
     def _build_recommendations_list(self, session: IndexTuningResult) -> list[dict[str, Any]]:
         recommendations = []

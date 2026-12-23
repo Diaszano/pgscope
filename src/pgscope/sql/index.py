@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,25 +25,10 @@ class IndexDefinition:
 
     @property
     def name(self) -> str:
-        # Clean column names for use in index naming
-        # Replace special characters with underscores to avoid issues with
-        # functional expressions
-        cleaned_columns = []
-        for col in self.columns:
-            # Replace parentheses and other special characters with underscores
-            # This ensures expressions like LOWER(column_name) work in
-            # index names
-            cleaned_col = col.replace("(", "_").replace(")", "_").replace(" ", "_").replace(",", "_")
-            # Remove consecutive underscores
-            while "__" in cleaned_col:
-                cleaned_col = cleaned_col.replace("__", "_")
-            # Remove trailing underscores
-            cleaned_col = cleaned_col.rstrip("_")
-            cleaned_columns.append(cleaned_col)
-
-        column_part = "_".join(cleaned_columns)
+        # The parts may hold quotes, a schema or an expression such as LOWER(column_name)
+        parts = "_".join(re.sub(r"[^A-Za-z0-9_]+", "_", part).strip("_") for part in (self.table, *self.columns))
         suffix = "" if self.using == "btree" else f"_{self.using}"
-        base = f"crystaldba_idx_{self.table}_{column_part}_{len(self.columns)}"
+        base = f"crystaldba_idx_{parts}_{len(self.columns)}"
         return f"{base}{suffix}"
 
     def __str__(self) -> str:

@@ -7,6 +7,8 @@ import re
 from typing import TYPE_CHECKING
 from typing import Any
 
+from pglast.parser import ParseError
+
 from ..artifacts import ErrorResult
 from ..artifacts import ExplainPlanArtifact
 from ..security.errors import log_public_error
@@ -15,6 +17,7 @@ from ..sql import IndexDefinition
 from ..sql import SafeSqlDriver
 from ..sql import SqlBindParams
 from ..sql import check_postgres_version_requirement
+from ..sql.bind_params import find_parameters
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +148,10 @@ class ExplainPlanTool:
 
     def _has_bind_variables(self, query: str) -> bool:
         """Check if a query contains bind variables ($1, $2, etc)."""
-        return bool(re.search(r"\$\d+", query))
+        try:
+            return bool(find_parameters(query))
+        except ParseError:
+            return False  # nothing is replaced: PostgreSQL gets the text as it is and reports the error
 
     def _has_like_expressions(self, query: str) -> bool:
         """Check if a query contains LIKE expressions, which don't work with GENERIC_PLAN."""
@@ -204,23 +210,25 @@ class ExplainPlanTool:
         """
         failed = False
         try:
-            await self.sql_driver.execute_query("SELECT hypopg_reset();")
-            for index in indexes:
-                await SafeSqlDriver.execute_param_query(
-                    self.sql_driver,
-                    "SELECT hypopg_create_index({});",
-                    [index.definition],
-                )
+            # A failed plan aborts the transaction; without the savepoint the reset below would fail too and cost the connection.
+            async with self.sql_driver.savepoint():
+                await self.sql_driver.execute_query("SELECT hypopg_reset();")
+                for index in indexes:
+                    await SafeSqlDriver.execute_param_query(
+                        self.sql_driver,
+                        "SELECT hypopg_create_index({});",
+                        [index.definition],
+                    )
 
-            # Execute explain with the indexes
-            explain_options = ["FORMAT JSON"]
-            if use_generic_plan:
-                explain_options.append("GENERIC_PLAN")
-            if indexes:
-                explain_options.append("COSTS TRUE")
+                # Execute explain with the indexes
+                explain_options = ["FORMAT JSON"]
+                if use_generic_plan:
+                    explain_options.append("GENERIC_PLAN")
+                if indexes:
+                    explain_options.append("COSTS TRUE")
 
-            explain_plan_query = f"EXPLAIN ({', '.join(explain_options)}) {query_text}"
-            plan_result = await self.sql_driver.execute_query(explain_plan_query)  # type: ignore
+                explain_plan_query = f"EXPLAIN ({', '.join(explain_options)}) {query_text}"
+                plan_result = await self.sql_driver.execute_query(explain_plan_query)  # type: ignore
 
             # Extract the plan
             if plan_result and plan_result[0].cells.get("QUERY PLAN"):

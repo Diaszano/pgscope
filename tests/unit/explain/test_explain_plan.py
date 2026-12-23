@@ -42,6 +42,8 @@ async def test_has_bind_variables():
     # Test without bind variables
     assert tool._has_bind_variables("SELECT * FROM users WHERE id = 1") is False  # type: ignore
     assert tool._has_bind_variables("INSERT INTO users VALUES (1, 'test')") is False  # type: ignore
+    assert tool._has_bind_variables("SELECT '$1', \"$2\", $$ $3 $$ /* $4 */ -- $5") is False  # type: ignore
+    assert tool._has_bind_variables("SELECT 'not closed WHERE id = $1") is False  # type: ignore
 
 
 @pytest.mark.asyncio

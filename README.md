@@ -649,15 +649,18 @@ Generating suggested indexes in pgscope proceeds in several stages:
     However, there is a simpler and more practical approach: to look at the changes in relative terms.
     Most people would agree that a 100x performance improvement is worth it, even if the storage cost is 2x.
     In our implementation, we use a configurable parameter to set this threshold.
-    By default, we require the change in the log (base 10) of the performance improvement to be 2x the difference in the log of the space cost.
-    This works out to allowing a maximum 10x increase in space for a 100x performance improvement.
+    By default, we require the change in the log of the performance improvement to be larger than the difference in the log of the space cost.
+    This works out to allowing a maximum 10x increase in space for a 10x performance improvement.
 
 Our implementation is most closely related to the [Anytime Algorithm](https://www.microsoft.com/en-us/research/wp-content/uploads/2020/06/Anytime-Algorithm-of-Database-Tuning-Advisor-for-Microsoft-SQL-Server.pdf) found in Microsoft SQL Server.
 Compared to [Dexter](https://github.com/ankane/dexter/), an automatic indexing tool for Postgres, we search a larger space and use different heuristics.
 This allows us to generate better solutions at the cost of longer runtime.
 
-We also show the work done in each round of the search, including a comparison of the query plans before and after the addition of each index.
-This give the LLM additional context that it can use when responding to the indexing recommendations.
+The response compares the query plans before and after the recommended indexes, which gives the LLM additional context when responding to the recommendations.
+To also receive the work done in each round of the search, set the environment variable `PGSCOPE_INCLUDE_LANGFUSE_TRACE=true`. It is off by default because the trace is long.
+
+Queries that PostgreSQL cannot plan do not stop the analysis. They are listed in `skipped_queries`, each with the start of the query text and the reason.
+If none of the queries can be planned, the tool returns an error with the first reason.
 
 ### Database Health
 

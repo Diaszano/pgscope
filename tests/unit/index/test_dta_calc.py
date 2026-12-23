@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 import asyncio
 import json
 from logging import getLogger
@@ -10,12 +11,29 @@ import pytest
 import pytest_asyncio
 from pglast import parse_sql
 from pglast.ast import SelectStmt
+from psycopg import OperationalError
+from psycopg.errors import AdminShutdown
+from psycopg.errors import CannotConnectNow
+from psycopg.errors import ConnectionFailure
+from psycopg.errors import DivisionByZero
+from psycopg.errors import LockNotAvailable
+from psycopg.errors import OutOfMemory
+from psycopg.errors import ProgramLimitExceeded
+from psycopg.errors import QueryCanceled
+from psycopg.errors import StatementTooComplex
+from psycopg.errors import TooManyColumns
+from psycopg.errors import UndefinedObject
+from psycopg.errors import UndefinedTable
+from psycopg_pool import PoolTimeout
 
 from pgscope.artifacts import ExplainPlanArtifact
 from pgscope.index.dta_calc import ColumnCollector
 from pgscope.index.dta_calc import ConditionColumnCollector
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.index.dta_calc import IndexRecommendation
+from pgscope.index.index_opt_base import IndexTuningResult
+from pgscope.security.errors import PublicToolError
+from pgscope.sql.database_registry import DatabaseUnavailableError
 
 logger = getLogger(__name__)
 
@@ -24,18 +42,14 @@ logger = getLogger(__name__)
 async def test_existing_index_literals_are_not_logged(create_dta, caplog):
     definition = "CREATE INDEX private_idx ON users (email) WHERE email = 'private-index-sentinel@example.test'"
     with (
-        patch.object(create_dta, "_get_existing_indexes", AsyncMock(return_value=[{"definition": definition}])),
-        patch.object(create_dta, "generate_candidates", AsyncMock(return_value=[])),
-        patch.object(create_dta, "_evaluate_configuration_cost", AsyncMock(return_value=1.0)),
-        patch.object(create_dta, "_enumerate_greedy", AsyncMock(return_value=(set(), 1.0))),
+        patch.object(create_dta, "_get_existing_indexes", AsyncMock(return_value={definition})),
         caplog.at_level("DEBUG", logger="pgscope.index.dta_calc"),
     ):
-        create_dta.max_runtime_seconds = 0
-        await create_dta._generate_recommendations([])
+        await create_dta.generate_candidates([("q", parse_sql("SELECT * FROM users WHERE email = 'x'")[0].stmt, 1.0)])
 
     assert "private-index-sentinel@example.test" not in caplog.text
     assert definition not in caplog.text
-    assert "Existing indexes: 1" in caplog.text
+    assert "Existing indexes on users: 1" in caplog.text
 
 
 class MockCell:
@@ -105,6 +119,9 @@ async def test_index_equality():
 
     assert idx1.index_definition == idx2.index_definition
     assert idx1.index_definition != idx3.index_definition
+    assert idx1 == idx2
+    assert idx1 != idx3
+    assert idx1 != "users"
 
 
 @pytest.mark.asyncio
@@ -138,6 +155,8 @@ async def test_generate_candidates(async_sql_driver, create_dta):
     """Test index candidate generation."""
     global responses
     responses = [
+        # existing indexes
+        [MockCell({"definition": None})],
         # information_schema.columns
         [
             MockCell(
@@ -151,12 +170,6 @@ async def test_generate_candidates(async_sql_driver, create_dta):
                 }
             )
         ],
-        # create index users.name
-        [MockCell({"indexrelid": 123})],
-        # pg_stat_statements
-        [MockCell({"index_name": "crystaldba_idx_users_name_1", "index_size": 81920})],
-        # hypopg_reset
-        [],
     ]
     global responses_index
     responses_index = 0
@@ -177,10 +190,10 @@ async def test_generate_candidates(async_sql_driver, create_dta):
 
     q1 = "SELECT * FROM users WHERE name = 'Alice'"
     queries = [(q1, parse_sql(q1)[0].stmt, 1.0)]
-    candidates = await dta.generate_candidates(queries, set())
+    candidates = await dta.generate_candidates(queries)
 
     assert any(c.table == "users" and c.columns == ("name",) for c in candidates)
-    assert candidates[0].estimated_size_bytes == 10 * 8192
+    assert responses_index == 3  # the catalog, plus one hypothetical index to prove that the column can be indexed
 
 
 @pytest.mark.asyncio
@@ -205,7 +218,9 @@ async def test_analyze_workload(async_sql_driver, create_dta):
                 return [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 100.0}}]})]  # Current cost
         elif "hypopg_reset" in query:
             return None
-        elif "FROM information_schema.columns c" in query:
+        elif "FROM pg_class t" in query and "pg_indexes" in query:
+            return [MockCell({"definition": None})]
+        elif "information_schema.columns c" in query:
             return [
                 MockCell(
                     {
@@ -219,7 +234,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
                 ),
             ]
         elif "pg_stats" in query:
-            return [MockCell({"total_width": 10, "total_distinct": 100})]  # For index size estimation
+            return [MockCell({"total_width": 10, "row_count": 100})]  # For index size estimation
         elif "pg_extension" in query:
             return [MockCell({"exists": 1})]
         elif "hypopg_disable_index" in query:
@@ -229,7 +244,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
         elif "pg_total_relation_size" in query:
             return [MockCell({"rel_size": 100000})]
         elif "pg_stat_user_tables" in query:
-            return [MockCell({"last_analyze": "2023-01-01"})]
+            return [MockCell({"analyzed_at": "2023-01-01"})]
         return None  # Default response for unrecognized queries
 
     async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
@@ -248,9 +263,8 @@ async def test_error_handling(async_sql_driver, create_dta):
     # Test HypoPG setup failure
     async_sql_driver.execute_query = AsyncMock(side_effect=RuntimeError("HypoPG not available"))
     dta = create_dta
-    session = await dta.analyze_workload(min_calls=50, min_avg_time_ms=5.0)
-    assert session.error == "The operation failed."
-    assert "HypoPG not available" not in session.error
+    with pytest.raises(RuntimeError, match="HypoPG not available"):
+        await dta.analyze_workload(min_calls=50, min_avg_time_ms=5.0)
 
     # Test invalid query handling
     async_sql_driver.execute_query = AsyncMock(return_value=None)
@@ -324,6 +338,24 @@ async def test_index_exists(create_dta):
             "expected": False,
             "description": "Expression index vs regular column",
         },
+        {
+            "candidate": IndexRecommendation("orders", ("email",)),
+            "existing_defs": {"CREATE INDEX x ON public.orders USING btree (email) WHERE deleted"},
+            "expected": False,
+            "description": "Partial index serves only part of the rows",
+        },
+        {
+            "candidate": IndexRecommendation('"Users"', ('"userId"',)),
+            "existing_defs": {'CREATE INDEX x ON public."Users" USING btree ("userId")'},
+            "expected": True,
+            "description": "Quoted names",
+        },
+        {
+            "candidate": IndexRecommendation("users", ('"userId"',)),
+            "existing_defs": {"CREATE INDEX x ON public.users USING btree (userid)"},
+            "expected": False,
+            "description": "Names that differ only in case",
+        },
     ]
 
     # Run all test cases
@@ -352,36 +384,48 @@ async def test_index_exists(create_dta):
             )
 
 
+@pytest.mark.parametrize(("rows", "width", "expected"), [(1_000_000, 8, 22_222_222), (0, 8, 0), (-1, 8, 0)])
+def test_index_size_uses_row_count(rows, width, expected):
+    dta = DatabaseTuningAdvisor(MagicMock())
+    assert dta._estimate_index_size_internal({"total_width": width, "row_count": rows}) == expected
+
+
 @pytest.mark.asyncio
-async def test_ndistinct_handling(create_dta):
-    """Test handling of ndistinct values in row estimation calculations."""
-    dta = create_dta
+async def test_autoanalyze_satisfies_precheck(create_dta):
+    session = IndexTuningResult(session_id="1", budget_mb=1)
+    with patch("pgscope.index.index_opt_base.check_hypopg_installation_status", AsyncMock(return_value=(True, ""))):
+        create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"analyzed_at": "2024-01-01"})])
+        assert await create_dta._run_prechecks(session) is None
+        assert "last_autoanalyze" in create_dta.sql_driver.execute_query.call_args.args[0]
 
-    # Test cases with different ndistinct values
-    test_cases = [
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": 5,
-            },  # Positive ndistinct
-            "expected": 180,  # 18.0 * 5.0 * 2.0
-        },
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": -0.5,
-            },  # Negative ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
-        {
-            "stats": {"total_width": 10.0, "total_distinct": 0},  # Zero ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
-    ]
+        create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"analyzed_at": None})])
+        failed = await create_dta._run_prechecks(session)
+        assert failed is session and "ANALYZE" in (session.error or "")
 
-    for case in test_cases:
-        result = dta._estimate_index_size_internal(stats=case["stats"])
-        assert result == case["expected"], f"Failed for n_distinct={case['stats']['total_distinct']}. Expected: {case['expected']}, Got: {result}"
+
+@pytest.mark.asyncio
+async def test_greedy_stops_inside_a_round(create_dta):
+    create_dta._check_time = MagicMock(side_effect=lambda: create_dta._check_time.call_count > 2)
+    create_dta._evaluate_configuration_cost = AsyncMock(side_effect=[50.0, 40.0])
+    create_dta._estimate_index_size = AsyncMock(return_value=8192)
+    create_dta._get_table_size = AsyncMock(return_value=10_000_000)
+    candidates = {IndexRecommendation("t", (f"c{i}",)) for i in range(50)}
+
+    indexes, cost = await create_dta._enumerate_greedy([], set(), 100.0, candidates)
+
+    assert create_dta._evaluate_configuration_cost.await_count == 2
+    assert (len(indexes), cost) == (1, 40.0)  # the best index found before the limit is kept
+
+
+@pytest.mark.asyncio
+async def test_greedy_accepts_a_table_without_known_size(create_dta):
+    """A table never analyzed and still empty gives zero bytes for the table and for the index."""
+    create_dta._check_time = MagicMock(return_value=False)
+    create_dta._evaluate_configuration_cost = AsyncMock(return_value=40.0)
+    create_dta._estimate_index_size = AsyncMock(return_value=0)
+    create_dta._get_table_size = AsyncMock(return_value=0)
+    indexes, cost = await create_dta._enumerate_greedy([], set(), 100.0, {IndexRecommendation("t", ("a",))})
+    assert (len(indexes), cost) == (1, 40.0)
 
 
 @pytest.mark.asyncio
@@ -507,25 +551,21 @@ async def test_basic_workload_analysis(async_sql_driver):
         if "pg_extension" in query:
             return [MockCell({"extversion": "1.4"})]
         if "last_analyze" in query:
-            return [MockCell({"last_analyze": "2024-01-01 00:00:00"})]
+            return [MockCell({"analyzed_at": "2024-01-01 00:00:00"})]
         if "pg_stat_statements" in query:
             return [MockCell({"queryid": i, "avg_exec_time": 10.0, **entry}) for i, entry in enumerate(workload)]
-        if "FROM pg_indexes" in query:
-            return []
+        if "pg_indexes" in query:
+            return [MockCell({"definition": None})]
         if "information_schema.columns" in query:
             return [
                 MockCell({"table_name": table, "column_name": column, "potential_long_text": False})
                 for table, column in (("users", "name"), ("orders", "user_id"))
-            ]
-        if "hypopg_list_indexes" in query:
-            return [
-                MockCell({"index_name": f"crystaldba_idx_{table}_{column}_1", "index_size": 4000})
-                for table, column in (("users", "name"), ("orders", "user_id"))
+                if f"to_regclass('{table}')" in query
             ]
         if "pg_total_relation_size" in query:
             return [MockCell({"rel_size": 10000})]
-        if "FROM pg_stats" in query:
-            return [MockCell({"total_width": 8, "total_distinct": 50})]
+        if "pg_stats" in query:
+            return [MockCell({"total_width": 8, "row_count": 50})]
         raise AssertionError(f"Unexpected test query: {query}")
 
     async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
@@ -545,7 +585,6 @@ async def test_replace_parameters_basic(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"users": ["name", "id", "status"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("users", "name"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "character varying",
@@ -559,7 +598,7 @@ async def test_replace_parameters_basic(create_dta):
     assert result == "select * from users where name = 'John'"
 
     # Verify the column was identified correctly
-    dta._sql_bind_params._identify_parameter_column.assert_called_once()
+    dta._sql_bind_params._get_column_statistics.assert_awaited_once_with("users", "name")
 
 
 @pytest.mark.asyncio
@@ -569,7 +608,6 @@ async def test_replace_parameters_numeric(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"orders": ["id", "amount", "user_id"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("orders", "amount"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "numeric",
@@ -584,7 +622,6 @@ async def test_replace_parameters_numeric(create_dta):
     assert result == "select * from orders where amount > 100.0"
 
     # Equality query
-    dta._identify_parameter_column = MagicMock(return_value=("orders", "amount"))
     query = "SELECT * FROM orders WHERE amount = $1"
     result = await dta._sql_bind_params.replace_parameters(query.lower())
     assert result == "select * from orders where amount = 99.99"
@@ -597,7 +634,6 @@ async def test_replace_parameters_date(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"orders": ["id", "order_date", "user_id"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("orders", "order_date"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "timestamp without time zone",
@@ -618,7 +654,6 @@ async def test_replace_parameters_like(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"users": ["name", "email"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("users", "name"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "character varying",
@@ -644,18 +679,6 @@ async def test_replace_parameters_multiple(create_dta):
             "orders": ["id", "user_id", "amount", "order_date"],
         }
     )
-
-    # We'll need to return different values based on the context
-    def identify_column_side_effect(context, table_columns: dict[str, set[str]]):
-        if "status =" in context:
-            return ("users", "status")
-        elif "amount BETWEEN" in context:
-            return ("orders", "amount")
-        elif "order_date >" in context:
-            return ("orders", "order_date")
-        return None
-
-    dta._sql_bind_params._identify_parameter_column = MagicMock(side_effect=identify_column_side_effect)
 
     def get_stats_side_effect(table, column):
         if table == "users" and column == "status":
@@ -732,36 +755,20 @@ async def test_extract_columns(create_dta):
 @pytest.mark.asyncio
 async def test_identify_parameter_column(create_dta):
     """Test identifying which column a parameter belongs to."""
-    dta = create_dta
-    table_columns = {
-        "users": ["id", "name", "status", "email"],
-        "orders": ["id", "user_id", "amount", "order_date"],
+
+    def identify(query):
+        collector = ColumnCollector()
+        collector(parse_sql(query))
+        return {number: (tables, column) for number, (tables, column, _) in collector.parameters.items()}
+
+    assert identify("SELECT * FROM users WHERE name = $1") == {1: (["users"], "name")}
+    assert identify("SELECT * FROM users WHERE email LIKE $1") == {1: (["users"], "email")}
+    assert identify("SELECT * FROM orders WHERE amount > $1") == {1: (["orders"], "amount")}
+    assert identify("SELECT * FROM orders WHERE order_date BETWEEN $1 AND $2") == {
+        1: (["orders"], "order_date"),
+        2: (["orders"], "order_date"),
     }
-
-    # Test equality pattern
-    context = "SELECT * FROM users WHERE name = $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("users", "name")
-
-    # Test LIKE pattern
-    context = "SELECT * FROM users WHERE email LIKE $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("users", "email")
-
-    # Test range pattern
-    context = "SELECT * FROM orders WHERE amount > $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("orders", "amount")
-
-    # Test BETWEEN pattern
-    context = "SELECT * FROM orders WHERE order_date BETWEEN $1 AND $2"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("orders", "order_date")
-
-    # Test no match
-    context = "SELECT * FROM users WHERE $1"  # Invalid but should handle gracefully
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result is None
+    assert identify("SELECT * FROM users WHERE $1") == {}
 
 
 @pytest.mark.asyncio
@@ -858,7 +865,7 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
     LEFT JOIN orders o ON u.id = o.user_id
     WHERE u.status = 'active'
     GROUP BY u.name
-    HAVING order_count > 5
+    HAVING COUNT(o.id) > 5
     ORDER BY order_count DESC
     """
     parsed = parse_sql(query)[0].stmt
@@ -874,9 +881,6 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
         "orders": {"user_id", "id"},
     }
 
-    # Verify order_count is recognized as an alias
-    assert "order_count" in cond_collector.column_aliases
-
     collector = ColumnCollector()
     collector(parsed)
 
@@ -888,7 +892,7 @@ async def test_condition_column_collector_with_alias(async_sql_driver):
 
 @pytest.mark.asyncio
 async def test_complex_query_with_alias_in_conditions(async_sql_driver):
-    """Test complex query with aliases used in multiple conditions."""
+    """Test complex query with aliased expressions; PostgreSQL accepts an alias only in GROUP BY and ORDER BY."""
     query = """
     SELECT
         u.name,
@@ -898,9 +902,9 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
         SUM(o.total) as revenue
     FROM users u
     LEFT JOIN orders o ON u.id = o.user_id
-    WHERE u.status = 'active' AND join_year > 2020
+    WHERE u.status = 'active' AND EXTRACT(YEAR FROM u.created_at) > 2020
     GROUP BY u.name, u.email, join_year
-    HAVING order_count > 10 AND revenue > 1000
+    HAVING COUNT(o.id) > 10 AND SUM(o.total) > 1000
     ORDER BY revenue DESC
     """
     parsed = parse_sql(query)[0].stmt
@@ -909,7 +913,7 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
     collector = ColumnCollector()
     collector(parsed)
 
-    # Should extract the underlying columns from aliases used in conditions
+    # Should extract the underlying columns of the conditions, never the aliases
     assert collector.columns == {
         "users": {"id", "status", "created_at", "name", "email"},
         "orders": {"user_id", "id", "total"},
@@ -918,16 +922,11 @@ async def test_complex_query_with_alias_in_conditions(async_sql_driver):
     collector = ConditionColumnCollector()
     collector(parsed)
 
-    # Should extract the underlying columns from aliases used in conditions
+    # Should extract the underlying columns of the conditions, never the aliases
     assert collector.condition_columns == {
         "users": {"id", "status", "created_at"},
         "orders": {"user_id", "id", "total"},
     }
-
-    # Verify aliases are recognized
-    assert "join_year" in collector.column_aliases
-    assert "order_count" in collector.column_aliases
-    assert "revenue" in collector.column_aliases
 
 
 @pytest.mark.asyncio
@@ -982,6 +981,79 @@ async def test_extract_condition_columns(async_sql_driver):
 
     # Check results
     assert collector.condition_columns == {"users": {"active"}, "orders": {"status"}}
+
+
+def _collected(query):
+    statement = parse_sql(query)[0].stmt
+    assert statement is not None
+    conditions = ConditionColumnCollector()
+    conditions(statement)
+    everything = ColumnCollector()
+    everything(statement)
+    return conditions.condition_columns, everything.columns
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT * FROM sales.orders o WHERE o.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM sales.orders WHERE orders.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM sales.orders WHERE sales.orders.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM orders WHERE public.orders.cust = 1", {"orders": {"cust"}}),
+        (
+            "SELECT * FROM sales.orders, public.orders WHERE sales.orders.a = 1 AND public.orders.b = 1",
+            {"sales.orders": {"a"}, "public.orders": {"b"}},
+        ),
+        ('SELECT * FROM "Users" WHERE "userId" = 1', {'"Users"': {'"userId"'}}),
+        ('SELECT * FROM "a""b" WHERE "x;y" = 1', {'"a""b"': {'"x;y"'}}),
+        ("SELECT * FROM a JOIN b ON true WHERE zip = 1", {"a": {"zip"}, "b": {"zip"}}),
+        # a CTE is not a table, whatever its alias, and its name hides the table only where it is visible
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x WHERE city = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x y WHERE y.city = 1", {"people": {"zip"}}),
+        ("WITH people AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM people WHERE city = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5), y AS (SELECT * FROM x WHERE a = 1) SELECT * FROM y WHERE b = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT 1) SELECT * FROM public.x WHERE a = 1", {"public.x": {"a"}}),
+        (
+            "WITH RECURSIVE x AS (SELECT * FROM t WHERE a = 1 UNION ALL SELECT * FROM x WHERE b = 1) SELECT * FROM x WHERE c = 1",
+            {"t": {"a"}},
+        ),
+        # a correlated subquery reaches the tables of the outer query
+        ("SELECT * FROM a o WHERE EXISTS (SELECT 1 FROM b WHERE b.x = o.y)", {"a": {"y"}, "b": {"x"}}),
+    ],
+)
+def test_condition_columns_name_the_real_table(query, expected):
+    conditions, everything = _collected(query)
+    assert conditions == expected
+    assert everything == expected
+
+
+@pytest.mark.asyncio
+async def test_candidates_need_a_real_table_and_column(create_dta):
+    async def execute_query(query):
+        if "pg_indexes" in query:
+            return [MockCell({"definition": None})] if "to_regclass('people')" in query else []
+        if "information_schema.columns" in query:
+            return [MockCell({"column_name": "zip", "potential_long_text": False})]
+        return []
+
+    create_dta.sql_driver.execute_query = AsyncMock(side_effect=execute_query)
+    query = "SELECT * FROM missing m JOIN people p ON true WHERE zip = 5 AND ghost = 1"
+    candidates = await create_dta.generate_candidates([(query, parse_sql(query)[0].stmt, 1.0)])
+    assert [(c.table, c.columns) for c in candidates] == [("people", ("zip",))]
+
+
+@pytest.mark.asyncio
+async def test_hostile_names_never_leave_the_catalog_literals(create_dta):
+    query = """SELECT * FROM "x\\'; DROP TABLE t; --" WHERE "y\\'); DROP TABLE t; --" = 1"""
+    create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"definition": None, "column_name": "z", "potential_long_text": False})])
+    ((table, columns),) = _collected(query)[0].items()
+    await create_dta.generate_candidates([(query, parse_sql(query)[0].stmt, 1.0)])
+    create_dta.sql_driver.execute_query.return_value = [MockCell({"rel_size": None, "total_width": 4, "row_count": 1})]
+    assert await create_dta._get_table_size(table) == 0
+    await create_dta._estimate_index_size(table, list(columns))
+    statements = [call.args[0] for call in create_dta.sql_driver.execute_query.call_args_list]
+    assert len(statements) == 4
+    assert all(len(parse_sql(statement)) == 1 for statement in statements)
 
 
 @pytest.mark.asyncio
@@ -1100,10 +1172,6 @@ async def test_enumerate_greedy_pareto_cost_benefit(async_sql_driver):
             return index_sizes.get(index_num, 1024 * 1024)
         return 1024 * 1024
 
-    # Mock the estimate_table_size method
-    async def mock_estimate_table_size(table):
-        return base_relation_size
-
     # Mock SQL driver execute_query method to simulate getting table size
     async def mock_execute_query(query):
         logger.info(f"mock_execute_query: {query}")
@@ -1113,7 +1181,7 @@ async def test_enumerate_greedy_pareto_cost_benefit(async_sql_driver):
 
     dta._evaluate_configuration_cost = AsyncMock(side_effect=mock_evaluate_cost)  # type: ignore
     dta._estimate_index_size = AsyncMock(side_effect=mock_index_size)  # type: ignore
-    dta._estimate_table_size = AsyncMock(side_effect=mock_estimate_table_size)  # type: ignore
+    async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
 
     # Set alpha parameter for cost/benefit analysis
     dta.pareto_alpha = 2.0
@@ -1263,3 +1331,82 @@ async def test_dta_workload_filters_current_dbid(async_sql_driver, create_dta):
     dbid_filter = "dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())"
     assert dbid_filter in sql
     assert sql.index("FROM pg_stat_statements") < sql.index(dbid_filter) < sql.index("ORDER BY") < sql.index("LIMIT")
+
+
+@pytest.mark.asyncio
+async def test_queries_that_cannot_be_planned_are_skipped(create_dta):
+    async def explain(query, _indexes):
+        if "missing" in query:
+            raise UndefinedTable('relation "missing" does not exist')
+        return {"Plan": {"Total Cost": 1.0}}
+
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=explain)
+    good, bad = "SELECT * FROM users WHERE a = 1", "SELECT * FROM missing WHERE a = 1"
+    workload = await create_dta._validate_and_parse_workload([{"query": bad}, {"query": good}])
+    assert [q["query"] for q in workload] == [good]
+    assert create_dta._skipped_queries == [
+        {"query": bad, "reason": "The database rejected the statement (UndefinedTable, SQLSTATE 42P01)."},
+    ]
+
+    with pytest.raises(PublicToolError) as error:
+        await create_dta._validate_and_parse_workload([{"query": bad}])
+    assert error.value.code == "NO_ANALYZABLE_QUERIES"
+    assert "42P01" in error.value.message
+
+
+@pytest.mark.asyncio
+async def test_cancellation_is_not_a_skipped_query(create_dta):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE a = 1"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OperationalError, PoolTimeout, ConnectionFailure, AdminShutdown, CannotConnectNow, DatabaseUnavailableError])
+async def test_lost_connection_stops_the_workload_validation(create_dta, error):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=error("connection lost"))
+    with pytest.raises(error):
+        await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE id = 1"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TooManyColumns, StatementTooComplex, OutOfMemory, LockNotAvailable, QueryCanceled])
+async def test_error_of_one_statement_skips_only_that_query(create_dta, error):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=[error("one statement"), {}])
+    queries = ["SELECT * FROM users WHERE id = 1", "SELECT * FROM users WHERE id = 2"]
+    kept = await create_dta._validate_and_parse_workload([{"query": query} for query in queries])
+    assert [entry["query"] for entry in kept] == queries[1:]
+    assert [skipped["query"] for skipped in create_dta._skipped_queries] == queries[:1]
+
+
+@pytest.mark.asyncio
+async def test_candidate_over_the_index_size_limit_is_skipped(create_dta):
+    async def cost(_queries, indexes):
+        if any("wide" in index.columns for index in indexes):
+            raise ProgramLimitExceeded("index row size")
+        return 40.0
+
+    create_dta._evaluate_configuration_cost = cost
+    create_dta._check_time = MagicMock(return_value=False)
+    create_dta._estimate_index_size = AsyncMock(return_value=8192)
+    create_dta._get_table_size = AsyncMock(return_value=10_000_000)
+    candidates = {IndexRecommendation("t", ("wide", "a")), IndexRecommendation("t", ("a",))}
+    indexes, found = await create_dta._enumerate_greedy([], set(), 100.0, candidates)
+    assert ([index.columns for index in indexes], found) == ([("a",)], 40.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OperationalError("connection lost"), QueryCanceled("timeout"), DivisionByZero("unrelated")])
+async def test_only_a_rejected_index_drops_the_candidate(create_dta, error):
+    rejected = UndefinedObject("no operator class")
+    candidates = [IndexRecommendation("users", ("a",)), IndexRecommendation("users", ("b",)), IndexRecommendation("users", ("a", "b"))]
+
+    async def reject_b(query):
+        if "(b)" in query:
+            raise rejected
+
+    create_dta.sql_driver.execute_query = AsyncMock(side_effect=reject_b)
+    assert await create_dta._filter_unindexable_columns(candidates) == candidates[:1]
+    rejected = error
+    with pytest.raises(type(error)):
+        await create_dta._filter_unindexable_columns(candidates)

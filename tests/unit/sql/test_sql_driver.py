@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from pgscope.sql import DbConnPool
+from pgscope.sql import SafeSqlDriver
 from pgscope.sql import SqlDriver
 
 
@@ -382,3 +383,16 @@ async def test_sql_syntax_error_does_not_invalidate_pool():
 
     # Same driver and pool remain usable after the SQL error
     assert await driver.execute_query("SELECT 1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap", [lambda driver: driver, SafeSqlDriver])
+async def test_savepoint_only_inside_a_session_transaction(wrap):
+    connection = MagicMock()
+    async with wrap(SqlDriver(conn=connection)).savepoint():
+        pass
+    connection.transaction.assert_not_called()
+
+    async with wrap(SqlDriver(conn=connection, owns_transaction=False)).savepoint():
+        connection.transaction.return_value.__aenter__.assert_awaited_once()
+    connection.transaction.return_value.__aexit__.assert_awaited_once()

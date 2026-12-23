@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 from typing import ClassVar
 from typing import LiteralString
@@ -943,6 +944,9 @@ class SafeSqlDriver(SqlDriver):
         elif isinstance(attr, (list, tuple)):
             for item in attr:
                 cls._validate_children(item)
+
+    def savepoint(self) -> AbstractAsyncContextManager[Any]:
+        return self.sql_driver.savepoint()
 
     def validate(self, query: str) -> None:
         """Apply the restricted SQL policy before execution."""
