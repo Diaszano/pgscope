@@ -3,6 +3,7 @@
 import logging
 import os
 import secrets
+from collections.abc import AsyncGenerator
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 import docker
 import psycopg
 import pytest
+import pytest_asyncio
 from docker import errors as docker_errors
 from psycopg import sql
 from testcontainers.community.postgres import PostgresContainer
@@ -122,3 +124,29 @@ def _multidb_container(image: str) -> Generator[MultiDbPostgres]:
             version_res = conn.execute("SHOW server_version").fetchone()
             object.__setattr__(pg, "server_version", version_res[0] if version_res else "")
         yield pg
+
+
+@pytest_asyncio.fixture
+async def unrestricted_tools(multidb_postgres: MultiDbPostgres, monkeypatch) -> AsyncGenerator[MultiDbPostgres]:
+    """Server globals in unrestricted mode against app_development; tests create their own tables (owned by the MCP role)."""
+    import pgscope.server as app
+    from pgscope.database_config import parse_database_config
+    from pgscope.sql.database_catalog import DatabaseCatalog
+    from pgscope.sql.database_registry import DatabaseRegistry
+
+    config = parse_database_config(
+        {"DATABASE_URI": multidb_postgres.mcp_bootstrap_uri, "DATABASE_AUTO_DISCOVER": "true", "DATABASE_DEFAULT_DATABASE": "app_development"},
+        None,
+        None,
+    )
+    registry = DatabaseRegistry(config, DatabaseCatalog(config))
+    await registry.start()
+    monkeypatch.setattr(app, "database_config", config)
+    monkeypatch.setattr(app, "registry", registry)
+    monkeypatch.setattr(app, "current_access_mode", app.AccessMode.UNRESTRICTED)
+    try:
+        yield multidb_postgres
+    finally:
+        await registry.close_all()
+        with multidb_postgres.admin("app_development") as conn:
+            conn.execute("DROP TABLE IF EXISTS a, b, p CASCADE")
