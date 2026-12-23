@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from psycopg import OperationalError
+from psycopg.errors import UndefinedColumn
+from psycopg.errors import UndefinedTable
 
 from pgscope.security.errors import DatabaseNotAllowedError
 from pgscope.security.errors import PublicToolError
@@ -59,3 +61,17 @@ def test_public_tool_error_has_stable_text_contract():
     error = PublicToolError("INTERNAL_ERROR", "The operation failed.")
     assert str(error) == "The operation failed."
     assert error.retryable is False
+
+
+def test_sql_error_exposes_only_name_and_sqlstate():
+    public = to_public_error(UndefinedColumn('column "secret_col" does not exist'))
+    assert (public.code, public.retryable) == ("SQL_ERROR", False)
+    assert public.message == "The database rejected the statement (UndefinedColumn, SQLSTATE 42703)."
+
+
+def test_driver_error_without_sqlstate_stays_generic():
+    assert to_public_error(UndefinedTable("secret")).code == "SQL_ERROR"
+    assert to_public_error(OperationalError("secret")).code == "DATABASE_UNAVAILABLE"
+    import psycopg
+
+    assert to_public_error(psycopg.Error("secret")).code == "INTERNAL_ERROR"

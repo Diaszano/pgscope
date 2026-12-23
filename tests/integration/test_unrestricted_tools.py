@@ -1,5 +1,9 @@
+from typing import cast
+
 import pytest
 import pytest_asyncio
+from mcp.types import CallToolResult
+from mcp.types import TextContent
 
 import pgscope.server as app
 
@@ -35,3 +39,11 @@ async def test_constraint_columns_come_only_from_the_requested_table(fk_tables):
 async def test_check_constraint_without_key_columns_still_listed(fk_tables):
     details = await app.database_inspection_service().get_object_details("public", "b")
     assert {"name": "b_pos", "type": "CHECK", "columns": []} in details["constraints"]
+
+
+@pytest.mark.asyncio
+async def test_sql_failure_is_an_error_with_sqlstate_only(fk_tables):
+    result = cast(CallToolResult, await app.execute_sql("SELECT nope FROM p"))
+    assert result.is_error is True
+    text = cast(TextContent, result.content[0]).text
+    assert "42703" in text and "nope" not in text
