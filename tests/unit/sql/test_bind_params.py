@@ -8,6 +8,7 @@ from pglast import parse_sql
 from pgscope.index.dta_calc import DatabaseTuningAdvisor
 from pgscope.sql import SqlBindParams
 from pgscope.sql.bind_params import sql_literal
+from pgscope.sql.names import sql_name
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,3 +135,31 @@ async def test_workload_keeps_case():
     query = "SELECT * FROM \"Users\" WHERE status = 'ACTIVE'"
     workload = await DatabaseTuningAdvisor(driver)._validate_and_parse_workload([{"query": query}])
     assert workload[0]["query"] == query
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ('SELECT * FROM "Users" WHERE "userId" = $1', 'SELECT * FROM "Users" WHERE "userId" = 7'),
+        ('SELECT * FROM "Users" u WHERE u."userId" BETWEEN $1 AND $2', 'SELECT * FROM "Users" u WHERE u."userId" BETWEEN 5 AND 9'),
+        ('SELECT * FROM "Users" JOIN other ON true WHERE "userId" = $1', 'SELECT * FROM "Users" JOIN other ON true WHERE "userId" = 7'),
+        ('SELECT * FROM other JOIN "Users" ON true WHERE "userId" BETWEEN $1 AND $2', None),
+    ],
+)
+async def test_statistics_are_read_from_the_table_that_has_the_column(query, expected):
+    async def stats(table, column):
+        if (table, column) == ('"Users"', '"userId"'):
+            return {"data_type": "integer", "common_vals": [7], "histogram_bounds": [5, 7, 9]}
+        return None
+
+    result = await params_with(stats).replace_parameters(query)
+    assert result == (expected or 'SELECT * FROM other JOIN "Users" ON true WHERE "userId" BETWEEN 5 AND 9')
+
+
+async def test_column_statistics_query_quotes_hostile_names():
+    name = "x\\'; DROP TABLE o; --"
+    driver = MagicMock()
+    driver.execute_query = AsyncMock(return_value=[])
+    await SqlBindParams(driver)._get_column_statistics(sql_name("public", name), sql_name(name))
+    statements = parse_sql(driver.execute_query.call_args.args[0])
+    assert len(statements) == 1

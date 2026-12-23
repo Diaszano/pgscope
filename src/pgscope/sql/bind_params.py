@@ -17,11 +17,14 @@ from pglast.ast import SortGroupClause
 from pglast.visitors import Visitor
 
 from ..security.errors import log_public_error
+from .names import raw_name
+from .names import sql_name
 from .safe_sql import SafeSqlDriver
 from .sql_driver import SqlDriver
 
 logger = logging.getLogger(__name__)
 
+_IDENTIFIER = r'(?:\w+|"(?:[^"]|"")+")'
 _NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision"}
 
 
@@ -39,11 +42,34 @@ def sql_literal(value: Any) -> str:
 # --- Visitor Classes ---
 
 
-class TableAliasVisitor(Visitor):
-    """Extracts table aliases and names from the SQL AST."""
+def cte_references(node: Any, visible: frozenset[str] = frozenset()) -> set[int]:
+    """Return the id() of each RangeVar that names a CTE in scope instead of a table."""
+    if isinstance(node, tuple):
+        return {ref for item in node for ref in cte_references(item, visible)}
+    if not isinstance(node, Node):
+        return set()
+    if isinstance(node, RangeVar):
+        return {id(node)} if node.schemaname is None and node.relname in visible else set()
+    refs: set[int] = set()
+    with_clause: Any = getattr(node, "withClause", None)
+    if with_clause:
+        if with_clause.recursive:
+            visible |= {cte.ctename for cte in with_clause.ctes}
+        for cte in with_clause.ctes:
+            refs |= cte_references(cte.ctequery, visible)
+            visible |= {cte.ctename}
+    for member in node:
+        if member != "withClause":
+            refs |= cte_references(getattr(node, member), visible)
+    return refs
 
-    def __init__(self) -> None:
+
+class TableAliasVisitor(Visitor):
+    """Extracts tables, as SQL names, and the aliases that point to them."""
+
+    def __init__(self, cte_refs: set[int] | None = None) -> None:
         super().__init__()  # Initialize the base Visitor class
+        self.cte_refs = cte_refs or set()
         self.aliases: dict[str, str] = {}
         self.tables: set[str] = set()
 
@@ -54,10 +80,11 @@ class TableAliasVisitor(Visitor):
     def visit_RangeVar(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
         """Visit table references, including those in FROM clause."""
         if isinstance(node, RangeVar):  # Type narrowing for RangeVar
-            if node.relname is not None:
-                self.tables.add(node.relname)
-            if node.alias and node.alias.aliasname is not None:
-                self.aliases[node.alias.aliasname] = str(node.relname)
+            if node.relname is None or id(node) in self.cte_refs:
+                return
+            table = sql_name(node.schemaname, node.relname)
+            self.tables.add(table)
+            self.aliases[(node.alias and node.alias.aliasname) or node.relname] = table
 
     def visit_JoinExpr(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
         """Visit both sides of JOIN expressions."""
@@ -82,10 +109,34 @@ class ColumnCollector(Visitor):
         self.inside_select = False
         self.column_aliases = {}  # Track column aliases and their definitions
         self.current_query_level = 0  # Track nesting level for subqueries
+        self.cte_refs: set[int] | None = None
 
     def __call__(self, node):
+        if self.cte_refs is None:  # the first call gets the whole statement; the nested ones get parts of it
+            self.cte_refs = cte_references(node)
         super().__call__(node)
         return self.columns
+
+    def _scope(self, *nodes: Any) -> tuple[set[str], dict[str, str]]:
+        """Tables and aliases the nodes bring into scope."""
+        visitor = TableAliasVisitor(self.cte_refs)
+        for node in nodes:
+            visitor(node)
+        return visitor.tables, visitor.aliases
+
+    def _tables_of(self, fields: list[str]) -> set[str]:
+        """Tables a column reference may belong to; empty for CTEs, subquery aliases and unknown names.
+
+        A column without prefix goes to every table in scope: the catalog later drops the tables that do not have it.
+        """
+        if len(fields) == 1:
+            return self.context_stack[-1][0]
+        for tables, aliases in reversed(self.context_stack):
+            if len(fields) == 3 and sql_name(*fields[:2]) in tables:
+                return {sql_name(*fields[:2])}
+            if fields[-2] in aliases:
+                return {aliases[fields[-2]]}
+        return set()
 
     def visit_SelectStmt(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
         """Visit a SelectStmt node and process its targetList for column aliases."""
@@ -94,16 +145,8 @@ class ColumnCollector(Visitor):
             self.current_query_level += 1
             query_level = self.current_query_level
 
-            # Collect tables and aliases
-            alias_visitor = TableAliasVisitor()
-            if hasattr(node, "fromClause") and node.fromClause:
-                for from_item in node.fromClause:
-                    alias_visitor(from_item)
-            scope_tables = alias_visitor.tables
-            scope_aliases = alias_visitor.aliases
-
             # Push new context for this scope
-            self.context_stack.append((scope_tables, scope_aliases))
+            self.context_stack.append(self._scope(*(node.fromClause or ())))
 
             # First pass: collect column aliases from targetList
             if hasattr(node, "targetList") and node.targetList:
@@ -199,39 +242,11 @@ class ColumnCollector(Visitor):
             if len(fields) == 1 and (fields[0] == "*" or fields[0] in self.column_aliases):
                 return
 
-            if len(fields) == 2 and fields[1] == "*":
+            if fields[-1] == "*" or not self.context_stack:
                 return
 
-            # Use current scope's tables and aliases
-            current_tables, current_aliases = self.context_stack[-1] if self.context_stack else ({}, {})
-
-            if len(fields) == 2:  # Qualified column (e.g., u.name)
-                table_or_alias, column = fields
-                table = current_aliases.get(table_or_alias, table_or_alias)
-                if table not in self.columns:
-                    self.columns[table] = set()
-                self.columns[table].add(column)
-            elif len(fields) == 1:  # Unqualified column
-                column = fields[0]
-                if len(current_tables) == 1:  # Only one table in scope
-                    table = next(iter(current_tables))
-                    if table not in self.columns:
-                        self.columns[table] = set()
-                    self.columns[table].add(column)
-                else:
-                    # Try to find which table this column belongs to
-                    for table in current_tables:
-                        if self._column_exists(table, column):
-                            if table not in self.columns:
-                                self.columns[table] = set()
-                            self.columns[table].add(column)
-                            break
-
-    def _column_exists(self, table: str, column: str) -> bool:
-        """Check if column exists in table."""
-        # This is a placeholder. We'd query the schema
-        # Ideally this would be cached to avoid repeated queries
-        return True  # Default to True for the sake of collecting all possibilities
+            for table in self._tables_of(fields):
+                self.columns.setdefault(table, set()).add(sql_name(fields[-1]))
 
     def visit_A_Expr(self, ancestors: list[Node], node: Node) -> None:  # noqa: N802
         """
@@ -242,18 +257,14 @@ class ColumnCollector(Visitor):
             if hasattr(node, "lexpr") and node.lexpr:
                 self(node.lexpr)
                 if isinstance(node.lexpr, SelectStmt):
-                    alias_visitor = TableAliasVisitor()
-                    alias_visitor(node.lexpr)
-                    self.context_stack.append((alias_visitor.tables, alias_visitor.aliases))
+                    self.context_stack.append(self._scope(node.lexpr))
                     self(node.lexpr)
                     self.context_stack.pop()
 
             # Process right expression
             if hasattr(node, "rexpr") and node.rexpr:
                 if isinstance(node.rexpr, SelectStmt):
-                    alias_visitor = TableAliasVisitor()
-                    alias_visitor(node.rexpr)
-                    self.context_stack.append((alias_visitor.tables, alias_visitor.aliases))
+                    self.context_stack.append(self._scope(node.rexpr))
                     self(node.rexpr)
                     self.context_stack.pop()
                 else:
@@ -263,9 +274,7 @@ class ColumnCollector(Visitor):
             if hasattr(node, "kind") and node.kind == 0:  # 0 is the kind for IN operator
                 if hasattr(node, "rexpr") and node.rexpr and isinstance(node.rexpr, SelectStmt):
                     # Process the subquery in the IN clause
-                    alias_visitor = TableAliasVisitor()
-                    alias_visitor(node.rexpr)
-                    self.context_stack.append((alias_visitor.tables, alias_visitor.aliases))
+                    self.context_stack.append(self._scope(node.rexpr))
                     self(node.rexpr)
                     self.context_stack.pop()
 
@@ -341,41 +350,27 @@ class SqlBindParams:
             bounds: dict[str, str] = {}
 
             # Then, handle BETWEEN clauses as special cases
-            between_pattern = re.compile(r"(\w+(?:\.\w+)?)\s+between\s+\$(\d+)\s+and\s+\$(\d+)", re.IGNORECASE)
+            between_pattern = re.compile(rf"((?:{_IDENTIFIER}\.)*{_IDENTIFIER})\s+between\s+\$(\d+)\s+and\s+\$(\d+)", re.IGNORECASE)
             for match in between_pattern.finditer(query):
                 column_ref, param1, param2 = match.groups()
-                column_ref = column_ref.lower()  # as PostgreSQL folds unquoted names
-                # Extract table and column name from the reference
-                if "." in column_ref:
-                    parts = column_ref.split(".")
-                    alias = parts[0]
-                    col_name = parts[1]
+                # As PostgreSQL does, fold only the names without quotes
+                parts = [raw_name(part) if part.startswith('"') else part.lower() for part in re.findall(_IDENTIFIER, column_ref)]
+                col_name = sql_name(parts[-1])
+                tables = [tbl for tbl, cols in table_columns.items() if col_name in cols]
+                if len(parts) > 1:
                     # Resolve the table alias
-                    table_name = None
-                    for tbl, _cols in table_columns.items():
-                        if any(alias == a for a in self._get_table_aliases(query, tbl)):
-                            table_name = tbl
-                            break
-                else:
-                    # No alias, try to find the column in any table
-                    col_name = column_ref
-                    table_name = None
-                    for tbl, cols in table_columns.items():
-                        if col_name in cols:
-                            table_name = tbl
-                            break
+                    tables = [tbl for tbl in tables if parts[-2] in self._get_table_aliases(query, tbl)]
 
                 # Default numeric bounds if statistics not available
                 lower_bound = 10
                 upper_bound = 100
-                if table_name and col_name:
-                    stats = await self._get_column_statistics(table_name, col_name)
-                    if stats:
-                        # Get appropriate values for both bounds
-                        lower_bound = self._get_bound_values(stats, is_lower=True)
-                        upper_bound = self._get_bound_values(stats, is_lower=False)
-                        if stats.get("data_type", "").lower() not in _NUMERIC_TYPES:
-                            lower_bound, upper_bound = str(lower_bound), str(upper_bound)
+                stats = await self._first_column_statistics(tables, col_name)
+                if stats:
+                    # Get appropriate values for both bounds
+                    lower_bound = self._get_bound_values(stats, is_lower=True)
+                    upper_bound = self._get_bound_values(stats, is_lower=False)
+                    if stats.get("data_type", "").lower() not in _NUMERIC_TYPES:
+                        lower_bound, upper_bound = str(lower_bound), str(upper_bound)
 
                 bounds[param1] = sql_literal(lower_bound)
                 bounds[param2] = sql_literal(upper_bound)
@@ -400,7 +395,8 @@ class SqlBindParams:
                 column_info = self._identify_parameter_column(preceding_text, table_columns)
                 if column_info:
                     table_name, column_name = column_info
-                    stats = await self._get_column_statistics(table_name, column_name)
+                    others = [tbl for tbl, cols in table_columns.items() if tbl != table_name and column_name in cols]
+                    stats = await self._first_column_statistics([table_name, *others], column_name)
                     if stats:
                         replacement = self._get_replacement_value(stats, preceding_text)
                     else:
@@ -523,7 +519,7 @@ class SqlBindParams:
             aliases = [table_name]  # Always include the table name itself
 
             for alias, table in alias_visitor.aliases.items():
-                if table.lower() == table_name.lower():
+                if table == table_name:
                     aliases.append(alias)
 
             return aliases
@@ -536,7 +532,8 @@ class SqlBindParams:
         # Look for patterns like "column_name = $1" or "column_name IN ($1)"
         for table, columns in table_columns.items():
             for name in columns:
-                column = rf"(?<!\w){re.escape(name)}"
+                # The query may quote a name that does not need it
+                column = rf'(?<!\w)"?{re.escape(raw_name(name).replace('"', '""'))}"?'
                 # Various patterns to match column references
                 patterns = [
                     rf"{column}\s*=\s*\$\d+",  # column = $1
@@ -555,8 +552,16 @@ class SqlBindParams:
 
         return None
 
+    async def _first_column_statistics(self, tables: list[str], column_name: str) -> dict[str, Any] | None:
+        """Statistics from the first table that really has the column."""
+        for table in tables:
+            stats = await self._get_column_statistics(table, column_name)
+            if stats:
+                return stats
+        return None
+
     async def _get_column_statistics(self, table_name: str, column_name: str) -> dict[str, Any] | None:
-        """Get statistics for a column from pg_stats."""
+        """Get the type of a column, plus its statistics when it has them. Both names are SQL names."""
         # Create a cache key from table and column name
         cache_key = f"{table_name}.{column_name}"
 
@@ -568,25 +573,25 @@ class SqlBindParams:
         try:
             query = """
             SELECT
-                data_type,
-                most_common_vals as common_vals,
-                most_common_freqs as common_freqs,
-                histogram_bounds,
-                null_frac,
-                n_distinct,
-                correlation
-            FROM pg_stats
-            JOIN information_schema.columns
-                ON pg_stats.tablename = information_schema.columns.table_name
-                AND pg_stats.attname = information_schema.columns.column_name
-            WHERE pg_stats.tablename = {}
-            AND pg_stats.attname = {}
+                c.data_type,
+                s.most_common_vals as common_vals,
+                s.most_common_freqs as common_freqs,
+                s.histogram_bounds,
+                s.null_frac,
+                s.n_distinct,
+                s.correlation
+            FROM pg_class t
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN information_schema.columns c ON c.table_schema = n.nspname AND c.table_name = t.relname
+            LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = c.column_name
+            WHERE t.oid = to_regclass({})
+            AND c.column_name = {}
             """
 
             result = await SafeSqlDriver.execute_param_query(
                 self.sql_driver,
                 query,
-                [table_name, column_name],
+                [table_name, raw_name(column_name)],
             )
             if not result or not result[0]:
                 self._column_stats_cache[cache_key] = None

@@ -22,6 +22,7 @@ from ..sql import SqlBindParams
 from ..sql import SqlDriver
 from ..sql import TableAliasVisitor
 from ..sql import check_hypopg_installation_status
+from ..sql.names import raw_name
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ class IndexRecommendation:
         return self._definition.__hash__()
 
     def __eq__(self, other: Any) -> bool:
-        return self._definition.__eq__(other.index_config)
+        return isinstance(other, IndexRecommendation) and self._definition == other._definition
 
     def __str__(self) -> str:
         return self._definition.__str__() + f" (estimated_size_bytes: {self.estimated_size_bytes})"
@@ -173,7 +174,6 @@ class IndexTuningBase(ABC):
         self.cost_cache: dict[frozenset[IndexDefinition], float] = {}
         self._size_estimate_cache: dict[tuple[str, frozenset[str]], int] = {}
         self._table_size_cache = {}
-        self._estimate_table_size_cache = {}
         self._explain_plans_cache = {}
         self._sql_bind_params = SqlBindParams(self.sql_driver)
 
@@ -553,15 +553,17 @@ class IndexTuningBase(ABC):
         try:
             # Use parameterized query instead of f-string for security
             stats_query = """
-            SELECT COALESCE(SUM(avg_width), 0) AS total_width,
-                   COALESCE(SUM(n_distinct), 0) AS total_distinct
-            FROM pg_stats
-            WHERE tablename = {} AND attname = ANY({})
+            SELECT COALESCE(SUM(s.avg_width), 0) AS total_width,
+                   COALESCE(SUM(s.n_distinct), 0) AS total_distinct
+            FROM pg_class t
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname
+            WHERE t.oid = to_regclass({}) AND s.attname = ANY({})
             """
             result = await SafeSqlDriver.execute_param_query(
                 self.sql_driver,
                 stats_query,
-                [table, columns],
+                [table, [raw_name(column) for column in columns]],
             )
             if result and result[0].cells:
                 size_estimate = self._estimate_index_size_internal(dict(result[0].cells))
@@ -659,7 +661,7 @@ class IndexTuningBase(ABC):
         Uses memoization to avoid repeated database queries.
 
         Args:
-            table: The name of the table
+            table: The table as a SQL name
 
         Returns:
             Size of the table in bytes
@@ -668,43 +670,10 @@ class IndexTuningBase(ABC):
         if table in self._table_size_cache:
             return self._table_size_cache[table]
 
-        # Try to get table size from the database using proper quoting
-        try:
-            # Use the proper way to calculate table size with quoted identifiers
-            query = "SELECT pg_total_relation_size(quote_ident({})) as rel_size"
-            result = await SafeSqlDriver.execute_param_query(self.sql_driver, query, [table])
-
-            if result and len(result) > 0 and len(result[0].cells) > 0:
-                size = int(result[0].cells["rel_size"])
-                # Cache the result
-                self._table_size_cache[table] = size
-                return size
-            else:
-                # If query fails, use our estimation method
-                size = await self._estimate_table_size(table)
-                self._table_size_cache[table] = size
-                return size
-        except Exception as e:
-            log_public_error(logger, "get_table_size", e, level=logging.WARNING)
-            # Use estimation method
-            size = await self._estimate_table_size(table)
-            self._table_size_cache[table] = size
-            return size
-
-    async def _estimate_table_size(self, table: str) -> int:
-        """Estimate the size of a table if we can't get it from the database."""
-        try:
-            # Try a simple query to get row count and then estimate size
-            result = await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT count(*) as row_count FROM {}", [table])
-            if result and len(result) > 0 and len(result[0].cells) > 0:
-                row_count = int(result[0].cells["row_count"])
-                # Rough estimate: assume 1KB per row
-                return row_count * 1024
-        except Exception as e:
-            log_public_error(logger, "estimate_table_size", e, level=logging.WARNING)
-
-        # Default size if we can't estimate
-        return 10 * 1024 * 1024  # 10MB default
+        result = await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT pg_total_relation_size(to_regclass({})) as rel_size", [table])
+        size = int(result[0].cells["rel_size"] or 0) if result else 0
+        self._table_size_cache[table] = size
+        return size
 
     @abstractmethod
     async def _generate_recommendations(self, query_weights: list[tuple[str, SelectStmt, float]]) -> tuple[set[IndexRecommendation], float]:

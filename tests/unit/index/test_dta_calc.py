@@ -24,18 +24,14 @@ logger = getLogger(__name__)
 async def test_existing_index_literals_are_not_logged(create_dta, caplog):
     definition = "CREATE INDEX private_idx ON users (email) WHERE email = 'private-index-sentinel@example.test'"
     with (
-        patch.object(create_dta, "_get_existing_indexes", AsyncMock(return_value=[{"definition": definition}])),
-        patch.object(create_dta, "generate_candidates", AsyncMock(return_value=[])),
-        patch.object(create_dta, "_evaluate_configuration_cost", AsyncMock(return_value=1.0)),
-        patch.object(create_dta, "_enumerate_greedy", AsyncMock(return_value=(set(), 1.0))),
+        patch.object(create_dta, "_get_existing_indexes", AsyncMock(return_value={definition})),
         caplog.at_level("DEBUG", logger="pgscope.index.dta_calc"),
     ):
-        create_dta.max_runtime_seconds = 0
-        await create_dta._generate_recommendations([])
+        await create_dta.generate_candidates([("q", parse_sql("SELECT * FROM users WHERE email = 'x'")[0].stmt, 1.0)])
 
     assert "private-index-sentinel@example.test" not in caplog.text
     assert definition not in caplog.text
-    assert "Existing indexes: 1" in caplog.text
+    assert "Existing indexes on users: 1" in caplog.text
 
 
 class MockCell:
@@ -105,6 +101,9 @@ async def test_index_equality():
 
     assert idx1.index_definition == idx2.index_definition
     assert idx1.index_definition != idx3.index_definition
+    assert idx1 == idx2
+    assert idx1 != idx3
+    assert idx1 != "users"
 
 
 @pytest.mark.asyncio
@@ -138,6 +137,8 @@ async def test_generate_candidates(async_sql_driver, create_dta):
     """Test index candidate generation."""
     global responses
     responses = [
+        # existing indexes
+        [MockCell({"definition": None})],
         # information_schema.columns
         [
             MockCell(
@@ -177,7 +178,7 @@ async def test_generate_candidates(async_sql_driver, create_dta):
 
     q1 = "SELECT * FROM users WHERE name = 'Alice'"
     queries = [(q1, parse_sql(q1)[0].stmt, 1.0)]
-    candidates = await dta.generate_candidates(queries, set())
+    candidates = await dta.generate_candidates(queries)
 
     assert any(c.table == "users" and c.columns == ("name",) for c in candidates)
     assert candidates[0].estimated_size_bytes == 10 * 8192
@@ -205,7 +206,9 @@ async def test_analyze_workload(async_sql_driver, create_dta):
                 return [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 100.0}}]})]  # Current cost
         elif "hypopg_reset" in query:
             return None
-        elif "FROM information_schema.columns c" in query:
+        elif "FROM pg_class t" in query and "pg_indexes" in query:
+            return [MockCell({"definition": None})]
+        elif "information_schema.columns c" in query:
             return [
                 MockCell(
                     {
@@ -323,6 +326,24 @@ async def test_index_exists(create_dta):
             "existing_defs": {"CREATE INDEX users_name_idx ON users USING btree (lower(name))"},
             "expected": False,
             "description": "Expression index vs regular column",
+        },
+        {
+            "candidate": IndexRecommendation("orders", ("email",)),
+            "existing_defs": {"CREATE INDEX x ON public.orders USING btree (email) WHERE deleted"},
+            "expected": False,
+            "description": "Partial index serves only part of the rows",
+        },
+        {
+            "candidate": IndexRecommendation('"Users"', ('"userId"',)),
+            "existing_defs": {'CREATE INDEX x ON public."Users" USING btree ("userId")'},
+            "expected": True,
+            "description": "Quoted names",
+        },
+        {
+            "candidate": IndexRecommendation("users", ('"userId"',)),
+            "existing_defs": {"CREATE INDEX x ON public.users USING btree (userid)"},
+            "expected": False,
+            "description": "Names that differ only in case",
         },
     ]
 
@@ -510,12 +531,13 @@ async def test_basic_workload_analysis(async_sql_driver):
             return [MockCell({"last_analyze": "2024-01-01 00:00:00"})]
         if "pg_stat_statements" in query:
             return [MockCell({"queryid": i, "avg_exec_time": 10.0, **entry}) for i, entry in enumerate(workload)]
-        if "FROM pg_indexes" in query:
-            return []
+        if "pg_indexes" in query:
+            return [MockCell({"definition": None})]
         if "information_schema.columns" in query:
             return [
                 MockCell({"table_name": table, "column_name": column, "potential_long_text": False})
                 for table, column in (("users", "name"), ("orders", "user_id"))
+                if f"to_regclass('{table}')" in query
             ]
         if "hypopg_list_indexes" in query:
             return [
@@ -524,7 +546,7 @@ async def test_basic_workload_analysis(async_sql_driver):
             ]
         if "pg_total_relation_size" in query:
             return [MockCell({"rel_size": 10000})]
-        if "FROM pg_stats" in query:
+        if "pg_stats" in query:
             return [MockCell({"total_width": 8, "total_distinct": 50})]
         raise AssertionError(f"Unexpected test query: {query}")
 
@@ -984,6 +1006,79 @@ async def test_extract_condition_columns(async_sql_driver):
     assert collector.condition_columns == {"users": {"active"}, "orders": {"status"}}
 
 
+def _collected(query):
+    statement = parse_sql(query)[0].stmt
+    assert statement is not None
+    conditions = ConditionColumnCollector()
+    conditions(statement)
+    everything = ColumnCollector()
+    everything(statement)
+    return conditions.condition_columns, everything.columns
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT * FROM sales.orders o WHERE o.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM sales.orders WHERE orders.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM sales.orders WHERE sales.orders.cust = 1", {"sales.orders": {"cust"}}),
+        ("SELECT * FROM orders WHERE public.orders.cust = 1", {"orders": {"cust"}}),
+        (
+            "SELECT * FROM sales.orders, public.orders WHERE sales.orders.a = 1 AND public.orders.b = 1",
+            {"sales.orders": {"a"}, "public.orders": {"b"}},
+        ),
+        ('SELECT * FROM "Users" WHERE "userId" = 1', {'"Users"': {'"userId"'}}),
+        ('SELECT * FROM "a""b" WHERE "x;y" = 1', {'"a""b"': {'"x;y"'}}),
+        ("SELECT * FROM a JOIN b ON true WHERE zip = 1", {"a": {"zip"}, "b": {"zip"}}),
+        # a CTE is not a table, whatever its alias, and its name hides the table only where it is visible
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x WHERE city = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM x y WHERE y.city = 1", {"people": {"zip"}}),
+        ("WITH people AS (SELECT * FROM people WHERE zip = 5) SELECT * FROM people WHERE city = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT * FROM people WHERE zip = 5), y AS (SELECT * FROM x WHERE a = 1) SELECT * FROM y WHERE b = 1", {"people": {"zip"}}),
+        ("WITH x AS (SELECT 1) SELECT * FROM public.x WHERE a = 1", {"public.x": {"a"}}),
+        (
+            "WITH RECURSIVE x AS (SELECT * FROM t WHERE a = 1 UNION ALL SELECT * FROM x WHERE b = 1) SELECT * FROM x WHERE c = 1",
+            {"t": {"a"}},
+        ),
+        # a correlated subquery reaches the tables of the outer query
+        ("SELECT * FROM a o WHERE EXISTS (SELECT 1 FROM b WHERE b.x = o.y)", {"a": {"y"}, "b": {"x"}}),
+    ],
+)
+def test_condition_columns_name_the_real_table(query, expected):
+    conditions, everything = _collected(query)
+    assert conditions == expected
+    assert everything == expected
+
+
+@pytest.mark.asyncio
+async def test_candidates_need_a_real_table_and_column(create_dta):
+    async def execute_query(query):
+        if "pg_indexes" in query:
+            return [MockCell({"definition": None})] if "to_regclass('people')" in query else []
+        if "information_schema.columns" in query:
+            return [MockCell({"column_name": "zip", "potential_long_text": False})]
+        return []
+
+    create_dta.sql_driver.execute_query = AsyncMock(side_effect=execute_query)
+    query = "SELECT * FROM missing m JOIN people p ON true WHERE zip = 5 AND ghost = 1"
+    candidates = await create_dta.generate_candidates([(query, parse_sql(query)[0].stmt, 1.0)])
+    assert [(c.table, c.columns) for c in candidates] == [("people", ("zip",))]
+
+
+@pytest.mark.asyncio
+async def test_hostile_names_never_leave_the_catalog_literals(create_dta):
+    query = """SELECT * FROM "x\\'; DROP TABLE t; --" WHERE "y\\'); DROP TABLE t; --" = 1"""
+    create_dta.sql_driver.execute_query = AsyncMock(return_value=[MockCell({"definition": None, "column_name": "z", "potential_long_text": False})])
+    ((table, columns),) = _collected(query)[0].items()
+    await create_dta.generate_candidates([(query, parse_sql(query)[0].stmt, 1.0)])
+    create_dta.sql_driver.execute_query.return_value = [MockCell({"rel_size": None, "total_width": 4, "total_distinct": 1})]
+    assert await create_dta._get_table_size(table) == 0
+    await create_dta._estimate_index_size(table, list(columns))
+    statements = [call.args[0] for call in create_dta.sql_driver.execute_query.call_args_list]
+    assert len(statements) == 4
+    assert all(len(parse_sql(statement)) == 1 for statement in statements)
+
+
 @pytest.mark.asyncio
 async def test_condition_collector_with_order_by(async_sql_driver):
     """Test that columns used in ORDER BY are collected for indexing."""
@@ -1100,10 +1195,6 @@ async def test_enumerate_greedy_pareto_cost_benefit(async_sql_driver):
             return index_sizes.get(index_num, 1024 * 1024)
         return 1024 * 1024
 
-    # Mock the estimate_table_size method
-    async def mock_estimate_table_size(table):
-        return base_relation_size
-
     # Mock SQL driver execute_query method to simulate getting table size
     async def mock_execute_query(query):
         logger.info(f"mock_execute_query: {query}")
@@ -1113,7 +1204,7 @@ async def test_enumerate_greedy_pareto_cost_benefit(async_sql_driver):
 
     dta._evaluate_configuration_cost = AsyncMock(side_effect=mock_evaluate_cost)  # type: ignore
     dta._estimate_index_size = AsyncMock(side_effect=mock_index_size)  # type: ignore
-    dta._estimate_table_size = AsyncMock(side_effect=mock_estimate_table_size)  # type: ignore
+    async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
 
     # Set alpha parameter for cost/benefit analysis
     dta.pareto_alpha = 2.0
