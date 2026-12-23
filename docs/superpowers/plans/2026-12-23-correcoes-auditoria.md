@@ -161,6 +161,7 @@ def test_sql_error_exposes_only_name_and_sqlstate():
     assert (public.code, public.retryable) == ("SQL_ERROR", False)
     assert public.message == "The database rejected the statement (UndefinedColumn, SQLSTATE 42703)."
 
+
 async def test_top_queries_failure_is_raised(calc_with_failing_driver):
     with pytest.raises(UndefinedTable):
         await calc_with_failing_driver.get_top_queries_by_time()
@@ -269,20 +270,26 @@ async def test_top_queries_failure_is_raised(calc_with_failing_driver):
 @pytest.mark.parametrize(
     ("query", "stats", "expected"),
     [
-        ("select * from o where created_at between $1 and $2", TIMESTAMP_STATS,
-         "select * from o where created_at between '2024-01-01 00:00:00' and '2024-03-01 00:00:00'"),
+        (
+            "select * from o where created_at between $1 and $2",
+            TIMESTAMP_STATS,
+            "select * from o where created_at between '2024-01-01 00:00:00' and '2024-03-01 00:00:00'",
+        ),
         ("select * from o where name = $1", {"data_type": "text", "common_vals": ["O'Brien"]}, "select * from o where name = 'O''Brien'"),
-        ("select * from o where id = $1", {"data_type": "uuid", "histogram_bounds": ["a0000000-0000-0000-0000-000000000000"]},
-         "select * from o where id = 'a0000000-0000-0000-0000-000000000000'"),
+        (
+            "select * from o where id = $1",
+            {"data_type": "uuid", "histogram_bounds": ["a0000000-0000-0000-0000-000000000000"]},
+            "select * from o where id = 'a0000000-0000-0000-0000-000000000000'",
+        ),
         ("select * from o where id = $1", {"data_type": "uuid"}, "select * from o where id = '00000000-0000-0000-0000-000000000000'"),
         ("select * from o where v = $1", {"data_type": "double precision"}, "select * from o where v = 41.5"),
         ("SELECT * FROM o WHERE Name LIKE $1", {"data_type": "text"}, "SELECT * FROM o WHERE Name LIKE '%test%'"),
     ],
 )
-
 async def test_between_does_not_touch_longer_parameter_numbers():
     # colunas a..h usam $3..$10 e n usa $1 e $2; limites de n: 10 e 100
     assert "h = 100" not in result and "n between 10 and 100" in result
+
 
 async def test_workload_keeps_case():
     # entrada: SELECT * FROM "Users" WHERE status = 'ACTIVE'
@@ -388,8 +395,9 @@ async def test_bad_query_is_skipped(unrestricted_tools):
     assert [s["query"] for s in result["skipped_queries"]] == ["SELECT * FROM missing_table WHERE a = 1"]
     assert "42P01" in result["skipped_queries"][0]["reason"]
 
-async def test_uuid_parameter_is_analyzed(unrestricted_tools): ...    # WHERE id = $1 com id uuid: skipped_queries ausente
-async def test_restricted_skips_for_update(restricted_tools): ...    # consulta boa + SELECT ... FOR UPDATE: uma recomendação, uma pulada
+
+async def test_uuid_parameter_is_analyzed(unrestricted_tools): ...  # WHERE id = $1 com id uuid: skipped_queries ausente
+async def test_restricted_skips_for_update(restricted_tools): ...  # consulta boa + SELECT ... FOR UPDATE: uma recomendação, uma pulada
 async def test_all_queries_failing_is_an_error(unrestricted_tools): ...  # só missing_table: is_error e código NO_ANALYZABLE_QUERIES
 ```
 
@@ -417,10 +425,14 @@ async def test_all_queries_failing_is_an_error(unrestricted_tools): ...  # só m
 def test_index_size_uses_row_count(create_dta, rows, width, expected):
     assert create_dta._estimate_index_size_internal({"total_width": width, "row_count": rows}) == expected
 
-async def test_autoanalyze_satisfies_precheck(create_dta): ...
+
+async def test_autoanalyze_satisfies_precheck(create_dta):
+    ...
     # resposta {"analyzed_at": "2024-01-01"} -> _run_prechecks devolve None; {"analyzed_at": None} -> erro com "ANALYZE"
 
-async def test_greedy_stops_inside_a_round(create_dta): ...
+
+async def test_greedy_stops_inside_a_round(create_dta):
+    ...
     # 50 candidatos; _check_time devolve False, False e depois True -> _evaluate_configuration_cost chamado 2 vezes
 ```
 
@@ -445,8 +457,8 @@ async def test_greedy_stops_inside_a_round(create_dta): ...
 
 ```python
 async def test_trace_is_off_by_default(monkeypatch): ...  # sem a variável: "_langfuse_trace" ausente; com "true": presente
-async def test_analysis_failure_propagates(): ...         # _generate_recommendations levanta RuntimeError -> _execute_analysis levanta RuntimeError
-async def test_missing_hypopg_is_still_guidance(): ...    # pré-checagem com erro -> {"error": <mensagem de instalação>}
+async def test_analysis_failure_propagates(): ...  # _generate_recommendations levanta RuntimeError -> _execute_analysis levanta RuntimeError
+async def test_missing_hypopg_is_still_guidance(): ...  # pré-checagem com erro -> {"error": <mensagem de instalação>}
 ```
 
 - [ ] **Step 2:** `uv run pytest -q tests/unit/index` → FAIL.
