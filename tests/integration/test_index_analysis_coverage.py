@@ -253,3 +253,24 @@ async def test_stored_value_never_runs_as_sql(any_mode, unrestricted_tools, cond
             assert conn.execute("SELECT to_regclass('victim') IS NOT NULL").fetchone() == (True,)
         finally:
             conn.execute("DROP TABLE IF EXISTS victim, evil")
+
+
+@pytest.mark.parametrize(
+    ("query", "column"),
+    [
+        ("SELECT * FROM people WHERE zip IN ($1, $2)", "zip"),
+        ("SELECT * FROM people WHERE zip = ANY($1)", "zip"),
+        ("SELECT * FROM people WHERE zip = ANY($1::int[])", "zip"),
+        ("SELECT * FROM people WHERE zip BETWEEN $1::int AND $2::int", "zip"),
+        ("SELECT t.id FROM tokens t JOIN people p ON t.owner = p.city_id::text WHERE p.id = $1", "id"),
+    ],
+)
+async def test_common_parameter_shapes_are_analyzed(any_mode, query, column):
+    result = await analyze([query])
+    assert "skipped_queries" not in result
+    assert any(table == "people" and column in columns for table, *columns in recommended(result)), result
+
+
+@pytest.mark.parametrize("condition", ["id = ANY($1)", "id IN ($1, $2)", "owner = ANY($1)", "created_at = ANY($1)", "created_at IN ($1)"])
+async def test_list_parameters_of_other_types_can_be_planned(any_mode, condition):
+    assert "skipped_queries" not in await analyze([f"SELECT * FROM tokens WHERE {condition}"])

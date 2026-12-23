@@ -276,3 +276,53 @@ async def test_each_node_is_visited_once(query):
 
 async def test_very_long_expression_is_not_an_error():
     assert columns_of("SELECT * FROM t WHERE " + " + ".join(["a"] * 2000) + " = 5") == ({"t": {"a"}}, {"t": {"a"}})
+
+
+INTEGER = {"data_type": "integer", "common_vals": [7], "common_freqs": [1.0], "histogram_bounds": [5, 7, 9]}
+
+
+@pytest.mark.parametrize(
+    ("condition", "stats", "expected"),
+    [
+        ("zip in ($1, $2)", INTEGER, "zip in (7, 7)"),
+        ("zip in ($1::int, $2)", INTEGER, "zip in (7::int, 7)"),
+        ("zip not in ($1)", INTEGER, "zip not in (7)"),
+        ("zip = any($1)", INTEGER, "zip = any('{\"7\"}')"),
+        ("zip = any($1::int[])", INTEGER, "zip = any('{\"7\"}'::int[])"),
+        ("zip <> all($1)", INTEGER, "zip <> all('{\"7\"}')"),
+        ("zip between $1::int and $2::int", {**INTEGER, "common_vals": None}, "zip between 5::int and 9::int"),
+        ("zip between 1 and $1", {**INTEGER, "common_vals": None}, "zip between 1 and 9"),
+        ("$1 = zip", INTEGER, "7 = zip"),
+        ("zip in (1, $1) and other = $2", INTEGER, "zip in (1, 7) and other = 7"),
+        ("name = any($1)", {"data_type": "text", "common_vals": [HOSTILE]}, None),
+        ("name in ($1, $2)", {"data_type": "text", "common_vals": [HOSTILE]}, None),
+        ("name = any($1)", {"data_type": "text", "common_vals": ['a","b"}']}, None),
+    ],
+)
+async def test_list_and_cast_parameters(condition, stats, expected):
+    result = await params_with(stats).replace_parameters(f"select * from people where {condition}")
+    if expected:
+        assert result == f"select * from people where {expected}"
+    assert len(parse_sql(result)) == 1
+
+
+@pytest.mark.parametrize(
+    ("query", "column"),
+    [
+        ("SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id = $1", ("b_int", "id")),
+        ("SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE a.id = $1", ("a_uuid", "id")),
+        ("SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id BETWEEN $1 AND $2", ("b_int", "id")),
+        ("SELECT id FROM a_uuid WHERE EXISTS (SELECT 1 FROM b_int a_uuid WHERE a_uuid.id = $1)", ("b_int", "id")),
+        ("SELECT a.id FROM s.t a WHERE a.id IN ($1)", ("s.t", "id")),
+        ("SELECT id FROM s.t WHERE s.t.id > $1", ("s.t", "id")),
+    ],
+)
+async def test_the_qualifier_chooses_the_table(query, column):
+    params = params_with({"data_type": "integer"})
+    await params.replace_parameters(query)
+    assert {call.args for call in cast(AsyncMock, params._get_column_statistics).await_args_list} == {column}
+
+
+async def test_any_over_an_array_column_is_not_sampled_as_a_list():
+    result = await params_with(INTEGER).replace_parameters("select * from people where $1 = any(tags)")
+    assert "{" not in result

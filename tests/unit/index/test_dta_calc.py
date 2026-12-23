@@ -571,7 +571,6 @@ async def test_replace_parameters_basic(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"users": ["name", "id", "status"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("users", "name"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "character varying",
@@ -585,7 +584,7 @@ async def test_replace_parameters_basic(create_dta):
     assert result == "select * from users where name = 'John'"
 
     # Verify the column was identified correctly
-    dta._sql_bind_params._identify_parameter_column.assert_called_once()
+    dta._sql_bind_params._get_column_statistics.assert_awaited_once_with("users", "name")
 
 
 @pytest.mark.asyncio
@@ -595,7 +594,6 @@ async def test_replace_parameters_numeric(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"orders": ["id", "amount", "user_id"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("orders", "amount"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "numeric",
@@ -610,7 +608,6 @@ async def test_replace_parameters_numeric(create_dta):
     assert result == "select * from orders where amount > 100.0"
 
     # Equality query
-    dta._identify_parameter_column = MagicMock(return_value=("orders", "amount"))
     query = "SELECT * FROM orders WHERE amount = $1"
     result = await dta._sql_bind_params.replace_parameters(query.lower())
     assert result == "select * from orders where amount = 99.99"
@@ -623,7 +620,6 @@ async def test_replace_parameters_date(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"orders": ["id", "order_date", "user_id"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("orders", "order_date"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "timestamp without time zone",
@@ -644,7 +640,6 @@ async def test_replace_parameters_like(create_dta):
 
     dta._sql_bind_params._column_stats_cache = {}
     dta._sql_bind_params.extract_columns = MagicMock(return_value={"users": ["name", "email"]})
-    dta._sql_bind_params._identify_parameter_column = MagicMock(return_value=("users", "name"))
     dta._sql_bind_params._get_column_statistics = AsyncMock(
         return_value={
             "data_type": "character varying",
@@ -670,18 +665,6 @@ async def test_replace_parameters_multiple(create_dta):
             "orders": ["id", "user_id", "amount", "order_date"],
         }
     )
-
-    # We'll need to return different values based on the context
-    def identify_column_side_effect(context, table_columns: dict[str, set[str]]):
-        if "status =" in context:
-            return ("users", "status")
-        elif "amount BETWEEN" in context:
-            return ("orders", "amount")
-        elif "order_date >" in context:
-            return ("orders", "order_date")
-        return None
-
-    dta._sql_bind_params._identify_parameter_column = MagicMock(side_effect=identify_column_side_effect)
 
     def get_stats_side_effect(table, column):
         if table == "users" and column == "status":
@@ -758,36 +741,20 @@ async def test_extract_columns(create_dta):
 @pytest.mark.asyncio
 async def test_identify_parameter_column(create_dta):
     """Test identifying which column a parameter belongs to."""
-    dta = create_dta
-    table_columns = {
-        "users": ["id", "name", "status", "email"],
-        "orders": ["id", "user_id", "amount", "order_date"],
+
+    def identify(query):
+        collector = ColumnCollector()
+        collector(parse_sql(query))
+        return {number: (tables, column) for number, (tables, column, _) in collector.parameters.items()}
+
+    assert identify("SELECT * FROM users WHERE name = $1") == {1: (["users"], "name")}
+    assert identify("SELECT * FROM users WHERE email LIKE $1") == {1: (["users"], "email")}
+    assert identify("SELECT * FROM orders WHERE amount > $1") == {1: (["orders"], "amount")}
+    assert identify("SELECT * FROM orders WHERE order_date BETWEEN $1 AND $2") == {
+        1: (["orders"], "order_date"),
+        2: (["orders"], "order_date"),
     }
-
-    # Test equality pattern
-    context = "SELECT * FROM users WHERE name = $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("users", "name")
-
-    # Test LIKE pattern
-    context = "SELECT * FROM users WHERE email LIKE $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("users", "email")
-
-    # Test range pattern
-    context = "SELECT * FROM orders WHERE amount > $1"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("orders", "amount")
-
-    # Test BETWEEN pattern
-    context = "SELECT * FROM orders WHERE order_date BETWEEN $1 AND $2"
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result == ("orders", "order_date")
-
-    # Test no match
-    context = "SELECT * FROM users WHERE $1"  # Invalid but should handle gracefully
-    result = dta._sql_bind_params._identify_parameter_column(context, table_columns)
-    assert result is None
+    assert identify("SELECT * FROM users WHERE $1") == {}
 
 
 @pytest.mark.asyncio

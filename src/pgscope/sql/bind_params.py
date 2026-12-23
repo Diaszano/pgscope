@@ -4,12 +4,17 @@ import logging
 import math
 import re
 from typing import Any
+from typing import cast
 
 from pglast import parse_sql
+from pglast.ast import A_Expr
 from pglast.ast import ColumnRef
 from pglast.ast import Node
+from pglast.ast import ParamRef
 from pglast.ast import RangeVar
 from pglast.ast import SelectStmt
+from pglast.ast import TypeCast
+from pglast.enums import A_Expr_Kind
 from pglast.parser import ParseError
 from pglast.parser import scan
 from pglast.visitors import Skip
@@ -24,7 +29,6 @@ from .sql_driver import SqlDriver
 
 logger = logging.getLogger(__name__)
 
-_IDENTIFIER = r'(?:\w+|"(?:[^"]|"")+")'
 _NUMERIC_TYPES = {"smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision"}
 
 # Parameters whose value depends only on the keyword before them
@@ -69,6 +73,23 @@ def sql_literal(value: Any) -> str:
 
 
 # --- Visitor Classes ---
+
+# How a parameter is compared, by kind of expression; the plain operators keep their own text
+_COMPARISONS = {
+    A_Expr_Kind.AEXPR_IN: "=",
+    A_Expr_Kind.AEXPR_LIKE: "like",
+    A_Expr_Kind.AEXPR_ILIKE: "like",
+    A_Expr_Kind.AEXPR_OP_ANY: "any",
+    A_Expr_Kind.AEXPR_OP_ALL: "any",
+}
+_BETWEEN = {A_Expr_Kind.AEXPR_BETWEEN, A_Expr_Kind.AEXPR_NOT_BETWEEN, A_Expr_Kind.AEXPR_BETWEEN_SYM, A_Expr_Kind.AEXPR_NOT_BETWEEN_SYM}
+
+
+def _parameter_number(node: Any) -> int | None:
+    """Number of a parameter, with or without casts."""
+    while isinstance(node, TypeCast):
+        node = node.arg
+    return node.number if isinstance(node, ParamRef) else None
 
 
 def cte_references(statement: Any) -> set[int]:
@@ -131,6 +152,7 @@ class ColumnCollector(Visitor):
         super().__init__()
         self.context_stack = []  # Stack of (tables, aliases) for each scope
         self.columns = {}  # Collected columns, keyed by table
+        self.parameters: dict[int, tuple[list[str], str, str]] = {}  # number -> tables, column and comparison
         self.collecting = False  # True inside one of the clauses above
         self.cte_refs: set[int] | None = None
 
@@ -193,6 +215,31 @@ class ColumnCollector(Visitor):
             for table in self._tables_of(fields):
                 self.columns.setdefault(table, set()).add(sql_name(fields[-1]))
 
+    def visit_A_Expr(self, ancestors: list[Node], node: A_Expr) -> None:  # noqa: N802
+        """Record the parameters compared directly with a column."""
+        column, value, kind = node.lexpr, node.rexpr, cast(A_Expr_Kind, node.kind)
+        operator = getattr(node.name[-1], "sval", "") if node.name else ""
+        if kind == A_Expr_Kind.AEXPR_OP:
+            if operator not in ("=", "<>", "<", ">", "<=", ">="):
+                return
+            comparison = operator
+            if not isinstance(column, ColumnRef):
+                column, value = value, column
+        elif kind in _BETWEEN:
+            comparison = "between"
+        elif kind in _COMPARISONS:
+            comparison = _COMPARISONS[kind]
+        else:
+            return
+        if not isinstance(column, ColumnRef) or not self.context_stack:
+            return
+        fields = [getattr(field, "sval", "*") for field in column.fields or ()]
+        for position, item in enumerate(value if isinstance(value, tuple) else (value,)):
+            number = _parameter_number(item)
+            if number is not None:
+                bound = ("lower", "upper")[position] if comparison == "between" else comparison
+                self.parameters.setdefault(number, (sorted(self._tables_of(fields)), sql_name(fields[-1]), bound))
+
 
 class SqlBindParams:
     """
@@ -215,63 +262,28 @@ class SqlBindParams:
                 logger.debug("No bind parameters found in query")
                 return query
 
-            table_columns = self.extract_columns(query)
-            # Parameter number -> literal
-            bounds: dict[str, str] = {}
-
-            # Then, handle BETWEEN clauses as special cases
-            between_pattern = re.compile(rf"((?:{_IDENTIFIER}\.)*{_IDENTIFIER})\s+between\s+\$(\d+)\s+and\s+\$(\d+)", re.IGNORECASE)
-            starts = {start for start, _, _ in parameters}
-            for match in between_pattern.finditer(query):
-                if match.start(2) - 1 not in starts:
-                    continue  # text inside a string or a comment
-                column_ref, param1, param2 = match.groups()
-                # As PostgreSQL does, fold only the names without quotes
-                parts = [raw_name(part) if part.startswith('"') else part.lower() for part in re.findall(_IDENTIFIER, column_ref)]
-                col_name = sql_name(parts[-1])
-                tables = [tbl for tbl, cols in table_columns.items() if col_name in cols]
-                if len(parts) > 1:
-                    # Resolve the table alias
-                    tables = [tbl for tbl in tables if parts[-2] in self._get_table_aliases(query, tbl)]
-
-                # Default numeric bounds if statistics not available
-                lower_bound = 10
-                upper_bound = 100
-                stats = await self._first_column_statistics(tables, col_name)
-                if stats:
-                    # Get appropriate values for both bounds
-                    lower_bound = self._get_bound_values(stats, is_lower=True)
-                    upper_bound = self._get_bound_values(stats, is_lower=False)
-                    if stats.get("data_type", "").lower() not in _NUMERIC_TYPES:
-                        lower_bound, upper_bound = str(lower_bound), str(upper_bound)
-
-                bounds[param1] = sql_literal(lower_bound)
-                bounds[param2] = sql_literal(upper_bound)
-
-            if not table_columns:
-                return self._replace_parameters_generic(query, bounds)
+            statement = parse_sql(query)[0].stmt
+            if not isinstance(statement, SelectStmt) or not self.extract_columns(query):
+                return self._replace_parameters_generic(query)
+            collector = ColumnCollector()
+            collector(statement)
 
             literals = []
             for start, end, previous in parameters:
-                number = query[start + 1 : end]
-                if previous in _KEYWORD_VALUES or number in bounds:
-                    literals.append((start, end, _KEYWORD_VALUES.get(previous) or bounds[number]))
+                if previous in _KEYWORD_VALUES:
+                    literals.append((start, end, _KEYWORD_VALUES[previous]))
+                    continue
+
+                tables, column, comparison = collector.parameters.get(int(query[start + 1 : end]), ([], "", ""))
+                stats = await self._first_column_statistics(tables, column)
+                if stats:
+                    literals.append((start, end, self._get_literal(stats, comparison)))
                     continue
 
                 # Extract a narrower context
                 clause_starts = [m.start() for m in re.finditer(r"\s(?:where|and|or)\s|[,(]", query[:start], re.IGNORECASE)]
                 clause_start = clause_starts[-1] if clause_starts else max(0, start - 100)
-                preceding_text = query[clause_start:end]
-
-                # Try to identify which column this parameter belongs to
-                column_info = self._identify_parameter_column(preceding_text, table_columns)
-                stats = None
-                if column_info:
-                    table_name, column_name = column_info
-                    others = [tbl for tbl, cols in table_columns.items() if tbl != table_name and column_name in cols]
-                    stats = await self._first_column_statistics([table_name, *others], column_name)
-                literal = self._get_replacement_value(stats, preceding_text) if stats else self._get_generic_replacement(preceding_text)
-                literals.append((start, end, literal))
+                literals.append((start, end, self._get_generic_replacement(query[clause_start:end])))
 
             return _insert_literals(query, literals)
         except PublicToolError:
@@ -280,6 +292,16 @@ class SqlBindParams:
             raise PublicToolError("SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.") from e
         except Exception as e:
             raise ValueError("Error replacing parameters") from e
+
+    def _get_literal(self, stats: dict[str, Any], comparison: str) -> str:
+        """Write a sampled value the way the comparison needs it."""
+        if comparison in ("lower", "upper"):
+            bound = self._get_bound_values(stats, is_lower=comparison == "lower")
+            return sql_literal(bound if stats.get("data_type", "").lower() in _NUMERIC_TYPES else str(bound))
+        if comparison == "any":
+            element = str(self._get_sample_value(stats, "=")).replace("\\", "\\\\").replace('"', '\\"')
+            return sql_literal(f'{{"{element}"}}')
+        return self._get_replacement_value(stats, comparison)
 
     def _get_bound_values(self, stats: dict[str, Any], is_lower: bool = True) -> Any:
         """Get appropriate bound values for range queries based on column statistics.
@@ -361,67 +383,6 @@ class SqlBindParams:
         else:
             # Default string-like behavior - narrow range
             return "m" if is_lower else "n"  # Just two adjacent letters
-
-    def _get_table_aliases(self, query: str, table_name: str) -> list[str]:
-        """Extract table aliases for a given table using SQL parser.
-
-        Args:
-            query: The SQL query to parse
-            table_name: The name of the table to find aliases for
-
-        Returns:
-            List of aliases (including the table name itself)
-        """
-        try:
-            # Parse the query
-            parsed = parse_sql(query)
-            if not parsed:
-                return [table_name]  # Return just the table name if parsing fails
-
-            # Get the statement tree
-            stmt = parsed[0].stmt
-            assert stmt is not None
-
-            # Use TableAliasVisitor to extract aliases
-            alias_visitor = TableAliasVisitor()
-            alias_visitor(stmt)
-
-            # Find all aliases for this table
-            aliases = [table_name]  # Always include the table name itself
-
-            for alias, table in alias_visitor.aliases.items():
-                if table == table_name:
-                    aliases.append(alias)
-
-            return aliases
-        except Exception as e:
-            log_public_error(logger, "extract_table_aliases", e)
-            return [table_name]  # Fallback to just the table name
-
-    def _identify_parameter_column(self, context: str, table_columns: dict[str, set[str]]) -> tuple[str, str] | None:
-        """Identify which column a parameter likely belongs to based on context."""
-        # Look for patterns like "column_name = $1" or "column_name IN ($1)"
-        for table, columns in table_columns.items():
-            for name in columns:
-                # The query may quote a name that does not need it
-                column = rf'(?<!\w)"?{re.escape(raw_name(name).replace('"', '""'))}"?'
-                # Various patterns to match column references
-                patterns = [
-                    rf"{column}\s*=\s*\$\d+",  # column = $1
-                    rf"{column}\s+in\s+\([^)]*\$\d+[^)]*\)",  # column in (...$1...)
-                    rf"{column}\s+like\s+\$\d+",  # column like $1
-                    rf"{column}\s*>\s*\$\d+",  # column > $1
-                    rf"{column}\s*<\s*\$\d+",  # column < $1
-                    rf"{column}\s*>=\s*\$\d+",  # column >= $1
-                    rf"{column}\s*<=\s*\$\d+",  # column <= $1
-                    rf"{column}\s+between\s+\$\d+\s+and\s+\$\d+",  # column between $1 and $2
-                ]
-
-                for pattern in patterns:
-                    if re.search(pattern, context, re.IGNORECASE):
-                        return (table, name)
-
-        return None
 
     async def _first_column_statistics(self, tables: list[str], column_name: str) -> dict[str, Any] | None:
         """Statistics from the first table that really has the column."""
@@ -511,6 +472,10 @@ class SqlBindParams:
 
     def _get_replacement_value(self, stats: dict[str, Any], context: str) -> str:
         """Generate an appropriate replacement value based on column statistics."""
+        return sql_literal(self._get_sample_value(stats, context))
+
+    def _get_sample_value(self, stats: dict[str, Any], context: str) -> Any:
+        """Choose a value the column accepts, before it is written as SQL."""
         data_type = stats.get("data_type", "").lower()
         common_vals = stats.get("common_vals")
         histogram_bounds = stats.get("histogram_bounds")
@@ -526,12 +491,12 @@ class SqlBindParams:
         # For string types
         if "char" in data_type or data_type == "text":
             if is_like:
-                return "'%test%'"
+                return "%test%"
             elif common_vals:
-                return sql_literal(str(common_vals[0]))
+                return str(common_vals[0])
             else:
                 # Default string
-                return "'sample_value'"
+                return "sample_value"
 
         # For numeric types
         elif data_type in _NUMERIC_TYPES:
@@ -541,40 +506,40 @@ class SqlBindParams:
                 if isinstance(bounds, list) and len(bounds) > 1:
                     middle_idx = len(bounds) // 2
                     value = bounds[middle_idx]
-                    return sql_literal(value)
+                    return value
             elif common_vals and is_equality:
                 # Use most common value for equality
-                return sql_literal(common_vals[0])
+                return common_vals[0]
             elif histogram_bounds:
                 # Use a reasonable value from histogram
                 bounds = histogram_bounds
                 if isinstance(bounds, list) and len(bounds) > 0:
-                    return sql_literal(bounds[0])
+                    return bounds[0]
 
             # Default numeric values by type
             if "int" in data_type:
-                return "41"
+                return 41
             else:
-                return "41.5"
+                return 41.5
 
         # For date/time types
         elif data_type == "date" or data_type.startswith("timestamp"):
             if is_range:
-                return "'2023-01-15'"  # Middle of the month
-            return "'2023-01-01'"
+                return "2023-01-15"  # Middle of the month
+            return "2023-01-01"
 
         # For boolean
         elif data_type == "boolean":
-            return "true"
+            return True
 
         # Any other type: a value the column really holds is valid whatever the type is
         if common_vals:
-            return sql_literal(str(common_vals[0]))
+            return str(common_vals[0])
         if histogram_bounds:
-            return sql_literal(str(histogram_bounds[len(histogram_bounds) // 2]))
+            return str(histogram_bounds[len(histogram_bounds) // 2])
         if data_type == "uuid":
-            return "'00000000-0000-0000-0000-000000000000'"
-        return "'sample_value'"
+            return "00000000-0000-0000-0000-000000000000"
+        return "sample_value"
 
     def _get_generic_replacement(self, context: str) -> str:
         """Provide a generic replacement when we can't determine the specific column type."""
@@ -600,12 +565,11 @@ class SqlBindParams:
         # Default to string
         return "'sample_value'"
 
-    def _replace_parameters_generic(self, query: str, bounds: dict[str, str] | None = None) -> str:
+    def _replace_parameters_generic(self, query: str) -> str:
         """Fallback generic parameter replacement when catalog lookup fails."""
         literals = []
         for start, end, previous in find_parameters(query):
-            literal = _KEYWORD_VALUES.get(previous) or (bounds or {}).get(query[start + 1 : end])
-            literals.append((start, end, literal or self._guess_literal(query[:start], query[end:])))
+            literals.append((start, end, _KEYWORD_VALUES.get(previous) or self._guess_literal(query[:start], query[end:])))
         return _insert_literals(query, literals)
 
     def _guess_literal(self, before: str, after: str) -> str:
@@ -614,6 +578,8 @@ class SqlBindParams:
             return "'%'"
         if compared := re.search(r"(\w+)\s*[=<>]\s*$", before):
             return self._guess_literal_by_name(compared[1].lower())
+        if re.search(r"between\s+$", before, re.IGNORECASE):
+            return "10"
         if re.search(r"\d+ and $", before, re.IGNORECASE):
             return "100"
         if re.match(r" and \d+", after, re.IGNORECASE):
