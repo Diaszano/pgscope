@@ -128,7 +128,7 @@ def _multidb_container(image: str) -> Generator[MultiDbPostgres]:
 
 @pytest_asyncio.fixture
 async def unrestricted_tools(multidb_postgres: MultiDbPostgres, monkeypatch) -> AsyncGenerator[MultiDbPostgres]:
-    """Server globals in unrestricted mode against app_development; tests create their own tables (owned by the MCP role)."""
+    """Server globals in unrestricted mode against app_development; tests own their tables."""
     import pgscope.server as app
     from pgscope.database_config import parse_database_config
     from pgscope.sql.database_catalog import DatabaseCatalog
@@ -148,5 +148,3 @@ async def unrestricted_tools(multidb_postgres: MultiDbPostgres, monkeypatch) -> 
         yield multidb_postgres
     finally:
         await registry.close_all()
-        with multidb_postgres.admin("app_development") as conn:
-            conn.execute("DROP TABLE IF EXISTS a, b, p CASCADE")
