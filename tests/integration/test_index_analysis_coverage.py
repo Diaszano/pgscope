@@ -17,7 +17,7 @@ pytestmark = pytest.mark.asyncio
 
 DROP = """
 DROP SCHEMA IF EXISTS sales, "Odd""; Schema" CASCADE;
-DROP TABLE IF EXISTS public.orders, "Users", items, people, cities, tokens CASCADE;
+DROP TABLE IF EXISTS public.orders, "Users", items, people, cities, tokens, narrow CASCADE;
 """
 CREATE = """
 CREATE SCHEMA sales;
@@ -35,10 +35,11 @@ CREATE TABLE tokens AS
   SELECT gen_random_uuid() AS id, 'O''Brien\\' AS owner, timestamp '2024-01-01' + i * interval '1 hour' AS created_at
   FROM generate_series(1, 20000) i;
 CREATE TABLE "Odd""; Schema"."it's; a\\ ""table" AS SELECT i AS "x'); DROP TABLE items; --" FROM generate_series(1, 20000) i;
+CREATE TABLE narrow AS SELECT i AS a, i AS b, i AS c, i AS d FROM generate_series(1, 200000) i;
 CREATE INDEX items_email_deleted ON items (email_id) WHERE deleted;
 GRANT USAGE ON SCHEMA sales, "Odd""; Schema" TO mcp_test_role;
 GRANT SELECT ON ALL TABLES IN SCHEMA sales, "Odd""; Schema" TO mcp_test_role;
-GRANT SELECT ON public.orders, "Users", items, people, cities, tokens TO mcp_test_role;
+GRANT SELECT ON public.orders, "Users", items, people, cities, tokens, narrow TO mcp_test_role;
 ANALYZE;
 """
 
@@ -106,6 +107,11 @@ async def test_index_is_recommended(any_mode, unrestricted_tools, query, table, 
         for recommendation in result["recommendations"]:
             conn.execute(recommendation["index_definition"])
         assert conn.execute("SELECT to_regclass('items') IS NOT NULL").fetchone() == (True,)
+
+
+async def test_each_query_on_a_narrow_table_gets_an_index(any_mode):
+    found = recommended(await analyze([f"SELECT * FROM narrow WHERE {column} = 5" for column in "abcd"]))
+    assert {columns[0] for _, *columns in found} == set("abcd")
 
 
 async def test_index_in_another_schema_does_not_hide_the_recommendation(any_mode, index_in_other_schema):
