@@ -11,7 +11,10 @@ from pglast.ast import JoinExpr
 from pglast.ast import Node
 from pglast.ast import SelectStmt
 from pglast.visitors import Skip
+from psycopg import NotSupportedError
+from psycopg import ProgrammingError
 
+from ..security.errors import log_public_error
 from ..sql import ColumnCollector
 from ..sql import SafeSqlDriver
 from ..sql import SqlDriver
@@ -181,11 +184,28 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         # filter out long text columns
         condition_filtered = await self._filter_long_text_columns(condition_filtered1)
 
+        # filter out columns that PostgreSQL cannot index
+        indexable = await self._filter_unindexable_columns(condition_filtered)
+
         self.dta_trace(f"Generated {len(candidates)} total candidates")
         self.dta_trace(f"Filtered to {len(filtered_candidates)} after removing existing indexes.")
         self.dta_trace(f"Filtered to {len(condition_filtered1)} after removing unused columns.")
         self.dta_trace(f"Filtered to {len(condition_filtered)} after removing long text columns.")
-        return condition_filtered
+        self.dta_trace(f"Filtered to {len(indexable)} after removing columns that cannot be indexed.")
+        return indexable
+
+    async def _filter_unindexable_columns(self, candidates: list[IndexRecommendation]) -> list[IndexRecommendation]:
+        """Drop the candidates with a column whose hypothetical index PostgreSQL refuses, such as a type without btree support."""
+        refused = set()
+        for table, column in {(candidate.table, column) for candidate in candidates for column in candidate.columns}:
+            index = IndexRecommendation(table, (column,))
+            try:
+                async with self.sql_driver.savepoint():
+                    await SafeSqlDriver.execute_param_query(self.sql_driver, "SELECT hypopg_create_index({});", [index.definition])
+            except (ProgrammingError, NotSupportedError) as e:  # any other error says nothing about the column
+                log_public_error(logger, "create_candidate_index", e, level=logging.WARNING)
+                refused.add((table, column))
+        return [candidate for candidate in candidates if not any((candidate.table, column) in refused for column in candidate.columns)]
 
     async def _enumerate_greedy(
         self,
@@ -401,7 +421,6 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             return []
 
         # Query to get column types and their length limits from catalog
-        # shortcut: lists the built-in types without btree support, read pg_opclass if extension types start to fail here
         type_query = """
             SELECT
                 c.column_name,
@@ -419,7 +438,6 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             JOIN information_schema.columns c ON c.table_schema = n.nspname AND c.table_name = t.relname
             LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = c.column_name
             WHERE t.oid = to_regclass({})
-            AND c.data_type NOT IN ('json', 'xml', 'point', 'line', 'lseg', 'box', 'path', 'polygon', 'circle')
         """
 
         # Process results and identify problematic columns

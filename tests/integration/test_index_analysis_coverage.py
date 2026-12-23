@@ -26,7 +26,8 @@ CREATE TABLE public.orders AS SELECT i AS id, i AS cust FROM generate_series(1, 
 CREATE TABLE sales.orders AS SELECT * FROM public.orders;
 CREATE TABLE "Users" AS SELECT i AS "userId", i AS userid FROM generate_series(1, 20000) i;
 CREATE TABLE items AS
-  SELECT i AS "order", i AS email_id, i % 2 = 0 AS deleted, json_build_object('a', i) AS payload, point(i, i) AS place
+  SELECT i AS "order", i AS email_id, i % 2 = 0 AS deleted, json_build_object('a', i) AS payload, point(i, i) AS place,
+         i::text::xid AS txid
   FROM generate_series(1, 20000) i;
 CREATE TABLE cities AS SELECT i AS id, i AS mayor FROM generate_series(1, 20000) i;
 CREATE TABLE people AS SELECT i AS id, i AS zip, i AS city_id FROM generate_series(1, 20000) i;
@@ -141,7 +142,7 @@ async def test_bad_query_is_skipped(any_mode):
     assert "missing_table" not in str(reasons)
 
 
-@pytest.mark.parametrize("condition", ["payload->>'a' = '5'", "place <@ box '((0,0),(1,1))'"])
+@pytest.mark.parametrize("condition", ["payload->>'a' = '5'", "place <@ box '((0,0),(1,1))'", "txid = '5'"])
 async def test_column_without_btree_support_does_not_stop_the_analysis(any_mode, condition):
     result = await analyze([f"SELECT * FROM items WHERE {condition}", *(f"SELECT * FROM people WHERE zip = {i}" for i in range(3))])
     assert recommended(result) == {("people", "zip")}
@@ -274,3 +275,26 @@ async def test_common_parameter_shapes_are_analyzed(any_mode, query, column):
 @pytest.mark.parametrize("condition", ["id = ANY($1)", "id IN ($1, $2)", "owner = ANY($1)", "created_at = ANY($1)", "created_at IN ($1)"])
 async def test_list_parameters_of_other_types_can_be_planned(any_mode, condition):
     assert "skipped_queries" not in await analyze([f"SELECT * FROM tokens WHERE {condition}"])
+
+
+async def test_candidate_with_an_unusable_column_keeps_the_others(any_mode, unrestricted_tools):
+    """txid has no btree operator class: only the candidates that use it are dropped, and the session goes on."""
+    result = await analyze(["SELECT * FROM items WHERE txid = '5' AND email_id = 5"])
+    assert recommended(result) == {("items", "email_id")}
+    assert "error" not in result
+
+
+async def test_lost_connection_is_reported_as_unavailable(any_mode, unrestricted_tools, monkeypatch):
+    original = SqlDriver.execute_query
+
+    async def lose_connection(self, query, *args, **kwargs):
+        if "EXPLAIN (" in query:
+            with unrestricted_tools.admin("app_development") as conn:
+                conn.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'mcp_test_role'")
+        return await original(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(SqlDriver, "execute_query", lose_connection)
+    response = await app.analyze_query_indexes(["SELECT * FROM items WHERE email_id = 5"])
+    assert isinstance(response, CallToolResult) and response.is_error
+    error = response.structured_content
+    assert error is not None and "DATABASE_UNAVAILABLE" in str(error) and "'retryable': True" in str(error), error

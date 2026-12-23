@@ -136,7 +136,8 @@ async def _parallel_tuning(monkeypatch: pytest.MonkeyPatch, cross_database: bool
         ),
     )
     assert all("Error" not in text_at(response) for response in responses), [text_at(response) for response in responses]
-    assert observer.list_sizes == [1, 1]
+    # Each analysis creates its index twice, to check the column and to plan the query, and never sees the other one
+    assert observer.list_sizes == [1, 1, 1, 1]
     assert len(observer.definitions["left"]) == len(observer.definitions["right"]) == 1
     assert "(value)" in observer.definitions["left"][0]
     assert ("(account)" if cross_database else "(other)") in observer.definitions["right"][0]

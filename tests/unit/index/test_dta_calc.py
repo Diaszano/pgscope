@@ -11,6 +11,10 @@ import pytest
 import pytest_asyncio
 from pglast import parse_sql
 from pglast.ast import SelectStmt
+from psycopg import OperationalError
+from psycopg.errors import DivisionByZero
+from psycopg.errors import QueryCanceled
+from psycopg.errors import UndefinedObject
 from psycopg.errors import UndefinedTable
 
 from pgscope.artifacts import ExplainPlanArtifact
@@ -179,7 +183,7 @@ async def test_generate_candidates(async_sql_driver, create_dta):
     candidates = await dta.generate_candidates(queries)
 
     assert any(c.table == "users" and c.columns == ("name",) for c in candidates)
-    assert responses_index == 2  # only the catalog is read: no hypothetical index is created here
+    assert responses_index == 3  # the catalog, plus one hypothetical index to prove that the column can be indexed
 
 
 @pytest.mark.asyncio
@@ -1345,3 +1349,27 @@ async def test_cancellation_is_not_a_skipped_query(create_dta):
     create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=asyncio.CancelledError)
     with pytest.raises(asyncio.CancelledError):
         await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE a = 1"}])
+
+
+@pytest.mark.asyncio
+async def test_lost_connection_stops_the_workload_validation(create_dta):
+    create_dta.get_explain_plan_with_indexes = AsyncMock(side_effect=OperationalError("connection lost"))
+    with pytest.raises(OperationalError):
+        await create_dta._validate_and_parse_workload([{"query": "SELECT * FROM users WHERE id = 1"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OperationalError("connection lost"), QueryCanceled("timeout"), DivisionByZero("unrelated")])
+async def test_only_a_rejected_index_drops_the_candidate(create_dta, error):
+    rejected = UndefinedObject("no operator class")
+    candidates = [IndexRecommendation("users", ("a",)), IndexRecommendation("users", ("b",)), IndexRecommendation("users", ("a", "b"))]
+
+    async def reject_b(query):
+        if "(b)" in query:
+            raise rejected
+
+    create_dta.sql_driver.execute_query = AsyncMock(side_effect=reject_b)
+    assert await create_dta._filter_unindexable_columns(candidates) == candidates[:1]
+    rejected = error
+    with pytest.raises(type(error)):
+        await create_dta._filter_unindexable_columns(candidates)

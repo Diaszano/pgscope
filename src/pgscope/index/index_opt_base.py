@@ -399,8 +399,11 @@ class IndexTuningBase(ABC):
                     # Proves the query can be planned; cached, and reused as the base cost
                     await self.get_explain_plan_with_indexes(query_text, frozenset())
             except Exception as e:
+                public_error = to_public_error(e)
+                if public_error.code == "DATABASE_UNAVAILABLE":
+                    raise  # no other query could be planned either
                 log_public_error(logger, "plan_workload_query", e, level=logging.WARNING)
-                self._skipped_queries.append({"query": original_text[:200], "reason": to_public_error(e).message})
+                self._skipped_queries.append({"query": original_text[:200], "reason": public_error.message})
                 continue
 
             q["query"] = query_text
