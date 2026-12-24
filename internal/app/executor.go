@@ -73,9 +73,7 @@ func (e *Executor) Execute(ctx context.Context, r ExecuteRequest) ([]Outcome[Exe
 		}
 		return across(ctx, e.pools, r.Databases, func(ctx context.Context, c *call, name string) (x Execution, err error) {
 			err = e.pools.withPool(ctx, c, name, func(p Pool) (err error) {
-				start := time.Now()
-				x.Page, x.Command, err = p.Script(ctx, r.SQL, Bounds{Bytes: bytes})
-				x.Elapsed = time.Since(start)
+				x, err = p.Script(ctx, r.SQL, Bounds{Bytes: bytes})
 				return err
 			})
 			return x, err

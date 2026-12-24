@@ -30,7 +30,7 @@ type executeData struct {
 	Truncated       bool              `json:"truncated"`
 	LimitReached    *string           `json:"limit_reached"`
 	ExecutionTimeMS int64             `json:"execution_time_ms"`
-	Command         string            `json:"command,omitzero"` // only for a statement without columns
+	Command         string            `json:"command,omitzero"` // of a script without columns, or whose rows were cut
 }
 
 func toExecution(x app.Execution) executeData {
@@ -46,7 +46,7 @@ func toExecution(x app.Execution) executeData {
 	if x.Limit != "" {
 		d.LimitReached = &x.Limit
 	}
-	if len(x.Columns) == 0 {
+	if len(x.Columns) == 0 || x.Limit != "" { // a script whose rows did not fit still ran: its tag says what it did
 		d.Command = x.Command
 	}
 	return d

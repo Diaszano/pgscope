@@ -104,6 +104,26 @@ func TestExecuteSQLCutsALargeScriptResult(t *testing.T) {
 	}
 }
 
+// A script that ran is a success even when its rows do not fit: a failure would make the client run it again.
+func TestExecuteSQLReportsACommittedScriptWhoseRowsDoNotFit(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, scriptSetup)
+	session := startServer(t, []string{"DATABASE_URI=" + s.mcpURI(db, "sslmode=disable"), "DATABASE_QUERY_MAX_RESULT_BYTES=3000"}).connect(t)
+	for sql, command := range map[string]string{
+		"UPDATE t SET name = 'z'; SELECT repeat('x', 5000) AS v":     "SELECT 1",
+		"INSERT INTO t VALUES (4, repeat('x', 5000)) RETURNING name": "INSERT 0 1",
+	} {
+		a := call(t, session, readyLimit, "execute_sql", map[string]any{"sql": sql})
+		assertSummary(t, a, db+"=ok")
+		if x := executions(t, a)[0]; len(x.Rows) != 0 || !x.Truncated || *x.LimitReached != "max_result_bytes" || x.Command != command {
+			t.Errorf("%s: %+v", sql, x)
+		}
+	}
+	if n := countRows(t, s, db, "SELECT count(*) FROM t WHERE name = 'z' OR id = 4"); n != 4 {
+		t.Errorf("%d rows were written", n)
+	}
+}
+
 func TestExecuteSQLOnSeveralDatabases(t *testing.T) {
 	s := startPostgres(t)
 	first, second := newDatabase(t, s, scriptSetup), newDatabase(t, s, "")

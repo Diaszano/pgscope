@@ -309,6 +309,11 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 29. SQL com mais de 1 MiB dá `INVALID_ARGUMENT`.
 30. Valores: intervalos e tipos sem regra própria saem como o texto do PostgreSQL.
 
+Limites conhecidos de `execute_sql`:
+
+- Um script do modo `unrestricted` que muda configurações de saída (`DateStyle`, `bytea_output`, `IntervalStyle` e parentes) recebe os valores nesse formato: o pgscope fixa essas configurações antes do script, mas não depois de cada comando dele.
+- Um script cujas linhas não cabem no limite de bytes, ou não podem ser convertidas, responde com sucesso, `truncated: true`, as linhas que couberam e o command tag: os comandos já rodaram e podem ter sido confirmados.
+
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 
 ## 12. Ordem de entrega

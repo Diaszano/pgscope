@@ -78,6 +78,7 @@ func TestExecuteAnswer(t *testing.T) {
 		}},
 		{Database: "b", Data: app.Execution{Page: app.Page{Columns: []string{}}, Command: "UPDATE 3"}},
 		{Database: "c", Data: app.Execution{Page: app.Page{Columns: []string{"a"}}, Command: "SELECT 0"}},
+		{Database: "e", Data: app.Execution{Page: app.Page{Columns: []string{"v"}, Limit: "max_result_bytes"}, Command: "INSERT 0 1"}},
 		{Database: "d", Authorized: true, Err: fault.New("SQL_VALIDATION_FAILED", "m", false)},
 	}}
 	client, logs := connectExecutor(t, stub, false)
@@ -86,6 +87,7 @@ func TestExecuteAnswer(t *testing.T) {
 		`{"database":"a","ok":true,"data":{"rows":[{"z":12345678901234567890,"a":"x"}],"returned_rows":1,"truncated":true,"limit_reached":"max_rows","execution_time_ms":1}},` +
 		`{"database":"b","ok":true,"data":{"rows":[],"returned_rows":0,"truncated":false,"limit_reached":null,"execution_time_ms":0,"command":"UPDATE 3"}},` +
 		`{"database":"c","ok":true,"data":{"rows":[],"returned_rows":0,"truncated":false,"limit_reached":null,"execution_time_ms":0}},` +
+		`{"database":"e","ok":true,"data":{"rows":[],"returned_rows":0,"truncated":true,"limit_reached":"max_result_bytes","execution_time_ms":0,"command":"INSERT 0 1"}},` +
 		`{"database":"d","ok":false,"error":{"code":"SQL_VALIDATION_FAILED","message":"m","retryable":false}}]}`
 	// Exact text: the keys of a row keep the order of the columns, and numbers keep their digits.
 	if res.IsError || text(t, res) != want {

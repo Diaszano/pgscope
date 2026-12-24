@@ -62,12 +62,18 @@ func (p executorPool) WithSession(ctx context.Context, o app.SessionOptions, fn 
 	return fn(ctx, executorSession{d: p.d, name: p.name})
 }
 
-func (p executorPool) Script(_ context.Context, _ string, b app.Bounds) (app.Page, string, error) {
+func (p executorPool) Script(_ context.Context, _ string, b app.Bounds) (app.Execution, error) {
 	p.d.mu.Lock()
 	defer p.d.mu.Unlock()
 	p.d.scripts = append(p.d.scripts, b)
-	return app.Page{Columns: []string{}}, "UPDATE 3", p.d.failure
+	if p.d.failure != nil {
+		return app.Execution{}, p.d.failure
+	}
+	return app.Execution{Page: app.Page{Columns: []string{}}, Command: "UPDATE 3", Elapsed: scriptTime}, nil
 }
+
+// scriptTime is what Script says it took: the Executor must not add the wait for a connection to it.
+const scriptTime = 7 * time.Millisecond
 
 func (s executorSession) Untrusted(_ context.Context, n access.Names, functions, extensions []string) (bool, error) {
 	if !slices.Equal(functions, access.AllowedFunctions()) || !slices.Equal(extensions, access.AllowedExtensions()) || !reflect.DeepEqual(n, selectOne().Names) {
@@ -209,7 +215,7 @@ func TestExecutorPaths(t *testing.T) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 			for _, o := range got {
-				if o.Err != nil || o.Data.Command != c.command {
+				if o.Err != nil || o.Data.Command != c.command || c.command != "" && o.Data.Elapsed != scriptTime {
 					t.Errorf("outcome %+v", o)
 				}
 			}
@@ -401,4 +407,23 @@ func TestCancelledWaiterGivesTheSlotBack(t *testing.T) {
 	if err != nil || got[0].Err != nil || got[1].Err != nil {
 		t.Errorf("got %+v, %v", got, err)
 	}
+}
+
+func TestAdmissionHasOneSlotForTheDefaultDatabaseByAnyName(t *testing.T) {
+	guarded := budget
+	guarded.Enabled = true
+	d := &fakeDatabase{hold: make(chan struct{}), running: make(chan string, 4)}
+	e := newExecutor(t, d, app.ExecutorConfig{Budget: guarded, MaxConcurrency: 1}, accept, acceptScript)
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		_, _ = e.Execute(context.Background(), app.ExecuteRequest{SQL: "x"}) // the default database, "main"
+	}()
+	<-d.running
+	got, err := e.Execute(t.Context(), app.ExecuteRequest{SQL: "x", Databases: []string{"main"}, TimeoutSeconds: ptr(1)})
+	if err != nil || !reflect.DeepEqual(got[0].Err, app.ErrQueryTimeout()) {
+		t.Errorf("the default database got a second slot: %+v, %v", got, err)
+	}
+	close(d.hold)
+	<-held
 }

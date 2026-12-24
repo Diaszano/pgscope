@@ -56,8 +56,9 @@ type Pool interface {
 	// WithSession runs fn in a transaction that always ends in rollback.
 	WithSession(ctx context.Context, o SessionOptions, fn func(context.Context, Session) error) error
 	// Script runs sql, which may hold several statements, outside a transaction of pgscope and without a time
-	// limit. It returns the rows that fit in b.Bytes and the command tag of the last statement.
-	Script(ctx context.Context, sql string, b Bounds) (Page, string, error)
+	// limit. It returns the rows of the last statement that fit in b.Bytes, its command tag, and the time the
+	// statements took, without the wait for a connection.
+	Script(ctx context.Context, sql string, b Bounds) (Execution, error)
 	Close()
 }
 
