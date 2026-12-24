@@ -69,6 +69,9 @@ Entram na lista de diferenças intencionais da comparação (seção 11 do desen
 7. Opção de `EXPLAIN` fora de `format verbose costs settings generic_plan buffers summary memory` é recusada.
 8. Método de `TABLESAMPLE` fora de `system bernoulli system_rows system_time` é recusado.
 9. `hypopg_create_index` com texto vazio, ou dentro do texto de outro índice, é recusado.
+10. `hypopg_hide_index` e `hypopg_unhide_index` são recusadas: o índice escondido continua assim depois de `ROLLBACK`, `DISCARD ALL` e `hypopg_reset`, e muda os planos de outros clientes na mesma conexão.
+11. `json_populate_record`, `jsonb_populate_record`, `json_populate_recordset`, `jsonb_populate_recordset` e `jsonb_populate_record_valid` são recusadas: levam um valor do cliente até o `CHECK` de uma coluna cujo tipo é um domínio.
+12. Números em `json` e `jsonb` mantêm todos os dígitos, sem passar por `float64`: `12345678901234567890` não é arredondado e `1e400` não dá erro.
 
 ## Fora desta etapa
 
@@ -447,6 +450,7 @@ Também aceitos, para não recusar demais: coluna `p.status` quando existe `publ
 ## Limites conhecidos
 
 - A política confia nas tabelas, views, tipos e índices que já existem. Uma view criada pelo administrador pode chamar qualquer função.
+- Um texto comparado com uma coluna que é array ou range de um domínio, ou somado a ela, é convertido para esse tipo e executa o `CHECK` do domínio. Exemplos, com `a` do tipo `dominio[]`: `SELECT id FROM td WHERE a = '{x}'` e `SELECT a || '{x}' FROM td`. Com uma coluna do próprio domínio, `WHERE d = 'x'` compara com o tipo base e não executa o `CHECK`.
 - A verificação do catálogo olha só o schema `public`, o único do `search_path` fixo que aceita objetos de usuário.
 - Entre a verificação e a execução, alguém com permissão pode criar uma função em `public`.
 - A proteção principal continua sendo um usuário do PostgreSQL com poucos privilégios.
