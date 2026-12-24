@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Diaszano/pgscope/internal/adapters/postgres"
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/catalog"
@@ -196,7 +198,7 @@ func TestCatalogViewsAndWeirdNames(t *testing.T) {
 		t.Errorf("view %+v", d.Relation)
 	}
 	mv := details(t, c, "public", "mv", catalog.TypeView)
-	if len(mv.Relation.Columns) != 0 || len(mv.Relation.Indexes) != 1 || mv.Relation.Indexes[0].Name != "mv_a" {
+	if len(mv.Relation.Columns) != 1 || len(mv.Relation.Indexes) != 1 || mv.Relation.Indexes[0].Name != "mv_a" {
 		t.Errorf("materialized view %+v", mv.Relation)
 	}
 	if d := details(t, c, weird, weird, catalog.TypeTable); d.Name != weird || len(d.Relation.Columns) != 1 {
@@ -224,4 +226,114 @@ func TestCatalogMissingObject(t *testing.T) {
 		}
 		wantCode(t, got[0].Err, "OBJECT_NOT_FOUND")
 	}
+}
+
+const long63 = "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+
+const visibilitySetup = `
+CREATE TYPE mood AS ENUM ('a', 'b');
+CREATE DOMAIN posint AS int NOT NULL DEFAULT 1;
+CREATE TABLE kinds (c1 varchar(10) DEFAULT 'x', c2 text[], c3 mood, c4 posint, c5 int,
+  c6 int GENERATED ALWAYS AS (c5 * 2) STORED, c7 bigint GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE secret (id int PRIMARY KEY, n int, CONSTRAINT secret_ck CHECK (n > 0));
+CREATE TABLE part (a int, b int, CONSTRAINT part_ck CHECK (b > 0));
+CREATE TABLE bare ();
+CREATE MATERIALIZED VIEW mat AS SELECT 1 AS one, 'x'::text AS two;
+CREATE INDEX mat_one ON mat (one);
+CREATE TABLE ` + long63 + ` (id int);
+CREATE SCHEMA ` + long63 + `;
+CREATE TABLE ` + long63 + `.t (id int);
+GRANT USAGE ON SCHEMA ` + long63 + ` TO ` + mcpRole + `;
+GRANT SELECT ON kinds, bare, mat, ` + long63 + `, ` + long63 + `.t TO ` + mcpRole + `;
+GRANT SELECT (a) ON part TO ` + mcpRole + `;`
+
+// visibleCatalog serves a database where the role sees some tables only in part. The connection is the administrator's.
+func visibleCatalog(t *testing.T) (*app.Catalog, *pgx.Conn) {
+	t.Helper()
+	s := startPostgres(t)
+	db := newDatabase(t, s, visibilitySetup)
+	return app.NewCatalog(newPools(t, s, db), postgres.Catalog{}), adminConn(t, s, db)
+}
+
+func wantNotFound(t *testing.T, c *app.Catalog, schema, name string, typ catalog.ObjectType) {
+	t.Helper()
+	got, err := c.Details(t.Context(), nil, schema, name, typ)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%s: %+v, %v", name, got, err)
+	}
+	wantCode(t, got[0].Err, "OBJECT_NOT_FOUND")
+}
+
+func TestCatalogTableWithoutPrivilegeIsNotFound(t *testing.T) {
+	c, _ := visibleCatalog(t)
+	wantNotFound(t, c, "public", "secret", catalog.TypeTable)
+	for _, o := range objects(t, c, "public", catalog.TypeTable) {
+		if o.Name == "secret" {
+			t.Errorf("secret is listed")
+		}
+	}
+}
+
+func TestCatalogPartlyReadableTableIsComplete(t *testing.T) {
+	c, _ := visibleCatalog(t)
+	r := details(t, c, "public", "part", catalog.TypeTable).Relation
+	want := []catalog.Column{{Name: "a", DataType: "integer", IsNullable: "YES"}, {Name: "b", DataType: "integer", IsNullable: "YES"}}
+	if !reflect.DeepEqual(r.Columns, want) || !reflect.DeepEqual(r.Constraints, []catalog.Constraint{{Name: "part_ck", Type: "CHECK", Columns: []string{"b"}}}) {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestCatalogTableWithoutColumns(t *testing.T) {
+	c, _ := visibleCatalog(t)
+	r := details(t, c, "public", "bare", catalog.TypeTable).Relation
+	if r == nil || r.Columns == nil || r.Constraints == nil || r.Indexes == nil || len(r.Columns)+len(r.Constraints)+len(r.Indexes) != 0 {
+		t.Errorf("got %#v", r)
+	}
+}
+
+func TestCatalogMaterializedViewDetails(t *testing.T) {
+	c, _ := visibleCatalog(t)
+	r := details(t, c, "public", "mat", catalog.TypeView).Relation
+	want := []catalog.Column{{Name: "one", DataType: "integer", IsNullable: "YES"}, {Name: "two", DataType: "text", IsNullable: "YES"}}
+	if !reflect.DeepEqual(r.Columns, want) || len(r.Indexes) != 1 || r.Indexes[0].Name != "mat_one" {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestCatalogColumnsMatchInformationSchema(t *testing.T) {
+	c, admin := visibleCatalog(t)
+	rows, err := admin.Query(t.Context(), `SELECT column_name::text, data_type::text, is_nullable::text, column_default::text
+FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'kinds' ORDER BY ordinal_position`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []catalog.Column
+	for rows.Next() {
+		var col catalog.Column
+		if err := rows.Scan(&col.Name, &col.DataType, &col.IsNullable, &col.Default); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, col)
+	}
+	rows.Close()
+	if len(want) != 7 {
+		t.Fatalf("expected 7 columns, got %+v", want)
+	}
+	got := details(t, c, "public", "kinds", catalog.TypeTable).Relation.Columns
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestCatalogLongNamesAreNotTruncated(t *testing.T) {
+	c, _ := visibleCatalog(t)
+	details(t, c, "public", long63, catalog.TypeTable)
+	wantNotFound(t, c, "public", long63+"x", catalog.TypeTable)
+	if got := objects(t, c, long63, catalog.TypeTable); len(got) != 1 {
+		t.Errorf("long schema: %+v", got)
+	}
+	if got := objects(t, c, long63+"x", catalog.TypeTable); len(got) != 0 {
+		t.Errorf("longer schema: %+v", got)
+	}
+	wantNotFound(t, c, long63+"x", "t", catalog.TypeTable)
 }

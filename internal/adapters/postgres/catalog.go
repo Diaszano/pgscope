@@ -23,22 +23,38 @@ ORDER BY schema_type, s.schema_name`
 
 	relationsSQL = `SELECT t.table_schema::text, t.table_name::text, t.table_type::text
 FROM information_schema.tables AS t
-WHERE t.table_schema = $1 AND t.table_type = $2
+WHERE t.table_schema = $1::text AND t.table_type = $2
 ORDER BY t.table_name`
 
 	sequencesSQL = `SELECT q.sequence_schema::text, q.sequence_name::text, q.data_type::text
 FROM information_schema.sequences AS q
-WHERE q.sequence_schema = $1
+WHERE q.sequence_schema = $1::text
 ORDER BY q.sequence_name`
 
 	extensionsSQL = `SELECT e.extname::text, e.extversion::text, e.extrelocatable
 FROM pg_catalog.pg_extension AS e
 ORDER BY e.extname`
 
-	columnsSQL = `SELECT c.column_name::text, c.data_type::text, c.is_nullable::text, c.column_default::text
-FROM information_schema.columns AS c
-WHERE c.table_schema = $1 AND c.table_name = $2
-ORDER BY c.ordinal_position`
+	// Not information_schema.columns: it hides the columns the role cannot read, next to constraints and indexes
+	// that show everything. A relation is visible when the role has any privilege on it, as in list_objects.
+	// A relation without columns gives one row with a NULL name; no rows means missing or not visible.
+	columnsSQL = `SELECT a.attname::text,
+       CASE WHEN b.typelem <> 0 AND b.typlen = -1 THEN 'ARRAY'
+            WHEN b.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN pg_catalog.format_type(b.oid, NULL)
+            ELSE 'USER-DEFINED' END,
+       CASE WHEN a.attnotnull OR (t.typtype = 'd' AND t.typnotnull) THEN 'NO' ELSE 'YES' END,
+       CASE WHEN a.attgenerated = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END
+FROM pg_catalog.pg_class AS r
+JOIN pg_catalog.pg_namespace AS n ON n.oid = r.relnamespace
+LEFT JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+LEFT JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+LEFT JOIN pg_catalog.pg_type AS b ON b.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
+LEFT JOIN pg_catalog.pg_attrdef AS d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+WHERE n.nspname = $1::text AND r.relname = $2::text AND r.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND (pg_catalog.pg_has_role(r.relowner, 'USAGE')
+       OR pg_catalog.has_table_privilege(r.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+       OR pg_catalog.has_any_column_privilege(r.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+ORDER BY a.attnum`
 
 	// Not information_schema.table_constraints: it hides every constraint from a role that only has SELECT.
 	constraintsSQL = `SELECT c.conname::text,
@@ -50,21 +66,21 @@ JOIN pg_catalog.pg_class AS r ON r.oid = c.conrelid
 JOIN pg_catalog.pg_namespace AS n ON n.oid = r.relnamespace
 LEFT JOIN LATERAL pg_catalog.unnest(c.conkey) WITH ORDINALITY AS k(num, pos) ON true
 LEFT JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = k.num
-WHERE n.nspname = $1 AND r.relname = $2 AND c.contype IN ('c', 'f', 'p', 'u', 'x')
+WHERE n.nspname = $1::text AND r.relname = $2::text AND c.contype IN ('c', 'f', 'p', 'u', 'x')
 ORDER BY c.conname, k.pos`
 
 	indexesSQL = `SELECT i.indexname::text, i.indexdef::text
 FROM pg_catalog.pg_indexes AS i
-WHERE i.schemaname = $1 AND i.tablename = $2
+WHERE i.schemaname = $1::text AND i.tablename = $2::text
 ORDER BY i.indexname`
 
 	sequenceSQL = `SELECT q.data_type::text, q.start_value::text, q.increment::text
 FROM information_schema.sequences AS q
-WHERE q.sequence_schema = $1 AND q.sequence_name = $2`
+WHERE q.sequence_schema = $1::text AND q.sequence_name = $2::text`
 
 	extensionSQL = `SELECT e.extname::text, e.extversion::text, e.extrelocatable
 FROM pg_catalog.pg_extension AS e
-WHERE e.extname = $1`
+WHERE e.extname = $1::text`
 )
 
 var errUnreadable = errSQL("The result has a value that cannot be read.")
@@ -209,16 +225,22 @@ func (Catalog) Details(ctx context.Context, s app.Session, schema, name string, 
 	return d, nil
 }
 
-// relation returns nil when the table or view has no column, constraint or index.
+// relation returns nil when the table or view is missing or not visible to the role.
 func relation(ctx context.Context, s app.Session, schema, name string) (*catalog.Relation, error) {
 	r := &catalog.Relation{Columns: []catalog.Column{}, Constraints: []catalog.Constraint{}, Indexes: []catalog.Index{}}
 	res, err := s.Query(ctx, columnsSQL, schema, name)
 	if err != nil {
 		return nil, err
 	}
+	if len(res.Rows) == 0 {
+		return nil, nil
+	}
 	for _, row := range res.Rows {
 		if len(row) != 4 {
 			return nil, errUnreadable
+		}
+		if row[0] == nil { // a relation without columns
+			continue
 		}
 		v, err := texts(row[:3], 3)
 		if err != nil {
@@ -262,9 +284,6 @@ func relation(ctx context.Context, s app.Session, schema, name string) (*catalog
 			return nil, err
 		}
 		r.Indexes = append(r.Indexes, catalog.Index{Name: v[0], Definition: v[1]})
-	}
-	if len(r.Columns)+len(r.Constraints)+len(r.Indexes) == 0 {
-		return nil, nil
 	}
 	return r, nil
 }
