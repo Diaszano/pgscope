@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/domain/database"
-	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
 const (
@@ -73,7 +72,7 @@ func (p *Pools) WithSession(ctx context.Context, database string, o SessionOptio
 	closed := p.closed
 	p.mu.Unlock()
 	if closed {
-		return errDatabaseUnavailable()
+		return ErrDatabaseUnavailable()
 	}
 	name, eligible, err := p.dir.Authorize(ctx, database)
 	p.mu.Lock()
@@ -161,7 +160,7 @@ func (p *Pools) lease(ctx context.Context, name string) (*entry, error) {
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
-			return nil, errDatabaseUnavailable()
+			return nil, ErrDatabaseUnavailable()
 		}
 		e := p.reserve(ctx, name)
 		busy, changed := p.entries[name] != nil, p.changed
@@ -177,9 +176,9 @@ func (p *Pools) lease(ctx context.Context, name string) (*entry, error) {
 				return nil, err
 			}
 			if busy { // its own old pool is stuck: slots may well be free
-				return nil, errDatabaseUnavailable()
+				return nil, ErrDatabaseUnavailable()
 			}
-			return nil, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
+			return nil, ErrPoolCapacity()
 		}
 	}
 }
@@ -195,7 +194,7 @@ func (p *Pools) waitOpen(ctx context.Context, e *entry) error {
 			return nil
 		}
 		if err == nil && state != opening {
-			err = errDatabaseUnavailable()
+			err = ErrDatabaseUnavailable()
 		}
 		if err != nil {
 			p.release(e)
@@ -357,8 +356,4 @@ func (p *Pools) retire(e *entry) {
 func (p *Pools) notify() {
 	close(p.changed)
 	p.changed = make(chan struct{})
-}
-
-func errDatabaseUnavailable() error {
-	return fault.New("DATABASE_UNAVAILABLE", "The database is temporarily unavailable.", true)
 }

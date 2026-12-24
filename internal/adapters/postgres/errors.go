@@ -13,12 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
-
-func errUnavailable() *fault.Error {
-	return fault.New("DATABASE_UNAVAILABLE", "The database is temporarily unavailable.", true)
-}
 
 func errQueryTimeout() *fault.Error {
 	return fault.New("QUERY_TIMEOUT", "The query exceeded its time limit.", true)
@@ -31,7 +28,7 @@ func connectError(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return errUnavailable()
+	return app.ErrDatabaseUnavailable()
 }
 
 // publicError replaces an error of the driver, whose text may carry secrets or SQL. The session deadline
@@ -46,12 +43,12 @@ func publicError(ctx context.Context, err error) error {
 	failure, ok := errors.AsType[*pgconn.PgError](err)
 	switch {
 	case !ok:
-		return errUnavailable()
+		return app.ErrDatabaseUnavailable()
 	case failure.Code == "57014": // query_canceled, which statement_timeout also gives
 		return errQueryTimeout()
 	case failure.Code == "08P01": // protocol_violation, for example a $1 without its argument
 	case slices.ContainsFunc([]string{"08", "28", "40", "53", "55", "57", "58"}, func(class string) bool { return strings.HasPrefix(failure.Code, class) }):
-		return errUnavailable()
+		return app.ErrDatabaseUnavailable()
 	}
 	return errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", failure.Code))
 }

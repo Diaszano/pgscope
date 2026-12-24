@@ -1,0 +1,67 @@
+package app
+
+import (
+	"context"
+	"fmt"
+
+	"golang.org/x/sync/errgroup"
+)
+
+// Outcome is the result of one database.
+type Outcome[T any] struct {
+	Database string // the resolved name; empty when the URI does not name the database
+	Data     T      // the zero value when Err is not nil
+	Err      error
+}
+
+// Across runs fn in one session per database, at most MaxPools at a time, and returns the outcomes in
+// the order of databases, without repeats. No database means the default one. The error of one database
+// does not stop the others. It returns an error only when ctx ends, and only after every fn returned.
+func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionOptions, fn func(context.Context, Session) (T, error)) ([]Outcome[T], error) {
+	if len(databases) == 0 {
+		databases = []string{""}
+	}
+	names, _, errs := p.dir.AuthorizeAll(ctx, databases)
+	outcomes := make([]Outcome[T], 0, len(names)) // never grows: the goroutines keep pointers to its items
+	seen := make(map[string]bool, len(names))
+	var g errgroup.Group // without its context: one error must not cancel the others
+	g.SetLimit(p.cfg.MaxPools)
+	for i, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		outcomes = append(outcomes, Outcome[T]{Database: name, Err: errs[i]})
+		if errs[i] != nil {
+			continue
+		}
+		out := &outcomes[len(outcomes)-1]
+		g.Go(func() error {
+			out.Data, out.Err = runIn(ctx, p, name, o, fn)
+			return nil
+		})
+	}
+	_ = g.Wait() // each outcome has its own error
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return outcomes, nil
+}
+
+// runIn runs fn in a session of one database. A panic becomes an error with only the type of its
+// value, which may carry secrets.
+func runIn[T any](ctx context.Context, p *Pools, name string, o SessionOptions, fn func(context.Context, Session) (T, error)) (data T, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("panic in database call: %T", v)
+		}
+		if err != nil {
+			data = *new(T)
+		}
+	}()
+	err = p.WithSession(ctx, name, o, func(ctx context.Context, s Session) (err error) {
+		data, err = fn(ctx, s)
+		return err
+	})
+	return data, err
+}
