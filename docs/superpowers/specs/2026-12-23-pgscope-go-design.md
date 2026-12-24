@@ -308,6 +308,12 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 28. No modo `restricted` sem guardrails, `execute_sql` aceita um comando por chamada. Mais de um dá `SQL_ERROR` (SQLSTATE 42601); o Python executava todos e devolvia o último resultado.
 29. SQL com mais de 1 MiB dá `INVALID_ARGUMENT`.
 30. Valores: intervalos e tipos sem regra própria saem como o texto do PostgreSQL.
+31. Paginação: a consulta passa sempre pela política do modo `restricted`, também no modo `unrestricted`, e os nomes que ela resolve pelo `search_path` são conferidos de novo a cada página.
+32. Paginação por chave continua depois de `NaN` e infinito: o cursor guarda o texto do PostgreSQL da última chave, e não o valor em JSON. O Python recusava com `PAGINATION_NOT_SUPPORTED`.
+33. A primeira página vem no envelope de `execute_sql`; `fetch_query_page` responde sem envelope. Nenhuma das duas traz `timeout_seconds`.
+34. A prova de que a chave é única roda na transação da primeira página: chave sem índice único, tabela inexistente ou view dão `PAGINATION_NOT_SUPPORTED` como erro daquele banco (`ok: false`), e não da chamada inteira.
+35. O limite de bytes corta a página na leitura, com 4096 bytes reservados para o que envolve as linhas; o cursor segue da última linha devolvida. O Python montava a resposta e tirava linhas do fim.
+36. O cursor fica preso ao `UserID` da credencial HTTP (vazio em `stdio`), e não ao SHA-256 do token.
 
 Limites conhecidos de `execute_sql`:
 

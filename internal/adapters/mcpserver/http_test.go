@@ -324,3 +324,17 @@ func TestHTTPClientDisconnectCancelsList(t *testing.T) {
 	server.Close() // waits for the handler, so its log records are complete
 	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "list_databases", ErrorType: "*errors.errorString"})
 }
+
+func TestHTTPTokenIsThePrincipalOfCursors(t *testing.T) {
+	logger, _ := newLogger()
+	stub := &stubExecutor{page: paged("a", new(false), "")}
+	server := httptest.NewServer(Handler(New("1.2.3", &stubLister{}, nil, stub, true, logger), withToken(), logger))
+	t.Cleanup(server.Close)
+	body := strings.Replace(strings.Replace(callBody, "list_databases", "fetch_query_page", 1), `"arguments":{}`, `"arguments":{"cursor":"c"}`, 1)
+	status, got := request{body: body, host: "mcp.example.test", header: map[string]string{
+		"Authorization": "Bearer " + testToken, "Origin": "https://client.example.test", "Mcp-Name": "fetch_query_page",
+	}}.send(t, server)
+	if status != http.StatusOK || len(stub.pages) != 1 || stub.pages[0].principal != "configured-http-client" {
+		t.Errorf("%d %s: %+v", status, got, stub.pages)
+	}
+}

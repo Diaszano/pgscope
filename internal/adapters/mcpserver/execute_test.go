@@ -14,16 +14,29 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
-// stubExecutor records the requests and answers with outcomes.
+// stubExecutor records the requests and answers with outcomes, or with page for NextPage.
 type stubExecutor struct {
 	outcomes []app.Outcome[app.Execution]
+	page     app.Execution
 	err      error
 	requests []app.ExecuteRequest
+	pages    []pageRequest
+}
+
+type pageRequest struct {
+	cursor    string
+	pageSize  *int
+	principal string
 }
 
 func (s *stubExecutor) Execute(_ context.Context, r app.ExecuteRequest) ([]app.Outcome[app.Execution], error) {
 	s.requests = append(s.requests, r)
 	return s.outcomes, s.err
+}
+
+func (s *stubExecutor) NextPage(_ context.Context, cursor string, pageSize *int, principal string) (app.Execution, error) {
+	s.pages = append(s.pages, pageRequest{cursor, pageSize, principal})
+	return s.page, s.err
 }
 
 func connectExecutor(t *testing.T, e Executor, readOnly bool) (*mcp.ClientSession, *syncBuffer) {
@@ -144,5 +157,110 @@ func TestInvalidExecuteArgumentsNeverReachTheExecutor(t *testing.T) {
 	client, _ := connectExecutor(t, stub, true)
 	if res := callTool(t, client, "execute_sql", map[string]any{"sql": strings.Repeat("x", 1<<20)}); res.IsError || len(stub.requests) != 1 {
 		t.Errorf("1 MiB of SQL was refused: %.200s", toJSON(t, res))
+	}
+}
+
+// cursor is a token of the length that app issues.
+const cursor = "0123456789012345678901234567890123456789012"
+
+func paged(database string, more *bool, next string) app.Execution {
+	return app.Execution{
+		Page:    app.Page{Columns: []string{"id"}, Rows: []json.RawMessage{[]byte(`{"id":1}`)}, Limit: "page_size"},
+		Elapsed: 2 * time.Millisecond,
+		Paging:  &app.Paging{Database: database, TotalRows: 101, MaxRows: 250, PageSize: 100, Mode: "keyset", HasMore: more, Cursor: next, Expires: 300 * time.Second},
+	}
+}
+
+func TestExecuteAnswersTheFirstPage(t *testing.T) {
+	stub := &stubExecutor{outcomes: []app.Outcome[app.Execution]{{Database: "a", Data: paged("a", new(true), cursor)}}}
+	client, _ := connectExecutor(t, stub, true)
+	res := callTool(t, client, "execute_sql", map[string]any{"sql": "SELECT 1", "pagination": "keyset", "page_size": 100})
+	const want = `{"results":[{"database":"a","ok":true,"data":{"rows":[{"id":1}],"returned_rows":1,"truncated":true,"limit_reached":"page_size",` +
+		`"execution_time_ms":2,"database":"a","total_returned_rows":101,"max_rows":250,"page_size":100,"mode":"keyset","has_more":true,` +
+		`"next_cursor":"` + cursor + `","expires_in_seconds":300,"consistency":"best_effort"}}]}`
+	if res.IsError || text(t, res) != want {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+	hundred := 100
+	if want := (app.ExecuteRequest{SQL: "SELECT 1", Pagination: "keyset", PageSize: &hundred}); !reflect.DeepEqual(stub.requests, []app.ExecuteRequest{want}) {
+		t.Errorf("requests = %+v", stub.requests)
+	}
+}
+
+func TestFetchQueryPage(t *testing.T) {
+	stub := &stubExecutor{page: paged("", nil, "")}
+	stub.page.Paging.Expires = 0
+	client, _ := connectExecutor(t, stub, false)
+	res := callTool(t, client, "fetch_query_page", map[string]any{"cursor": cursor, "page_size": 3})
+	const want = `{"rows":[{"id":1}],"returned_rows":1,"truncated":true,"limit_reached":"page_size","execution_time_ms":2,"database":null,` +
+		`"total_returned_rows":101,"max_rows":250,"page_size":100,"mode":"keyset","has_more":null,"next_cursor":null,"expires_in_seconds":0,` +
+		`"consistency":"best_effort"}`
+	assertAnswer(t, res, false, want)
+	if res.IsError || text(t, res) != want {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+	three := 3
+	if want := []pageRequest{{cursor, &three, ""}}; !reflect.DeepEqual(stub.pages, want) {
+		t.Errorf("requests = %+v", stub.pages)
+	}
+}
+
+func TestFetchQueryPageErrors(t *testing.T) {
+	for code, level := range map[string]string{"CURSOR_INVALID": "DEBUG", "CURSOR_EXPIRED": "DEBUG", "PAGINATION_NOT_SUPPORTED": "DEBUG", "CURSOR_BUSY": "ERROR"} {
+		client, logs := connectExecutor(t, &stubExecutor{err: fault.New(code, "m", false)}, true)
+		res := callTool(t, client, "fetch_query_page", map[string]any{"cursor": cursor})
+		if !res.IsError || text(t, res) != "Error: m" {
+			t.Errorf("result = %s", toJSON(t, res))
+		}
+		assertJSON(t, toJSON(t, res.StructuredContent), `{"error":{"code":"`+code+`","message":"m","retryable":false}}`)
+		assertLogged(t, logs, logRecord{Level: level, Operation: "fetch_query_page", ErrorType: "*fault.Error", Code: code})
+	}
+	stub := &stubExecutor{}
+	client, _ := connectExecutor(t, stub, true)
+	for _, args := range []map[string]any{{}, {"cursor": cursor, "page_size": 1.5}, {"cursor": 3}} {
+		if res := callTool(t, client, "fetch_query_page", args); !res.IsError || len(stub.pages) != 0 {
+			t.Errorf("%v: %s", args, toJSON(t, res))
+		}
+	}
+}
+
+func TestFetchQueryPageDefinition(t *testing.T) {
+	client, _ := connectExecutor(t, &stubExecutor{}, false)
+	list, err := client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]string{}
+	for _, tool := range list.Tools {
+		schemas[tool.Name] = toJSON(t, tool.OutputSchema)
+		if tool.Name == "fetch_query_page" {
+			assertJSON(t, toJSON(t, tool.Annotations), `{"idempotentHint":false,"readOnlyHint":true,"title":"Fetch Query Page"}`)
+			assertJSON(t, toJSON(t, tool.InputSchema.(map[string]any)["required"]), `["cursor"]`)
+		}
+	}
+	for tool, required := range map[string]string{
+		"fetch_query_page": `"required":["rows","returned_rows","truncated","limit_reached","execution_time_ms","database","total_returned_rows",` +
+			`"max_rows","page_size","mode","has_more","next_cursor","expires_in_seconds","consistency"]`,
+		"execute_sql": `"required":["rows","returned_rows","truncated","limit_reached","execution_time_ms"]`,
+	} {
+		if !strings.Contains(schemas[tool], required) || !strings.Contains(schemas[tool], `"next_cursor":{"type":["null","string"]}`) {
+			t.Errorf("%s: output schema %s", tool, schemas[tool])
+		}
+	}
+}
+
+// TestPageResponseFitsTheReserveOfTheExecutor checks that what surrounds the rows of a page, at its largest,
+// fits in the 4096 bytes that app.Executor keeps for it.
+func TestPageResponseFitsTheReserveOfTheExecutor(t *testing.T) {
+	database := strings.Repeat("\x01", 63) // each byte becomes \u0001, and \\u0001 in the text
+	x := paged(database, nil, cursor)
+	x.Rows, x.Limit, x.Elapsed = nil, "max_result_bytes", 1e6*time.Hour
+	x.Paging.TotalRows, x.Paging.MaxRows, x.Paging.PageSize = 1<<62, 1<<62, 1<<62
+	stub := &stubExecutor{outcomes: []app.Outcome[app.Execution]{{Database: database, Data: x}}}
+	client, _ := connectExecutor(t, stub, true)
+	res := callTool(t, client, "execute_sql", map[string]any{"sql": "SELECT 1", "pagination": "keyset"})
+	wrapped := `{"jsonrpc":"2.0","id":1000000,"result":` + toJSON(t, res) + `}`
+	if res.IsError || len(wrapped) > 4096 {
+		t.Errorf("%d bytes: %s", len(wrapped), wrapped)
 	}
 }
