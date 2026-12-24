@@ -452,3 +452,78 @@ func TestCancelledRefreshLeavesTheWindowOpen(t *testing.T) {
 		}
 	})
 }
+
+func notAllowed(t *testing.T, err error) {
+	t.Helper()
+	var fe *fault.Error
+	if !errors.As(err, &fe) || fe.Code != "DATABASE_NOT_ALLOWED" || fe.Retryable ||
+		fe.Message != "The requested database is not available." {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestAuthorizeWithoutDiscovery(t *testing.T) {
+	d := &discoverer{fn: fixed("other")}
+	dir := app.NewDirectory(app.DirectoryConfig{Default: "main"}, d, newClock().Now)
+	for _, req := range []string{"", "main"} {
+		name, eligible, err := dir.Authorize(t.Context(), req)
+		if err != nil || name != "main" || len(eligible) != 1 || eligible[0] != "main" {
+			t.Fatalf("%q: %q, %v, %v", req, name, eligible, err)
+		}
+	}
+	_, _, err := dir.Authorize(t.Context(), "secret_db")
+	notAllowed(t, err)
+	if strings.Contains(err.Error(), "secret_db") {
+		t.Fatalf("leak in %v", err)
+	}
+	if d.calls.Load() != 0 {
+		t.Fatalf("Discover called %d times", d.calls.Load())
+	}
+
+	name, _, err := app.NewDirectory(app.DirectoryConfig{}, d, newClock().Now).Authorize(t.Context(), "")
+	if err != nil || name != "" {
+		t.Fatalf("empty default: %q, %v", name, err)
+	}
+}
+
+func TestAuthorizeWithDiscovery(t *testing.T) {
+	d := &discoverer{fn: fixed("app", "main")}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	for req, want := range map[string]string{"": "main", "app": "app"} {
+		name, eligible, err := dir.Authorize(t.Context(), req)
+		if err != nil || name != want || len(eligible) != 2 {
+			t.Fatalf("%q: %q, %v, %v", req, name, eligible, err)
+		}
+	}
+	if d.calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", d.calls.Load())
+	}
+	_, _, err := dir.Authorize(t.Context(), "App")
+	notAllowed(t, err)
+}
+
+func TestAuthorizeForcesARefreshForAnUnknownName(t *testing.T) {
+	found := []string{"main"}
+	d := &discoverer{fn: func(context.Context) ([]string, error) { return found, nil }}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	if _, _, err := dir.Authorize(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	found = []string{"main", "new"}
+	name, _, err := dir.Authorize(t.Context(), "new")
+	if err != nil || name != "new" || d.calls.Load() != 2 {
+		t.Fatalf("%q, %v, calls %d", name, err, d.calls.Load())
+	}
+}
+
+func TestAuthorizeRepeatedMissesDiscoverAtMostTwice(t *testing.T) {
+	d := &discoverer{fn: fixed("main")}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	for range 10 {
+		_, _, err := dir.Authorize(t.Context(), "missing")
+		notAllowed(t, err)
+	}
+	if d.calls.Load() > 2 {
+		t.Fatalf("calls = %d, want at most 2", d.calls.Load())
+	}
+}

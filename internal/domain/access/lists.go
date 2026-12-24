@@ -26,6 +26,9 @@ var allowedSamplingMethods = set("system bernoulli system_rows system_time")
 // Every entry must treat its arguments as data. Functions that run a text argument as SQL (ts_stat,
 // ts_rewrite) or resolve a type named in it (pg_input_is_valid, pg_input_error_info) stay out: the
 // policy never sees that text. hypopg_create_index is here only because the parser inspects its text.
+// Two more groups stay out: json_populate_record and its variants, which give a client value to the CHECK
+// of a domain column, and hypopg_hide_index and hypopg_unhide_index, whose effect outlives ROLLBACK and
+// DISCARD ALL and would change the plans of the next client on the connection.
 var allowedFunctions = set(
 	// Aggregate functions
 	"array_agg avg bit_and bit_or bool_and bool_or count every json_agg jsonb_agg json_object_agg",
@@ -73,8 +76,7 @@ var allowedFunctions = set(
 	"jsonb_object_keys json_array_elements jsonb_array_elements json_array_elements_text",
 	"jsonb_array_elements_text json_typeof jsonb_typeof json_strip_nulls jsonb_strip_nulls jsonb_set",
 	"jsonb_set_path jsonb_set_lax jsonb_pretty json_build_array jsonb_build_array json_build_object",
-	"jsonb_build_object json_object jsonb_object json_scalar json_serialize json_populate_record",
-	"jsonb_populate_record jsonb_populate_record_valid json_populate_recordset jsonb_populate_recordset",
+	"jsonb_build_object json_object jsonb_object json_scalar json_serialize",
 	"json_to_record jsonb_to_record json_to_recordset jsonb_to_recordset jsonb_insert jsonb_path_exists",
 	"jsonb_path_match jsonb_path_query jsonb_path_query_array jsonb_path_query_first jsonb_path_exists_tz",
 	"jsonb_path_match_tz jsonb_path_query_tz jsonb_path_query_array_tz jsonb_path_query_first_tz",
@@ -128,7 +130,6 @@ var allowedFunctions = set(
 	"pg_is_in_recovery pg_last_wal_receive_lsn pg_last_wal_replay_lsn pg_last_xact_replay_timestamp",
 	// Hypopg functions
 	"hypopg_create_index hypopg_reset hypopg_relation_size hypopg_list_indexes hypopg_get_indexdef",
-	"hypopg_hide_index hypopg_unhide_index",
 	// XML Functions (read-only)
 	"xml xmlcomment xmlconcat xmlelement xmlforest xmlpi xmlroot xmlexists xml_is_well_formed",
 	"xml_is_well_formed_document xml_is_well_formed_content xpath xpath_exists xmltable xmlnamespaces",
