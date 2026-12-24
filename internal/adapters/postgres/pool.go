@@ -1,13 +1,17 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Diaszano/pgscope/internal/app"
@@ -16,7 +20,14 @@ import (
 
 const (
 	acquireTimeout = 30 * time.Second
+	connectTimeout = 10 * time.Second
+	pingTimeout    = 5 * time.Second
 	cleanupTimeout = time.Second
+
+	// Only to get the defaults of pgxpool: newPool replaces the connection settings. It names every setting that
+	// is checked, so that a bad PG* variable that the URI overrides does not matter.
+	placeholder = "host=/ port=5432 user=x password=x connect_timeout=0 sslmode=disable sslcertmode=allow target_session_attrs=any " +
+		"min_protocol_version=3.0 max_protocol_version=3.0 channel_binding=disable require_auth=none"
 )
 
 // PoolOptions configures the pool of each database.
@@ -53,7 +64,7 @@ func (c *Connector) Open(ctx context.Context, database string) (app.Pool, error)
 }
 
 func (c *Connector) newPool(ctx context.Context, database string) (*pool, error) {
-	cfg, err := pgxpool.ParseConfig("")
+	cfg, err := pgxpool.ParseConfig(placeholder)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +76,15 @@ func (c *Connector) newPool(ctx context.Context, database string) (*pool, error)
 	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	// The parser reads strings this way. DISCARD ALL restores the value given here, not the one of the role.
 	cfg.ConnConfig.RuntimeParams["standard_conforming_strings"] = "on"
+	// A server that goes silent must not hold a connection for longer than a caller waits for one.
+	if t := cfg.ConnConfig.ConnectTimeout; t == 0 || t > connectTimeout {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
+	}
+	cfg.PingTimeout = pingTimeout
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		registerJSON(conn.TypeMap())
+		return nil
+	}
 	cfg.MaxConns, cfg.MinConns, cfg.MaxConnIdleTime = c.opts.MaxConns, 0, c.opts.Idle
 	cfg.AfterRelease = func(conn *pgx.Conn) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
@@ -76,10 +96,36 @@ func (c *Connector) newPool(ctx context.Context, database string) (*pool, error)
 	if err != nil {
 		return nil, err
 	}
-	return &pool{conns: conns}, nil
+	return &pool{conns: conns, database: database, logger: c.logger}, nil
 }
 
-type pool struct{ conns *pgxpool.Pool }
+// registerJSON keeps the digits of JSON numbers, which a float64 would lose or refuse.
+func registerJSON(types *pgtype.Map) {
+	unmarshal := func(data []byte, v any) error {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		return decoder.Decode(v)
+	}
+	for _, t := range []struct {
+		name       string
+		oid, array uint32
+		codec      pgtype.Codec
+	}{
+		{"json", pgtype.JSONOID, pgtype.JSONArrayOID, &pgtype.JSONCodec{Marshal: json.Marshal, Unmarshal: unmarshal}},
+		{"jsonb", pgtype.JSONBOID, pgtype.JSONBArrayOID, &pgtype.JSONBCodec{Marshal: json.Marshal, Unmarshal: unmarshal}},
+	} {
+		element := &pgtype.Type{Name: t.name, OID: t.oid, Codec: t.codec}
+		types.RegisterType(element)
+		types.RegisterType(&pgtype.Type{Name: "_" + t.name, OID: t.array, Codec: &pgtype.ArrayCodec{ElementType: element}})
+	}
+}
+
+type pool struct {
+	conns    *pgxpool.Pool
+	database string
+	logger   *slog.Logger
+	inUse    atomic.Int32 // connections lent to sessions; pgxpool also counts the ones it checks or closes
+}
 
 // Close waits for the connections in use.
 func (p *pool) Close() { p.conns.Close() }
@@ -90,6 +136,8 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 	if err != nil {
 		return err
 	}
+	p.inUse.Add(1)
+	defer p.inUse.Add(-1)
 	defer conn.Release() // which drops a connection that is closed or still in a transaction
 
 	begin := "BEGIN; SET LOCAL standard_conforming_strings = on"
@@ -120,10 +168,13 @@ func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	switch {
 	case err == nil:
 		return conn, nil
-	case ctx.Err() == nil && wait.Err() != nil:
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case wait.Err() != nil && p.inUse.Load() >= p.conns.Config().MaxConns:
 		return nil, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
 	}
-	return nil, connectError(ctx)
+	logFailure(p.logger, err, "operation", "acquire", "database", p.database)
+	return nil, errUnavailable()
 }
 
 type session struct{ conn *pgxpool.Conn }
@@ -141,6 +192,9 @@ func (s session) Query(ctx context.Context, sql string, args ...any) (app.Result
 	}
 	for rows.Next() {
 		values, err := rows.Values()
+		if err != nil && ctx.Err() == nil && !s.conn.Conn().IsClosed() {
+			return app.Result{}, errSQL("The result has a value that cannot be read.")
+		}
 		if err != nil {
 			return app.Result{}, publicError(ctx, err)
 		}

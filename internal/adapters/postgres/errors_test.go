@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/fault"
@@ -50,6 +52,7 @@ func TestPublicError(t *testing.T) {
 		"lock not available":    {serverError("55P03"), unavailable},
 		"shutdown":              {serverError("57P01"), unavailable},
 		"input/output":          {serverError("58030"), unavailable},
+		"protocol violation":    {serverError("08P01"), rejected("08P01")},
 		"undefined table":       {serverError("42P01"), rejected("42P01")},
 		"read only":             {serverError("25006"), rejected("25006")},
 		"external routine":      {serverError("38000"), rejected("38000")},
@@ -121,40 +124,162 @@ func TestLogFailure(t *testing.T) {
 	}
 }
 
-func TestWaitForAConnectionHasALimit(t *testing.T) {
+// silentServer is a DialFunc that never answers.
+func silentServer(ctx context.Context, _, _ string) (net.Conn, error) {
+	<-ctx.Done()
+	return nil, withDriverText(ctx.Err())
+}
+
+// answeringServer is a DialFunc for a server that knows only transactions.
+func answeringServer(context.Context, string, string) (net.Conn, error) {
+	client, server := net.Pipe()
+	go func() {
+		defer server.Close() //nolint:errcheck // test cleanup
+		backend := pgproto3.NewBackend(server, server)
+		if _, err := backend.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		backend.Send(&pgproto3.AuthenticationOk{})
+		status := byte('I')
+		for {
+			backend.Send(&pgproto3.ReadyForQuery{TxStatus: status})
+			if backend.Flush() != nil {
+				return
+			}
+			message, err := backend.Receive()
+			query, ok := message.(*pgproto3.Query)
+			if err != nil || !ok {
+				return
+			}
+			status = 'I'
+			if strings.HasPrefix(query.String, "BEGIN") {
+				status = 'T'
+			}
+			backend.Send(&pgproto3.CommandComplete{CommandTag: []byte("OK")})
+		}
+	}()
+	return client, nil
+}
+
+// testPool runs f with a pool of one connection, in a bubble that fails if a goroutine is left over.
+func testPool(t *testing.T, dial pgconn.DialFunc, f func(t *testing.T, p *pool, log *strings.Builder)) {
+	t.Helper()
 	cfg, err := ParseURI("host=/nowhere user=u password=s3cret dbname=app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) { // a server that never answers
-		<-ctx.Done()
-		return nil, withDriverText(ctx.Err())
-	}
+	cfg.DialFunc = dial
 	synctest.Test(t, func(t *testing.T) {
-		pool, err := NewConnector(cfg, PoolOptions{MaxConns: 1, Idle: time.Minute}, slog.New(slog.DiscardHandler)).newPool(t.Context(), "")
+		var log strings.Builder
+		p, err := NewConnector(cfg, PoolOptions{MaxConns: 1, Idle: time.Minute}, slog.New(slog.NewTextHandler(&log, nil))).newPool(t.Context(), "app")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer pool.Close()
-		use := func(ctx context.Context) error {
-			return pool.WithSession(ctx, app.SessionOptions{Timeout: time.Second}, func(context.Context, app.Session) error {
-				t.Error("the session ran without a connection")
-				return nil
-			})
-		}
-		start := time.Now()
-		got, ok := use(t.Context()).(*fault.Error) //nolint:errorlint // it must not wrap the driver error
-		want := fault.Error{Code: "POOL_CAPACITY_EXCEEDED", Message: "The database connection pool is at capacity.", Retryable: true}
-		if !ok || *got != want || time.Since(start) != 30*time.Second {
-			t.Errorf("got %+v after %v, want %+v after 30s", got, time.Since(start), want)
-		}
+		defer p.Close()
+		f(t, p, &log)
+	})
+}
 
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if err := use(ctx); err != context.DeadlineExceeded { //nolint:errorlint // must be unchanged
-			t.Errorf("got %v, want the error of the caller's context", err)
+func wantFault(t *testing.T, err error, want *fault.Error) {
+	t.Helper()
+	if got, ok := err.(*fault.Error); !ok || *got != *want { //nolint:errorlint // it must not wrap the driver error
+		t.Errorf("got %v, want %v", err, want)
+	}
+}
+
+func unexpectedSession(t *testing.T) func(context.Context, app.Session) error {
+	return func(context.Context, app.Session) error {
+		t.Error("the session ran without a connection")
+		return nil
+	}
+}
+
+func TestSilentServerIsUnavailable(t *testing.T) {
+	testPool(t, silentServer, func(t *testing.T, p *pool, log *strings.Builder) {
+		start := time.Now()
+		wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), errUnavailable())
+		if d := time.Since(start); d != 10*time.Second {
+			t.Errorf("took %v", d)
+		}
+		for _, want := range []string{"level=WARN", "operation=acquire", "database=app", "reason=timeout", `sqlstate=""`} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("no %q in %q", want, log)
+			}
+		}
+		if strings.Contains(log.String(), "s3cret") {
+			t.Errorf("leak in %q", log)
 		}
 	})
+}
+
+// Some callers only wait for the attempts of the others, and no connection is ever in use.
+func TestSilentServerIsUnavailableForTheCallersInLine(t *testing.T) {
+	testPool(t, silentServer, func(t *testing.T, p *pool, _ *strings.Builder) {
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Go(func() {
+				wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), errUnavailable())
+			})
+		}
+		wg.Wait()
+	})
+}
+
+func TestCallerThatGivesUpIsNotLogged(t *testing.T) {
+	testPool(t, silentServer, func(t *testing.T, p *pool, log *strings.Builder) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := p.WithSession(ctx, app.SessionOptions{}, unexpectedSession(t)); err != context.DeadlineExceeded { //nolint:errorlint // must be unchanged
+			t.Errorf("got %v, want the error of the caller's context", err)
+		}
+		if log.Len() > 0 {
+			t.Errorf("log = %q", log)
+		}
+	})
+}
+
+func TestWaitForAConnectionInUseHasALimit(t *testing.T) {
+	testPool(t, answeringServer, func(t *testing.T, p *pool, log *strings.Builder) {
+		err := p.WithSession(t.Context(), app.SessionOptions{}, func(ctx context.Context, _ app.Session) error {
+			start := time.Now()
+			err := p.WithSession(ctx, app.SessionOptions{Timeout: time.Second}, unexpectedSession(t))
+			wantFault(t, err, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true))
+			if d := time.Since(start); d != 30*time.Second {
+				t.Errorf("took %v", d)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		if log.Len() > 0 {
+			t.Errorf("log = %q", log)
+		}
+		ran := false
+		if err := p.WithSession(t.Context(), app.SessionOptions{}, func(context.Context, app.Session) error { ran = true; return nil }); err != nil || !ran {
+			t.Errorf("the connection did not come back: %v", err)
+		}
+	})
+}
+
+func TestPoolDoesNotDependOnTheEnvironment(t *testing.T) {
+	cfg, err := ParseURI("postgresql://u:s3cret@h:5432/app?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"PGPORT", "PGCONNECT_TIMEOUT", "PGSSLMODE", "PGSSLCERTMODE", "PGSSLNEGOTIATION", "PGSSLROOTCERT", "PGSSLCERT",
+		"PGTARGETSESSIONATTRS", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION", "PGCHANNELBINDING", "PGREQUIREAUTH",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "bad")
+			p, err := NewConnector(cfg, PoolOptions{MaxConns: 1, Idle: time.Minute}, slog.New(slog.DiscardHandler)).newPool(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Close()
+		})
+	}
 }
 
 func TestOpenGivesUpWithItsContext(t *testing.T) {
@@ -162,10 +287,7 @@ func TestOpenGivesUpWithItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		<-ctx.Done()
-		return nil, withDriverText(ctx.Err())
-	}
+	cfg.DialFunc = silentServer
 	synctest.Test(t, func(t *testing.T) { // which also fails if a goroutine of the pool is left over
 		var out strings.Builder
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)

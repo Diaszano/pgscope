@@ -4,10 +4,12 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,7 +114,7 @@ func probeLocks(t *testing.T, observer *pgx.Conn) (n int) {
 }
 
 // attack runs sql with no check, as the administrator, and fails unless it reaches the code that takes the lock.
-// Then it expects the Reader to refuse the same text and to leave no lock.
+// Then it expects the Reader to refuse the same text without running it.
 func attack(t *testing.T, s *testServer, dbname string, r *app.Reader, sql string) {
 	t.Helper()
 	admin, observer := adminConn(t, s, dbname), adminConn(t, s, dbname)
@@ -127,9 +129,15 @@ func attack(t *testing.T, s *testServer, dbname string, r *app.Reader, sql strin
 		t.Fatal("the lock of the direct run is still held")
 	}
 
-	result, err := r.Query(t.Context(), "", sql)
+	// With the lock taken, code that runs waits until the deadline. Looking for the lock afterwards would miss
+	// it, because the pool frees the locks of a session that ended.
+	execute(t, observer, "SELECT pg_advisory_lock(6413403, 5), pg_advisory_lock(27545356141068293)")
+	defer execute(t, observer, "SELECT pg_advisory_unlock_all()")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	result, err := r.Query(ctx, "", sql)
 	wantCode(t, err, "SQL_VALIDATION_FAILED")
-	if result.Rows != nil || probeLocks(t, observer) != 0 {
+	if result.Rows != nil || ctx.Err() != nil {
 		t.Error("the refused query ran")
 	}
 }
@@ -160,7 +168,10 @@ CREATE OPERATOR public.= (FUNCTION = public.probe_compare, LEFTARG = character v
 CREATE OPERATOR public.>= (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
 CREATE OPERATOR public.=# (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
 CREATE OPERATOR public.<<<# (FUNCTION = pg_catalog.pg_advisory_lock, LEFTARG = integer, RIGHTARG = integer);
-GRANT SELECT ON public.probe TO ` + mcpRole
+CREATE TABLE public.td (id integer, d public.probe_domain);
+INSERT INTO public.td VALUES (1);
+SELECT pg_advisory_unlock_all();
+GRANT SELECT ON public.probe, public.td TO ` + mcpRole
 
 func TestReaderNeverRunsUntrustedCode(t *testing.T) {
 	s := startPostgres(t)
@@ -202,6 +213,7 @@ func TestReaderNeverRunsUntrustedCode(t *testing.T) {
 		"SELECT 1 FROM probe a JOIN probe b USING (name)",
 		"SELECT 1 FROM probe a NATURAL JOIN probe b",
 		"SELECT 6413403 <<<# 5",
+		"SELECT json_populate_record(t, '{\"d\":\"x\"}') FROM td t",
 	} {
 		t.Run(sql, func(t *testing.T) { attack(t, s, dbname, reader, sql) })
 	}
@@ -229,7 +241,7 @@ func TestReaderRunsOrdinaryQueries(t *testing.T) {
 	reader := app.NewReader(newPools(t, s, newDatabase(t, s, probeObjects)), sqlparse.Inspect)
 	// public.status(text) and the domain public.name cannot take a row; the public < belongs to citext, an allowed extension
 	wantRows(t, reader, "SELECT p.status, p.name, p.id < 2 AS small FROM probe p, unnest(ARRAY[1]) AS n", "ok", "a", true)
-	wantRows(t, reader, "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e", int32(1), "a", float64(1))
+	wantRows(t, reader, "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e", int32(1), "a", json.Number("1"))
 	wantRows(t, reader, "SELECT s.stddev, s.sha256, s.system FROM (SELECT 1 AS stddev, 2 AS sha256, 3 AS system) s", int32(1), int32(2), int32(3))
 	// an enum or a table may share the name of an allowed function
 	wantRows(t, reader, "SELECT rank() OVER (ORDER BY p.id), version() IS NOT NULL FROM probe p", int64(1), true)
@@ -275,12 +287,29 @@ func TestReaderRefusesUnlistedExtensionFunctionsReachedAsFields(t *testing.T) {
 func TestReaderErrorsAreFixedTexts(t *testing.T) {
 	s := startPostgres(t)
 	reader := app.NewReader(newPools(t, s, newDatabase(t, s, "")), sqlparse.Inspect)
-	_, err := reader.Query(t.Context(), "", "SELECT s3cret FROM s3cret")
-	want := fault.New("SQL_ERROR", "The database rejected the statement (SQLSTATE 42P01).", false)
-	if !reflect.DeepEqual(err, error(want)) || errors.Unwrap(err) != nil {
-		t.Errorf("got %#v", err)
+	for sql, message := range map[string]string{
+		"SELECT s3cret FROM s3cret": "The database rejected the statement (SQLSTATE 42P01).",
+		"SELECT $1":                 "The database rejected the statement (SQLSTATE 08P01).",
+		// deeper than encoding/json accepts
+		"SELECT (repeat('[', 10001) || repeat(']', 10001))::json": "The result has a value that cannot be read.",
+	} {
+		_, err := reader.Query(t.Context(), "", sql)
+		want := fault.New("SQL_ERROR", message, false)
+		if !reflect.DeepEqual(err, error(want)) || errors.Unwrap(err) != nil || fmt.Sprintf("%+v", err) != want.Error() {
+			t.Errorf("%s: got %#v", sql, err)
+		}
 	}
-	if text := fmt.Sprintf("%+v", err); text != want.Error() {
-		t.Errorf("got %q", text)
+}
+
+func TestReaderKeepsTheDigitsOfJSONNumbers(t *testing.T) {
+	s := startPostgres(t)
+	reader := app.NewReader(newPools(t, s, newDatabase(t, s, "")), sqlparse.Inspect)
+	const long = "12345678901234567890"
+	for _, name := range []string{"json", "jsonb"} {
+		wantRows(t, reader, fmt.Sprintf(`SELECT '%s'::%s, '{"a": [%s, "x", null]}'::%s, NULL::%s`, long, name, long, name, name),
+			json.Number(long), map[string]any{"a": []any{json.Number(long), "x", nil}}, nil)
+		wantRows(t, reader, fmt.Sprintf("SELECT ARRAY['%s'::%s, NULL]", long, name), []any{json.Number(long), nil})
 	}
+	wantRows(t, reader, "SELECT '1e400'::json", json.Number("1e400"))
+	wantRows(t, reader, "SELECT '1e400'::jsonb", json.Number("1"+strings.Repeat("0", 400)))
 }

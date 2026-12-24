@@ -5,7 +5,9 @@ package integration
 import (
 	"context"
 	"log/slog"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,4 +253,100 @@ func TestClosedPoolsLeaveNoConnection(t *testing.T) {
 	}
 	pools.Close(t.Context())
 	waitNoMCPConnections(t, s)
+}
+
+func TestAcquireReportsTheReasonOnlyInTheLog(t *testing.T) {
+	s := startPostgres(t)
+	dbname := newDatabase(t, s, "")
+	var log strings.Builder
+	pool, err := newConnector(t, s.mcpURI(dbname, "sslmode=disable"), 1, slog.New(slog.NewTextHandler(&log, nil))).Open(t.Context(), dbname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	admin := adminConn(t, s, "postgres")
+	execute(t, admin, "ALTER DATABASE "+dbname+" ALLOW_CONNECTIONS false")
+	execute(t, admin, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '"+dbname+"' AND usename = '"+mcpRole+"'")
+	// The first call may still get the connection that the server closed.
+	_, err = run(t.Context(), pool, app.SessionOptions{}, "SELECT 1")
+	wantCode(t, err, "DATABASE_UNAVAILABLE")
+	log.Reset()
+	_, err = run(t.Context(), pool, app.SessionOptions{}, "SELECT 1")
+	wantCode(t, err, "DATABASE_UNAVAILABLE")
+	if want := "operation=acquire database=" + dbname + " reason=server sqlstate=55000\n"; !strings.HasSuffix(log.String(), want) || strings.Contains(log.String(), s.mcpPassword) {
+		t.Errorf("log = %q, want %q", log.String(), want)
+	}
+	execute(t, admin, "ALTER DATABASE "+dbname+" ALLOW_CONNECTIONS true")
+	wantValue(t, pool, app.SessionOptions{}, "SELECT 1", int32(1))
+}
+
+// proxy forwards TCP to the server, and holds every byte while it is silent.
+type proxy struct {
+	addr string
+	mu   sync.RWMutex // write-locked while silent
+}
+
+func newProxy(t *testing.T, s *testServer) *proxy {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	p := &proxy{addr: listener.Addr().String()}
+	forward := func(to, from net.Conn) {
+		defer to.Close()   //nolint:errcheck // test cleanup
+		defer from.Close() //nolint:errcheck // test cleanup
+		buf := make([]byte, 4096)
+		for {
+			n, err := from.Read(buf)
+			p.mu.RLock()
+			_, writeErr := to.Write(buf[:n])
+			p.mu.RUnlock()
+			if err != nil || writeErr != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", net.JoinHostPort(s.host, s.port))
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go forward(server, client)
+			go forward(client, server)
+		}
+	}()
+	return p
+}
+
+func TestSilentServerIsUnavailableAndRecovers(t *testing.T) {
+	s := startPostgres(t)
+	dbname := newDatabase(t, s, "")
+	t.Parallel() // about 20 s, almost all of it waiting
+	p := newProxy(t, s)
+	uri := "postgresql://" + mcpRole + ":" + s.mcpPassword + "@" + p.addr + "/" + dbname + "?sslmode=disable&connect_timeout=1"
+	pool, err := newConnector(t, uri, 1, slog.New(slog.DiscardHandler)).Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	time.Sleep(1100 * time.Millisecond) // pgxpool checks a connection only after one idle second
+	p.mu.Lock()
+	start := time.Now()
+	_, err = run(t.Context(), pool, app.SessionOptions{}, "SELECT 1")
+	took := time.Since(start)
+	p.mu.Unlock()
+	wantCode(t, err, "DATABASE_UNAVAILABLE")
+	if took > 28*time.Second {
+		t.Errorf("took %v", took)
+	}
+	t.Logf("unavailable after %v", took)
+	wantValue(t, pool, app.SessionOptions{Timeout: 5 * time.Second}, "SELECT 1", int32(1))
 }

@@ -24,6 +24,8 @@ func errQueryTimeout() *fault.Error {
 	return fault.New("QUERY_TIMEOUT", "The query exceeded its time limit.", true)
 }
 
+func errSQL(message string) *fault.Error { return fault.New("SQL_ERROR", message, false) }
+
 // connectError is the public error of a failure to connect: the context error of the caller, or a fixed one.
 func connectError(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -47,10 +49,11 @@ func publicError(ctx context.Context, err error) error {
 		return errUnavailable()
 	case failure.Code == "57014": // query_canceled, which statement_timeout also gives
 		return errQueryTimeout()
+	case failure.Code == "08P01": // protocol_violation, for example a $1 without its argument
 	case slices.ContainsFunc([]string{"08", "28", "40", "53", "55", "57", "58"}, func(class string) bool { return strings.HasPrefix(failure.Code, class) }):
 		return errUnavailable()
 	}
-	return fault.New("SQL_ERROR", fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", failure.Code), false)
+	return errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", failure.Code))
 }
 
 // logFailure says why a connection failed without the text of the driver, which may carry secrets.
