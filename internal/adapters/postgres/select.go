@@ -20,6 +20,7 @@ type selection struct {
 	keys   [][]byte
 	oids   []uint32
 	used   int
+	most   int // largest Cost seen
 	bounds app.Bounds
 }
 
@@ -31,7 +32,11 @@ func (s session) Select(ctx context.Context, sql string, args []any, b app.Bound
 	defer func() { _ = s.run(ctx, "CLOSE pgscope_select") }()
 	sel := selection{bounds: b}
 	for {
-		n := fetchSize
+		// The server sends every row of a FETCH, so each one asks only for the rows the budget may still hold.
+		n := 1
+		if sel.most > 0 {
+			n = min(max((b.Bytes-sel.used)/sel.most, 1), fetchSize)
+		}
 		if b.Rows > 0 { // one row more tells whether the limit cut the result
 			n = min(n, b.Rows+1-len(sel.page.Rows))
 		}
@@ -87,6 +92,7 @@ func (s session) fetch(ctx context.Context, n int, sel *selection) (int, error) 
 			return 0, errUnreadable
 		}
 		cost := app.Cost(row)
+		sel.most = max(sel.most, cost)
 		if sel.used+cost > sel.bounds.Bytes {
 			if len(sel.page.Rows) == 0 {
 				return 0, errResultTooLarge()

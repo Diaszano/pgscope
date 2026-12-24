@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -39,6 +40,14 @@ func TestValuesFromText(t *testing.T) {
 		{pgtype.TimestamptzOID, "0044-03-15 12:00:00+00 BC", `"0044-03-15 12:00:00+00 BC"`},
 		{pgtype.ByteaOID, `\x01ff`, `"01ff"`},
 		{pgtype.ByteaOID, `\x`, `""`},
+		// Formats that SQL of the client can set with set_config keep the text of PostgreSQL.
+		{pgtype.ByteaOID, `\001`, `"\\001"`},
+		{pgtype.TimestampOID, "12/24/2026 20:28:45", `"12/24/2026 20:28:45"`},
+		{pgtype.TimestamptzOID, "Thu Dec 24 20:28:45 2026 UTC", `"Thu Dec 24 20:28:45 2026 UTC"`},
+		{pgtype.TimestampOID, "12026-12-24 20:28:45", `"12026-12-24 20:28:45"`},
+		// Beyond the nesting that encoding/json accepts, or not JSON at all.
+		{pgtype.JSONOID, strings.Repeat("[", 10001) + strings.Repeat("]", 10001), `"` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `"`},
+		{pgtype.JSONOID, `{"a":`, `"{\"a\":"`},
 		{pgtype.JSONOID, `{"n": 12345678901234567890.10, "s": "<a>"}`, `{"n":12345678901234567890.10,"s":"\u003ca\u003e"}`},
 		{pgtype.JSONBOID, `[1, null]`, `[1,null]`},
 		{pgtype.TextOID, `say "hi" <b>`, `"say \"hi\" \u003cb\u003e"`},
@@ -74,7 +83,6 @@ func TestValuesThatCannotBeRead(t *testing.T) {
 		oid  uint32
 		text string
 	}{
-		{pgtype.JSONOID, `{"a":`},
 		{pgtype.Float8OID, "abc"},
 		{pgtype.Int4ArrayOID, "{1,"},
 	} {

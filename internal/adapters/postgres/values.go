@@ -109,12 +109,12 @@ func appendValue(buf []byte, types *pgtype.Map, oid uint32, text []byte) ([]byte
 	case pgtype.TimestampOID, pgtype.TimestamptzOID:
 		return appendString(buf, isoTimestamp(string(text), oid == pgtype.TimestamptzOID)), nil
 	case pgtype.ByteaOID:
-		return appendString(buf, strings.TrimPrefix(string(text), `\x`)), nil
+		return appendString(buf, strings.TrimPrefix(string(text), `\x`)), nil // other formats keep their text
 	case pgtype.JSONOID, pgtype.JSONBOID:
 		// Marshal of a RawMessage validates and compacts it, keeping the digits of its numbers.
 		raw, err := json.Marshal(json.RawMessage(text))
-		if err != nil {
-			return nil, err
+		if err != nil { // nested deeper than encoding/json accepts
+			return appendString(buf, string(text)), nil
 		}
 		return append(buf, raw...), nil
 	}
@@ -158,9 +158,11 @@ func appendArray(buf []byte, types *pgtype.Map, oid uint32, dims []pgtype.ArrayD
 	return append(buf, ']'), elements, nil
 }
 
-// isoTimestamp turns the ISO style of PostgreSQL into ISO 8601. Infinity and years BC keep their text.
+// isoTimestamp turns the ISO style of PostgreSQL into ISO 8601. Any other text keeps its form: infinity, years BC,
+// and the styles that SQL of the client can set with set_config.
 func isoTimestamp(text string, zoned bool) string {
-	if text == "" || text[0] < '0' || text[0] > '9' || strings.HasSuffix(text, " BC") {
+	if len(text) < 5 || text[4] != '-' || strings.ContainsFunc(text[:4], func(r rune) bool { return r < '0' || r > '9' }) ||
+		strings.HasSuffix(text, " BC") {
 		return text
 	}
 	text = strings.Replace(text, " ", "T", 1)

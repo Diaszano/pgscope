@@ -84,6 +84,21 @@ func TestSelectByteLimit(t *testing.T) {
 	}
 }
 
+// A row past the one that crosses the limit divides by zero: reading it would fail the query.
+func TestSelectFetchesNoRowPastTheByteLimit(t *testing.T) {
+	s := startPostgres(t)
+	pool := openPool(t, s, newDatabase(t, s, ""))
+	row := `{"v":"` + strings.Repeat("x", 100) + `"}`
+	page, err := selectPage(t, pool, "SELECT CASE WHEN g <= 3 THEN repeat('x', 100) ELSE (1 / (g - g))::text END AS v FROM generate_series(1, 100) g",
+		nil, app.Bounds{Rows: 0, Bytes: 2*app.Cost([]byte(row)) + 10})
+	if err != nil || len(page.Rows) != 2 || page.Limit != "max_result_bytes" {
+		t.Errorf("got %d rows, %q, %v", len(page.Rows), page.Limit, err)
+	}
+	_, err = selectPage(t, pool, "SELECT CASE WHEN g = 1 THEN repeat('x', 2000000) ELSE (1 / (g - g))::text END AS v FROM generate_series(1, 100) g",
+		nil, app.Bounds{Rows: 0, Bytes: 1 << 20})
+	wantCode(t, err, "RESULT_TOO_LARGE")
+}
+
 func TestSelectStopsEarlyOnAHugeResult(t *testing.T) {
 	s := startPostgres(t)
 	pool := openPool(t, s, newDatabase(t, s, ""))
@@ -112,11 +127,11 @@ func TestSelectValues(t *testing.T) {
 	// Settings of the role that would change the text of the values.
 	altered := newDatabase(t, s, "")
 	admin := adminConn(t, s, "postgres")
-	for _, setting := range []string{"DateStyle = 'SQL, DMY'", "bytea_output = 'escape'", "TimeZone = 'America/Sao_Paulo'"} {
+	for _, setting := range []string{"DateStyle = 'SQL, DMY'", "bytea_output = 'escape'", "TimeZone = 'America/Sao_Paulo'", "extra_float_digits = 0"} {
 		execute(t, admin, "ALTER ROLE "+mcpRole+" IN DATABASE "+altered+" SET "+setting)
 	}
 	const sql = `SELECT 1::int2 AS a, 2::int4 AS b, 3::int8 AS c, 4::oid AS d, true AS e, 1.5::float8 AS f, 'NaN'::float8 AS g,
-		'-Infinity'::float4 AS h, 0.1::float4 AS i, 1.10::numeric AS j, 'NaN'::numeric AS k, '2026-12-24'::date AS l,
+		'-Infinity'::float4 AS h, 0.1::float4 AS i, 0.1::float8 + 0.2::float8 AS ab, 1.10::numeric AS j, 'NaN'::numeric AS k, '2026-12-24'::date AS l,
 		'2026-12-24 20:28:45.500501'::timestamp AS m, '2026-12-24 20:28:45.5-03'::timestamptz AS n, 'infinity'::timestamptz AS o,
 		'\x01ff'::bytea AS p, '{"n": 1.0, "big": 12345678901234567890}'::json AS q, '{"n": 1.0}'::jsonb AS r,
 		ARRAY[[1, NULL], [3, 4]]::int[] AS s, ARRAY['a', NULL, 'b,c']::text[] AS t, ARRAY['{"a": 1}'::jsonb] AS u,
@@ -131,7 +146,7 @@ func TestSelectValues(t *testing.T) {
 		} else {
 			want = `"n":"2026-12-24T20:28:45.5-03:00"`
 		}
-		want = `{"a":1,"b":2,"c":3,"d":4,"e":true,"f":1.5,"g":null,"h":null,"i":0.1,"j":"1.10","k":"NaN","l":"2026-12-24",` +
+		want = `{"a":1,"b":2,"c":3,"d":4,"e":true,"f":1.5,"g":null,"h":null,"i":0.1,"ab":0.30000000000000004,"j":"1.10","k":"NaN","l":"2026-12-24",` +
 			`"m":"2026-12-24T20:28:45.500501",` + want + `,"o":"infinity","p":"01ff","q":{"n":1.0,"big":12345678901234567890},"r":{"n":1.0},` +
 			`"s":[[1,null],[3,4]],"t":["a",null,"b,c"],"u":[{"a":1}],"v":["2026-12-24"],"w":[1.5,null],"x":["01"],"y":[],` +
 			`"z":null,"aa":"1 day 02:00:00","a_2":"abc"}`
