@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/domain/access"
@@ -13,9 +14,31 @@ type Result struct {
 	Rows    [][]any
 }
 
+// Bounds limit what Select reads.
+type Bounds struct {
+	Rows  int // 0 means no row limit
+	Bytes int // sum of the Cost of the rows
+}
+
+// Page holds the rows that Select kept.
+type Page struct {
+	Columns []string          // repeated names get a suffix, as in id, id_2
+	Rows    []json.RawMessage // one object per row, with its keys in column order
+	Last    []*string         // PostgreSQL text of the last row kept, nil for NULL
+	Limit   string            // "", "max_rows" or "max_result_bytes": the one that cut the result
+}
+
+// Cost is the size of a row in a response that carries it twice: as JSON and inside a JSON string.
+func Cost(raw []byte) int {
+	quoted, _ := json.Marshal(string(raw)) // a string always encodes
+	return len(raw) + len(quoted)
+}
+
 // Session is one transaction on one connection. It is not safe for concurrent use.
 type Session interface {
 	Query(ctx context.Context, sql string, args ...any) (Result, error)
+	// Select reads the rows of one SELECT through a cursor and stops at the bounds.
+	Select(ctx context.Context, sql string, args []any, b Bounds) (Page, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
 	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
 }
