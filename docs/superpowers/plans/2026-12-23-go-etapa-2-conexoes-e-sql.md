@@ -66,6 +66,9 @@ Entram na lista de diferenças intencionais da comparação (seção 11 do desen
 4. Pools cheios: espera até 30 s antes do erro.
 5. `SQL_ERROR` traz só o SQLSTATE, sem o nome da classe do driver. Erros das classes 38, 39, 2F e HV viram `SQL_ERROR`, e não `DATABASE_UNAVAILABLE`.
 6. Cancelar quem abriu o pool não faz os outros abrirem de novo.
+7. Opção de `EXPLAIN` fora de `format verbose costs settings generic_plan buffers summary memory` é recusada.
+8. Método de `TABLESAMPLE` fora de `system bernoulli system_rows system_time` é recusado.
+9. `hypopg_create_index` com texto vazio, ou dentro do texto de outro índice, é recusado.
 
 ## Fora desta etapa
 
@@ -125,7 +128,8 @@ type Facts struct {
 	Functions, Operators, Types [][]string // name parts as written, qualified or not
 	Names            Names
 	LikeNotConstant  bool
-	ExplainAnalyze   bool
+	ExplainOptions   []string   // as the parser names them
+	SamplingMethods  [][]string // of TABLESAMPLE
 }
 
 // CheckRestricted returns nil or a *fault.Error with code SQL_VALIDATION_FAILED.
@@ -144,7 +148,7 @@ Erro sempre igual, para não repetir o SQL: `SQL_VALIDATION_FAILED`, `The SQL st
 
 - [ ] **Step 1: Escrever os testes da política** (`restricted_test.go`, sem parser)
 
-Partindo de fatos válidos de `SELECT 1`, cada mudança isolada é recusada: sem comando; comando `DeleteStmt`; nó `LockingClause`; nó `NoSuchNode`; função `{"public","lower"}`; `{"PG_CATALOG","lower"}`; `{"pg_sleep"}`; `{"pg_catalog","pg_sleep"}`; `{"x","pg_catalog","lower"}`; operador `{"public","+"}`; tipo `{"public","d"}`; `LikeNotConstant`; `ExplainAnalyze`. São aceitos: `{"lower"}`, `{"pg_catalog","lower"}`, operador `{"pg_catalog","="}`, comandos `ExplainStmt` e `VariableShowStmt`, e dois `SelectStmt`.
+Partindo de fatos válidos de `SELECT 1`, cada mudança isolada é recusada: sem comando; comando `DeleteStmt`; nó `LockingClause`; nó `NoSuchNode`; função `{"public","lower"}`; `{"PG_CATALOG","lower"}`; `{"pg_sleep"}`; `{"pg_catalog","pg_sleep"}`; `{"x","pg_catalog","lower"}`; operador `{"public","+"}`; tipo `{"public","d"}`; `LikeNotConstant`; opção de `EXPLAIN` `analyze` ou desconhecida; método de `TABLESAMPLE` desconhecido. São aceitos: `{"lower"}`, `{"pg_catalog","lower"}`, operador `{"pg_catalog","="}`, comandos `ExplainStmt` e `VariableShowStmt`, e dois `SelectStmt`.
 
 ```go
 func TestFunctionsThatRunTextAreNotAllowed(t *testing.T) {
@@ -173,14 +177,14 @@ func TestFunctionsThatRunTextAreNotAllowed(t *testing.T) {
 | `SELECT * FROM ROWS FROM (generate_series(1,2), pg_read_file('x'))` | `Functions` contém as duas |
 | `SELECT (SELECT 1 FROM t FOR UPDATE)` | `Nodes` contém `LockingClause` |
 | `SELECT pg_catalog.lower('x')` | `Names.Functions` vazio |
-| `EXPLAIN (FORMAT JSON, ANALYZE false) SELECT 1` | `ExplainAnalyze` verdadeiro |
+| `EXPLAIN (FORMAT JSON, ANALYZE false) SELECT 1` | `ExplainOptions` = `format, analyze` |
 | `"SELECT 1\x00; DROP TABLE t"`, `"SELECT '\xe9'"`, `SELECT FROM WHERE` | erro |
 | `""`, `-- só comentário` | sem erro e `Statements` vazio |
 | `SELECT ` + 20 000 `NOT ` + `true` | erro, sem `panic` |
 
 - [ ] **Step 3: Portar o corpus** (`corpus_test.go`)
 
-Tabela com o SQL e o resultado `accept` ou `reject`, passando por `Inspect` e `CheckRestricted`. Origem, sem deixar caso de fora: `git show v0.12.2:tests/unit/sql/test_safe_sql.py` e `v0.12.2:tests/unit/security/test_sql_policy.py`. Os dois SQLs de `test_sql_driver_parameter_format` e `test_multiple_queries` entram já montados. Acrescentar como `reject` todos os SQLs da tabela "No Python 0.12.2" que não dependem do catálogo.
+Tabela com o SQL e o resultado `accept` ou `reject`, passando por `Inspect` e `CheckRestricted`. Origem, sem deixar caso de fora: `git show v0.12.3:tests/unit/sql/test_safe_sql.py` e `v0.12.3:tests/unit/security/test_sql_policy.py`. Os dois SQLs de `test_sql_driver_parameter_format` e `test_multiple_queries` entram já montados. Acrescentar como `reject` todos os SQLs da tabela "No Python 0.12.2" que não dependem do catálogo.
 
 - [ ] **Step 4: Rodar e ver falhar**
 
@@ -190,7 +194,7 @@ Expected: FAIL, pacotes sem as funções.
 - [ ] **Step 5: Escrever `lists.go`**
 
 - Nós: `SelectStmt ExplainStmt VariableShowStmt ResTarget ColumnRef A_Star A_Const A_Expr BoolExpr BooleanTest NullTest RangeVar JoinExpr WithClause CommonTableExpr SubLink MinMaxExpr RowExpr DefElem SortBy Integer Float String BitString Boolean List ParamRef SQLValueFunction FuncCall TypeCast TypeName Alias CaseExpr CaseWhen RangeSubselect CoalesceExpr NamedArgExpr RangeFunction A_ArrayExpr WindowDef RangeTableFunc RangeTableFuncCol A_Indirection A_Indices GroupingSet GroupingFunc RangeTableSample CollateClause`. Não entram `VacuumStmt`, `VacuumRelation` e `NotifyStmt`, que o Python lista e nunca aceita, nem os nós que só existem no executor.
-- Funções: `ALLOWED_FUNCTIONS` de `v0.12.2:src/pgscope/sql/safe_sql.py`, sem as quatro do Step 1, com um comentário dizendo por que elas ficam de fora.
+- Funções: `ALLOWED_FUNCTIONS` de `v0.12.3:src/pgscope/sql/safe_sql.py`, sem as quatro do Step 1, com um comentário dizendo por que elas ficam de fora.
 - Extensões: `ALLOWED_EXTENSIONS`, igual.
 
 - [ ] **Step 6: Implementar `CheckRestricted` e `Inspect`**
@@ -396,7 +400,7 @@ Falha ao abrir um pool ou ao descobrir bancos vai para o log em nível `WARN`, c
 
 - [ ] **Step 2: Testes de integração** (`security_test.go`)
 
-Portar `git show v0.12.2:tests/integration/test_restricted_security.py`. Depois, um teste em tabela com os SQLs de "No Python 0.12.2": uma função em `public` pega uma trava consultiva quando roda. Para cada SQL, o teste primeiro roda direto com o administrador e confirma que a trava **é** tomada, para provar que o ataque funciona. Depois roda por `Reader.Query` e exige `SQL_VALIDATION_FAILED` e nenhuma trava.
+Portar `git show v0.12.3:tests/integration/test_restricted_security.py`. Depois, um teste em tabela com os SQLs de "No Python 0.12.2": uma função em `public` pega uma trava consultiva quando roda. Para cada SQL, o teste primeiro roda direto com o administrador e confirma que a trava **é** tomada, para provar que o ataque funciona. Depois roda por `Reader.Query` e exige `SQL_VALIDATION_FAILED` e nenhuma trava.
 
 Também aceitos, para não recusar demais: coluna `p.status` quando existe `public.status(text)`; `similarity('a','b')` com `pg_trgm` em `public`; `x BETWEEN 1 AND 2` com `citext` em `public`.
 
