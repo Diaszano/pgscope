@@ -14,6 +14,8 @@ import (
 
 // fakeDatabase is the Connector, the Pool and the Session of a Reader, and records what reaches it.
 type fakeDatabase struct {
+	app.Session
+
 	untrusted    bool
 	untrustedErr error
 	queryErr     error

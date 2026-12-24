@@ -145,6 +145,8 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 	if o.ReadOnly {
 		begin = "BEGIN READ ONLY; SET LOCAL standard_conforming_strings = on; SET LOCAL search_path = pg_catalog, public, pg_temp"
 	}
+	// Select reads values from their text, whose format these settings of the role would change.
+	begin += "; SET LOCAL DateStyle = ISO; SET LOCAL bytea_output = hex; SET LOCAL extra_float_digits = 1"
 	if o.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, o.Timeout, errQueryTimeout())
