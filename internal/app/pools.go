@@ -42,6 +42,12 @@ type entry struct {
 	roomFor  string // the database that waits for the slot of this closing entry
 }
 
+// call is what the sessions of one operation share. The mutex of Pools guards it.
+type call struct {
+	leases   int
+	lastHeld time.Time // when one of its leases last ended
+}
+
 // Pools keeps at most one pool per database and MaxPools in total. It is safe
 // for concurrent use.
 type Pools struct {
@@ -68,6 +74,10 @@ func NewPools(c PoolsConfig, d *Directory, conn Connector, now func() time.Time)
 // WithSession runs fn in a session of the requested database (empty means the
 // default). The pool stays open until fn and its transaction end.
 func (p *Pools) WithSession(ctx context.Context, database string, o SessionOptions, fn func(context.Context, Session) error) error {
+	return p.withSession(ctx, &call{}, database, o, fn)
+}
+
+func (p *Pools) withSession(ctx context.Context, c *call, database string, o SessionOptions, fn func(context.Context, Session) error) error {
 	p.mu.Lock()
 	closed := p.closed
 	p.mu.Unlock()
@@ -86,11 +96,11 @@ func (p *Pools) WithSession(ctx context.Context, database string, o SessionOptio
 	if err != nil {
 		return err
 	}
-	e, err := p.lease(ctx, name)
+	e, err := p.lease(ctx, c, name)
 	if err != nil {
 		return err
 	}
-	defer p.release(e)
+	defer p.release(c, e)
 	return e.pool.WithSession(ctx, o, fn)
 }
 
@@ -149,8 +159,9 @@ func (p *Pools) Close(ctx context.Context) {
 	}
 }
 
-// lease returns an open entry with one lease counted for the caller.
-func (p *Pools) lease(ctx context.Context, name string) (*entry, error) {
+// lease returns an open entry with one lease counted for the caller. The wait for a
+// slot is limited, but the time in which c itself holds one does not count.
+func (p *Pools) lease(ctx context.Context, c *call, name string) (*entry, error) {
 	limit := time.NewTimer(slotTimeout)
 	defer limit.Stop()
 	for {
@@ -163,10 +174,13 @@ func (p *Pools) lease(ctx context.Context, name string) (*entry, error) {
 			return nil, ErrDatabaseUnavailable()
 		}
 		e := p.reserve(ctx, name)
+		if e != nil {
+			c.leases++
+		}
 		busy, changed := p.entries[name] != nil, p.changed
 		p.mu.Unlock()
 		if e != nil {
-			return e, p.waitOpen(ctx, e)
+			return e, p.waitOpen(ctx, c, e)
 		}
 		select {
 		case <-changed:
@@ -178,13 +192,27 @@ func (p *Pools) lease(ctx context.Context, name string) (*entry, error) {
 			if busy { // its own old pool is stuck: slots may well be free
 				return nil, ErrDatabaseUnavailable()
 			}
-			return nil, ErrPoolCapacity()
+			left := p.slotTimeLeft(c)
+			if left <= 0 {
+				return nil, ErrPoolCapacity()
+			}
+			limit.Reset(left)
 		}
 	}
 }
 
+// slotTimeLeft returns how long a caller whose limit ended may still wait for a slot.
+func (p *Pools) slotTimeLeft(c *call) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c.leases > 0 {
+		return slotTimeout
+	}
+	return slotTimeout - p.now().Sub(c.lastHeld)
+}
+
 // waitOpen waits for a leased entry to open. On error the lease is returned.
-func (p *Pools) waitOpen(ctx context.Context, e *entry) error {
+func (p *Pools) waitOpen(ctx context.Context, c *call, e *entry) error {
 	for {
 		p.mu.Lock()
 		state, changed := e.state, p.changed
@@ -197,7 +225,7 @@ func (p *Pools) waitOpen(ctx context.Context, e *entry) error {
 			err = ErrDatabaseUnavailable()
 		}
 		if err != nil {
-			p.release(e)
+			p.release(c, e)
 			return err
 		}
 		select {
@@ -310,11 +338,13 @@ func (p *Pools) abandon(e *entry) {
 	}
 }
 
-func (p *Pools) release(e *entry) {
+func (p *Pools) release(c *call, e *entry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e.leases--
+	c.leases--
 	e.lastUsed = p.now()
+	c.lastHeld = e.lastUsed
 	p.retireIfUnwanted(e)
 	if e.leases == 0 {
 		p.notify()

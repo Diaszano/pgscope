@@ -17,6 +17,7 @@ type Outcome[T any] struct {
 // Across runs fn in one session per database, at most MaxPools at a time, and returns the outcomes in
 // the order of databases, without repeats. No database means the default one. The error of one database
 // does not stop the others. It returns an error only when ctx ends, and only after every fn returned.
+// A database that starts late is authorized again, so one revoked during the call is refused.
 func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionOptions, fn func(context.Context, Session) (T, error)) ([]Outcome[T], error) {
 	if len(databases) == 0 {
 		databases = []string{""}
@@ -24,6 +25,7 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 	names, _, errs := p.dir.AuthorizeAll(ctx, databases)
 	outcomes := make([]Outcome[T], 0, len(names)) // never grows: the goroutines keep pointers to its items
 	seen := make(map[string]bool, len(names))
+	c := &call{}
 	var g errgroup.Group // without its context: one error must not cancel the others
 	g.SetLimit(p.cfg.MaxPools)
 	for i, name := range names {
@@ -37,7 +39,7 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 		}
 		out := &outcomes[len(outcomes)-1]
 		g.Go(func() error {
-			out.Data, out.Err = runIn(ctx, p, name, o, fn)
+			out.Data, out.Err = runIn(ctx, p, c, name, o, fn)
 			return nil
 		})
 	}
@@ -50,7 +52,7 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 
 // runIn runs fn in a session of one database. A panic becomes an error with only the type of its
 // value, which may carry secrets.
-func runIn[T any](ctx context.Context, p *Pools, name string, o SessionOptions, fn func(context.Context, Session) (T, error)) (data T, err error) {
+func runIn[T any](ctx context.Context, p *Pools, c *call, name string, o SessionOptions, fn func(context.Context, Session) (T, error)) (data T, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = fmt.Errorf("panic in database call: %T", v)
@@ -59,7 +61,7 @@ func runIn[T any](ctx context.Context, p *Pools, name string, o SessionOptions, 
 			data = *new(T)
 		}
 	}()
-	err = p.WithSession(ctx, name, o, func(ctx context.Context, s Session) (err error) {
+	err = p.withSession(ctx, c, name, o, func(ctx context.Context, s Session) (err error) {
 		data, err = fn(ctx, s)
 		return err
 	})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -177,4 +178,134 @@ func TestAcrossUnknownDatabase(t *testing.T) {
 		wantData(t, []app.Outcome[string]{got[0], got[2]}, nil, "main", "dev")
 		h.wantCalls("missing", 0)
 	})
+}
+
+func TestAcrossDoesNotCountTheWaitForItsOwnDatabases(t *testing.T) {
+	testPools(t, 2, func(t *testing.T, h *poolsHarness) {
+		databases := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+		h.found = append([]string{"main"}, databases...)
+		defer h.hold("main")()
+		start := time.Now()
+		got, err := h.across(t.Context(), databases, func(_ context.Context, name string) (string, error) {
+			time.Sleep(40 * time.Second) // longer than the wait for a slot
+			return name, nil
+		})
+		wantData(t, got, err, databases...)
+		if d := time.Since(start); d != 320*time.Second { // one at a time
+			t.Fatalf("took %s", d)
+		}
+	})
+}
+
+func TestAcrossSlotsHeldByOtherCalls(t *testing.T) {
+	testPools(t, 2, func(t *testing.T, h *poolsHarness) {
+		h.found = []string{"main", "dev", "a", "b", "c"}
+		defer h.hold("main")()
+		defer h.hold("dev")()
+		start := time.Now()
+		got, err := h.across(t.Context(), []string{"a", "b", "c"}, echo)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		for _, out := range got {
+			wantCapacity(t, out.Err)
+		}
+		// Two wait 30 s together. The third starts its own 30 s when they give up.
+		if d := time.Since(start); d != time.Minute {
+			t.Fatalf("took %s", d)
+		}
+	})
+}
+
+func TestAcrossCountsTheWaitAfterItsLastDatabase(t *testing.T) {
+	testPools(t, 2, func(t *testing.T, h *poolsHarness) {
+		h.found = []string{"main", "dev", "a", "b"}
+		defer h.hold("main")()
+		gate := make(chan struct{})
+		defer close(gate)
+		start := time.Now()
+		got, err := h.across(t.Context(), []string{"a", "b"}, func(ctx context.Context, name string) (string, error) {
+			time.Sleep(20 * time.Second)
+			// Another call shares this pool, and keeps the slot after this session ends.
+			go func() {
+				_ = h.WithSession(context.WithoutCancel(ctx), name, app.SessionOptions{}, func(context.Context, app.Session) error {
+					<-gate
+					return nil
+				})
+			}()
+			synctest.Wait()
+			return name, nil
+		})
+		if err != nil || len(got) != 2 || (got[0].Err == nil) == (got[1].Err == nil) {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if got[0].Err != nil {
+			wantCapacity(t, got[0].Err)
+		} else {
+			wantCapacity(t, got[1].Err)
+		}
+		if d := time.Since(start); d != 50*time.Second {
+			t.Fatalf("took %s", d)
+		}
+	})
+}
+
+func TestAcrossStuckPoolKeepsItsLimit(t *testing.T) {
+	testPools(t, 2, func(t *testing.T, h *poolsHarness) {
+		gate := make(chan struct{})
+		defer close(gate)
+		h.onClose["dev"] = func() { <-gate }
+		h.use("dev")
+		time.Sleep(time.Second)
+		h.use("main")
+		ctx, cancel := context.WithCancel(t.Context())
+		evictor := h.start(ctx, "bad") // closes the pool of dev, which gets stuck
+		cancel()
+		if err := wantDone(t, evictor); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v", err)
+		}
+		start := time.Now()
+		got, err := h.across(t.Context(), []string{"main", "dev"}, func(_ context.Context, name string) (string, error) {
+			time.Sleep(100 * time.Second)
+			return name, nil
+		})
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		wantData(t, got[:1], nil, "main")
+		wantUnavailable(t, got[1].Err)
+		if d := time.Since(start); d != 100*time.Second { // dev gave up while main was running
+			t.Fatalf("took %s", d)
+		}
+	})
+}
+
+func TestAcrossConcurrentCalls(t *testing.T) {
+	for _, each := range []time.Duration{time.Second, 40 * time.Second} {
+		t.Run(each.String(), func(t *testing.T) {
+			testPools(t, 2, func(t *testing.T, h *poolsHarness) {
+				calls := [][]string{{"a", "b", "c", "d"}, {"e", "f", "g", "h"}}
+				h.found = append([]string{"main"}, slices.Concat(calls...)...)
+				var wg sync.WaitGroup
+				for _, databases := range calls {
+					wg.Go(func() {
+						got, err := h.across(t.Context(), databases, func(_ context.Context, name string) (string, error) {
+							time.Sleep(each)
+							return name, nil
+						})
+						if err != nil || len(got) != len(databases) {
+							t.Errorf("got %+v, %v", got, err)
+						}
+						for _, out := range got {
+							// The other call may hold both slots for longer than the limit.
+							if out.Err != nil && (each == time.Second || !strings.HasPrefix(out.Err.Error(), "POOL_CAPACITY_EXCEEDED")) {
+								t.Errorf("%q: %v", out.Database, out.Err)
+							}
+						}
+					})
+				}
+				wg.Wait()
+			})
+		})
+	}
 }
