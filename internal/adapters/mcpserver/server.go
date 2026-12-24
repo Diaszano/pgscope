@@ -18,31 +18,37 @@ const (
 	protocolVersion = "2026-07-28"
 	listTTLMs       = 300_000
 
-	codeInvalidArgument = "INVALID_ARGUMENT"
-	internalMessage     = "The operation failed."
+	codeInvalidArgument   = "INVALID_ARGUMENT"
+	codeInvalidObjectType = "INVALID_OBJECT_TYPE"
+	internalMessage       = "The operation failed."
 )
 
-// New returns the MCP server with every tool registered.
+// New returns the MCP server with every tool and resource registered.
 func New(version string, databases DatabaseLister, catalog Catalog, logger *slog.Logger) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
 	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
 		SupportedProtocolVersions: []string{protocolVersion},
 		SetCacheable:              cacheLists,
-		// The tools never change and nothing is logged to the client, so neither is advertised.
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		CompletionHandler:         complete(databases, catalog, logger),
+		// The lists never change and nothing is logged to the client, so neither is advertised.
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Resources: &mcp.ResourceCapabilities{}},
 	})
 	t := toolSet{server: s, names: map[string]bool{}, logger: logger}
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
 	addListDatabases(t, databases)
 	addCatalogTools(t, catalog)
+	addResources(s, databases, catalog, logger)
 	return s
 }
 
 // cacheLists marks the lists as cacheable: they are the same for every client and fixed while the server runs.
+// The content of a resource is neither.
 func cacheLists(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 	switch req.(type) {
 	case *mcp.ListToolsRequest, *mcp.ListPromptsRequest, *mcp.ListResourcesRequest, *mcp.ListResourceTemplatesRequest:
 		c.TTLMs, c.CacheScope = listTTLMs, "public"
+	case *mcp.ReadResourceRequest:
+		c.TTLMs, c.CacheScope = 0, "private"
 	}
 }
 
@@ -96,11 +102,16 @@ func containFailures(names map[string]bool, logger *slog.Logger) mcp.Middleware 
 				if isTool {
 					res, err = publicError(internalFault()), nil
 				} else {
-					res, err = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: internalMessage}
+					res, err = nil, protocolError(internalFault())
 				}
 			}()
 			if !isTool {
-				return next(ctx, method, req)
+				res, err = next(ctx, method, req)
+				if e, ok := errors.AsType[*jsonrpc.Error](err); ok && method == "resources/read" && e.Code == jsonrpc.CodeInvalidParams {
+					// Not the error of the SDK: its data repeats the URI, which may be a connection string.
+					err = &jsonrpc.Error{Code: e.Code, Message: "Resource not found"}
+				}
+				return res, err
 			}
 
 			started := false
@@ -149,7 +160,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	}
 	level := slog.LevelError
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
-	clientMistake := slices.Contains([]string{codeInvalidArgument, "INVALID_OBJECT_TYPE", "OBJECT_NOT_FOUND"}, f.Code)
+	clientMistake := slices.Contains([]string{codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND"}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug
 	}

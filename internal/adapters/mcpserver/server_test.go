@@ -407,7 +407,7 @@ func TestInvalidArgument(t *testing.T) {
 
 func TestCapabilities(t *testing.T) {
 	client, _ := mustConnect(t, &stubLister{})
-	assertJSON(t, toJSON(t, client.InitializeResult().Capabilities), `{"tools":{}}`)
+	assertJSON(t, toJSON(t, client.InitializeResult().Capabilities), `{"completions":{},"resources":{},"tools":{}}`)
 }
 
 func TestToolListIsCacheable(t *testing.T) {

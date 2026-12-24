@@ -50,6 +50,14 @@ type databaseResult[T any] struct {
 	Error    *errorDetail `json:"error,omitempty"`
 }
 
+// databaseAttrs names the database of a failure in the log.
+func databaseAttrs[T any](o app.Outcome[T]) []any {
+	if !o.Authorized || o.Database == "" { // a name that was not accepted may be a connection string
+		return nil
+	}
+	return []any{"database", o.Database}
+}
+
 // addDatabaseTool registers a tool that answers with the envelope. convert turns app data into its wire form.
 func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error), convert func(A) T) {
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, envelope[T], error) {
@@ -66,11 +74,7 @@ func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(conte
 			}
 			if o.Err != nil {
 				failed++
-				var attrs []any
-				if o.Authorized && o.Database != "" { // any other name may be a connection string
-					attrs = []any{"database", o.Database}
-				}
-				detail := detailOf(reportFailure(ctx, o.Err, tool.Name, t.logger, attrs...))
+				detail := detailOf(reportFailure(ctx, o.Err, tool.Name, t.logger, databaseAttrs(o)...))
 				r.Error = &detail
 				continue
 			}

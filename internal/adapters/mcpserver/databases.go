@@ -30,6 +30,10 @@ type databaseEntry struct {
 	CatalogStale    bool           `json:"catalog_stale"`
 }
 
+func toDatabases(infos []app.DatabaseInfo) []databaseEntry {
+	return entries(infos, func(i app.DatabaseInfo) databaseEntry { return databaseEntry(i) })
+}
+
 func addListDatabases(t toolSet, databases DatabaseLister) {
 	addTool(t, &mcp.Tool{
 		Name: "list_databases",
@@ -41,10 +45,6 @@ func addListDatabases(t toolSet, databases DatabaseLister) {
 		if err != nil {
 			return listDatabasesOutput{}, err
 		}
-		out := listDatabasesOutput{Databases: make([]databaseEntry, len(infos))}
-		for i, info := range infos {
-			out.Databases[i] = databaseEntry(info)
-		}
-		return out, nil
+		return listDatabasesOutput{Databases: toDatabases(infos)}, nil
 	})
 }
