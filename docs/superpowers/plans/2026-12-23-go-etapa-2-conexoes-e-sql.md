@@ -63,7 +63,7 @@ Entram na lista de diferenças intencionais da comparação (seção 11 do desen
 1. Os casos da tabela acima são recusados.
 2. Qualquer operador de `public` que não venha de extensão permitida é recusado, mesmo que use uma função de `pg_catalog`.
 3. SQL com byte zero é recusado.
-4. Pools cheios: espera até 30 s antes do erro.
+4. Pools cheios: espera até 30 s por uma vaga e até 30 s por uma conexão antes do erro. Entre as duas, abrir o pool leva até 10 s.
 5. `SQL_ERROR` traz só o SQLSTATE, sem o nome da classe do driver. Erros das classes 38, 39, 2F e HV viram `SQL_ERROR`, e não `DATABASE_UNAVAILABLE`.
 6. Cancelar quem abriu o pool não faz os outros abrirem de novo.
 7. Opção de `EXPLAIN` fora de `format verbose costs settings generic_plan buffers summary memory` é recusada.

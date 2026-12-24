@@ -215,7 +215,7 @@ Prazos **[Proposta]**:
 
 - No modo `restricted`, o limite de 30 s por comando continua valendo.
 - O prazo do banco começa quando ele recebe a vaga.
-- A espera por uma vaga ocupada por **outra** chamada tem limite próprio de 30 s. A espera pelos bancos da mesma chamada não conta.
+- A espera por uma vaga ocupada por **outra** chamada tem limite próprio de 30 s. Esperar uma conexão do pool já aberto tem outro limite de 30 s, e abrir o pool, um de 10 s: no pior caso, o erro chega depois de cerca de 70 s. A espera pelos bancos da mesma chamada não conta.
 - Cada `SELECT` limitado usa uma vaga de `DATABASE_QUERY_MAX_CONCURRENCY`, por banco.
 
 Uma sessão nunca é usada por duas goroutines ao mesmo tempo.
@@ -270,10 +270,14 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 
 ### Diferenças intencionais em relação ao Python
 
-1. `ts_stat('SELECT ...')`, `ts_rewrite(q, 'SELECT ...')`, `pg_input_is_valid` e `pg_input_error_info` com domínio de `public`, e os casos parecidos, são recusados.
+1. São recusados, porque até a versão 0.12.2 executavam uma função fora da lista (exemplos no plano da etapa 2, em "Fatos verificados"):
+   - `ts_stat`, `ts_rewrite`, `pg_input_is_valid` e `pg_input_error_info`;
+   - `x.funcao` e `(x).funcao`, com função fora da lista, e conversão para domínio de `public`;
+   - operador de `public` usado de forma implícita: `BETWEEN`, `IN (SELECT ...)`, `= ANY (SELECT ...)`, `CASE x WHEN`, `JOIN USING` e `NATURAL JOIN`;
+   - função fora da lista no texto dado a `hypopg_create_index`.
 2. Qualquer operador de `public` que não venha de extensão permitida é recusado, mesmo que use uma função de `pg_catalog`.
 3. SQL com byte zero é recusado.
-4. Pools cheios: espera até 30 s antes do erro.
+4. Pools cheios: espera até 30 s por uma vaga e até 30 s por uma conexão antes do erro. Entre as duas, abrir o pool leva até 10 s.
 5. `SQL_ERROR` traz só o SQLSTATE, sem o nome da classe do driver. Erros das classes 38, 39, 2F e HV viram `SQL_ERROR`, e não `DATABASE_UNAVAILABLE`.
 6. Cancelar quem abriu o pool não faz os outros abrirem de novo.
 7. Opção de `EXPLAIN` fora de `format verbose costs settings generic_plan buffers summary memory` é recusada.
