@@ -159,8 +159,8 @@ func (p *Pools) Close(ctx context.Context) {
 	}
 }
 
-// lease returns an open entry with one lease counted for the caller. The wait for a
-// slot is limited, but the time in which c itself holds one does not count.
+// lease returns an open entry with one lease counted for the caller. It gives up
+// waiting for a slot after slotTimeout, counted again from when c last held one.
 func (p *Pools) lease(ctx context.Context, c *call, name string) (*entry, error) {
 	limit := time.NewTimer(slotTimeout)
 	defer limit.Stop()
