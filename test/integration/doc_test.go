@@ -9,13 +9,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) { os.Exit(testMain(m)) }
 
 func testMain(m *testing.M) int {
-	ctx := context.Background()
-	if err := exec.CommandContext(ctx, "docker", "version").Run(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute) // a cold build is slow
+	defer cancel()
+	dockerCtx, cancelDocker := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelDocker()
+	if err := exec.CommandContext(dockerCtx, "docker", "version").Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "integration tests need Docker:", err)
 		return 1
 	}

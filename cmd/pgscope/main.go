@@ -35,7 +35,9 @@ const (
 	exitConfig  = 2
 
 	// shutdownGrace is how long pending requests may take to finish after a signal.
-	shutdownGrace     = time.Second
+	shutdownGrace = time.Second
+	// shutdownLimit ends the process whatever run is doing. It leaves shutdownGrace time to work.
+	shutdownLimit     = shutdownGrace + 500*time.Millisecond
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 2 * time.Minute
 )
@@ -60,14 +62,22 @@ func (e signalError) Error() string { return e.String() }
 func (e signalError) exitCode() int { return 128 + int(e.Signal) }
 
 func main() {
+	// A client that closes stderr or stdout must not kill the process: the write fails instead.
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		first := signalError{(<-signals).(syscall.Signal)}
-		cancel(first) // before the log, which blocks if nobody reads stderr
-		newLogger(os.Stderr).Info("shutting down", "signal", first.String())
-		os.Exit(signalError{(<-signals).(syscall.Signal)}.exitCode())
+		cancel(first)
+		// Apart, because it blocks if nobody reads stderr.
+		go newLogger(os.Stderr).Info("shutting down", "signal", first.String())
+		select {
+		case second := <-signals:
+			os.Exit(signalError{second.(syscall.Signal)}.exitCode())
+		case <-time.After(shutdownLimit): // run is stuck, for example in a log nobody reads
+			os.Exit(first.exitCode())
+		}
 	}()
 
 	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr)
@@ -117,19 +127,13 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 	}
 	logger.Info("starting pgscope", "version", resolveVersion(), "access_mode", cfg.AccessMode, "transport", cfg.Transport)
 
-	startup, stopStartup := context.WithCancel(ctx)
-	defer stopStartup()
-	if stdio {
-		stdin = pumpStdin(ctx, stdin, stopStartup)
-	}
-
 	directory := app.NewDirectory(dirCfg, postgres.NewDiscovery(conn), time.Now)
 	if cfg.AutoDiscover {
-		_, err := directory.List(startup, false)
+		_, err := directory.List(ctx, false)
 		failure, isFault := errors.AsType[*fault.Error](err)
 		switch {
 		case err == nil:
-		case !isFault: // interrupted by a signal or by the end of stdin
+		case !isFault: // interrupted by a signal
 			return exitOK
 		case failure.Code == "DATABASE_NOT_ALLOWED":
 			return refuse(failure.Message)
@@ -145,7 +149,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 	handler := mcpserver.Handler(server, mcpserver.HTTPOptions{
 		Token: cfg.HTTPAuth.Token, Hosts: cfg.HTTPAuth.Hosts, Origins: cfg.HTTPAuth.Origins,
 	}, logger)
-	return serveHTTP(ctx, net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)), handler, logger)
+	return serveHTTP(ctx, cfg.HTTPHost, cfg.HTTPPort, handler, logger)
 }
 
 // directoryConfig decides the default database and checks it against the filters.
@@ -173,46 +177,13 @@ func directoryConfig(c config.Config, uriDatabase string) (app.DirectoryConfig, 
 	return d, nil
 }
 
-// pumpStdin reads stdin from the start, so that its end calls ended even while nothing consumes
-// the data yet. The returned reader also ends with ctx, which cancels the pending requests:
-// a read of the real stdin cannot be interrupted.
-func pumpStdin(ctx context.Context, stdin io.Reader, ended func()) io.ReadCloser {
-	chunks := make(chan []byte, 16) // enough for what a client sends before the first answer
-	go func() {
-		defer ended()
-		defer close(chunks)
-		for {
-			chunk := make([]byte, 32*1024)
-			n, err := stdin.Read(chunk)
-			if n > 0 {
-				chunks <- chunk[:n]
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	reader, writer := io.Pipe()
-	context.AfterFunc(ctx, func() { _ = writer.Close() })
-	go func() {
-		defer func() { _ = writer.Close() }()
-		for chunk := range chunks {
-			if _, err := writer.Write(chunk); err != nil {
-				return
-			}
-		}
-	}()
-	return reader
-}
-
-func serveStdio(ctx context.Context, server *mcp.Server, stdin io.ReadCloser, stdout io.WriteCloser, logger *slog.Logger) int {
+func serveStdio(ctx context.Context, server *mcp.Server, stdin io.Reader, stdout io.Writer, logger *slog.Logger) int {
 	done := make(chan error, 1)
-	go func() { done <- server.Run(ctx, &mcp.IOTransport{Reader: stdin, Writer: stdout}) }()
+	go func() { done <- server.Run(ctx, mcpserver.Stdio(stdin, stdout, logger)) }()
 	select {
 	case err := <-done:
-		// A client that dies in the middle of a message closed stdin too.
-		if err != nil && ctx.Err() == nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-			logger.Error("the stdio session failed: invalid input or stdout closed")
+		if err != nil && ctx.Err() == nil {
+			logger.Error("the stdio session failed: stdout cannot be written")
 			return exitRuntime
 		}
 	case <-ctx.Done():
@@ -224,8 +195,36 @@ func serveStdio(ctx context.Context, server *mcp.Server, stdin io.ReadCloser, st
 	return exitOK
 }
 
-func serveHTTP(ctx context.Context, addr string, handler http.Handler, logger *slog.Logger) int {
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+// listen opens every loopback address localhost resolves to, as clients may try any of them, or
+// the one address of any other host. It fails only if no address works.
+func listen(ctx context.Context, host string, port int) ([]net.Listener, error) {
+	hosts := []string{host}
+	if host == "localhost" {
+		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		hosts = slices.DeleteFunc(addrs, func(a string) bool { return !net.ParseIP(a).IsLoopback() })
+	}
+	var listeners []net.Listener
+	failure := errors.New("no loopback address")
+	for _, h := range hosts {
+		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(h, strconv.Itoa(port)))
+		if err != nil {
+			failure = err
+			continue
+		}
+		listeners = append(listeners, l)
+	}
+	if len(listeners) == 0 {
+		return nil, failure
+	}
+	return listeners, nil
+}
+
+func serveHTTP(ctx context.Context, host string, port int, handler http.Handler, logger *slog.Logger) int {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	listeners, err := listen(ctx, host, port)
 	if err != nil {
 		if ctx.Err() != nil {
 			return exitOK
@@ -244,14 +243,16 @@ func serveHTTP(ctx context.Context, addr string, handler http.Handler, logger *s
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          httpErrorLog(logger),
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = server.Serve(listener)
-	}()
-	logger.Info("listening for HTTP", "address", listener.Addr().String())
+	stopped := make(chan struct{}, len(listeners))
+	for _, l := range listeners {
+		go func() {
+			_ = server.Serve(l)
+			stopped <- struct{}{}
+		}()
+		logger.Info("listening for HTTP", "address", l.Addr().String())
+	}
 	select {
-	case <-done:
+	case <-stopped:
 		logger.Error("the HTTP server stopped", "address", addr)
 		return exitRuntime
 	case <-ctx.Done():

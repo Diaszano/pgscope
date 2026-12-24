@@ -26,8 +26,11 @@ import (
 
 const (
 	httpToken = "0123456789abcdef0123456789abcdef"
-	// endLimit is the promise to the user: the process ends this soon after stdin closes or a signal.
+	// endLimit is the promise to the user: the process ends this soon after a signal, or after stdin
+	// closes with nothing left to answer.
 	endLimit = 2 * time.Second
+	// discoveryLimit is the 10 s a discovery may take on a silent database, plus a margin.
+	discoveryLimit = 11 * time.Second
 	// readyLimit bounds every other wait.
 	readyLimit = 15 * time.Second
 
@@ -68,11 +71,20 @@ type process struct {
 // startServer runs pgscope with env as its whole environment and kills it when the test ends.
 func startServer(t *testing.T, env []string, args ...string) *process {
 	t.Helper()
+	return startServerWith(t, nil, env, args...)
+}
+
+// startServerWith is startServer with stderr going to a file, unless it is nil.
+func startServerWith(t *testing.T, stderr *os.File, env []string, args ...string) *process {
+	t.Helper()
 	p := &process{stderr: &syncBuffer{}, exited: make(chan struct{})}
 	p.cmd = exec.CommandContext(context.Background(), binary, args...) //nolint:gosec // the binary built by TestMain
 	// By default the race detector sleeps one second at exit, which would be counted as shutdown time.
 	p.cmd.Env = append([]string{"GORACE=atexit_sleep_ms=0"}, env...)
 	p.cmd.Stderr = p.stderr
+	if stderr != nil {
+		p.cmd.Stderr = stderr
+	}
 	var err error
 	if p.stdin, err = p.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
@@ -270,26 +282,30 @@ func TestHTTPListsDatabases(t *testing.T) {
 }
 
 func TestStartsWithDatabaseDown(t *testing.T) {
+	t.Parallel()
 	const password = "s3cret-password"
-	uri := fmt.Sprintf("postgresql://someone:%s@%s/appdb?sslmode=disable", password, freeAddr(t))
-	p := startServer(t, discoveryEnv(uri))
-	session := p.connect(t)
-	ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
-	defer cancel()
-	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 1 {
-		t.Fatalf("tools/list = %v, %v", tools, err)
-	}
-	start := time.Now()
-	result := callListDatabases(t, session)
-	if took := time.Since(start); took > 11*time.Second {
-		t.Errorf("list_databases took %v", took)
-	}
-	if got := structured(t, result); !result.IsError || !strings.Contains(got, `"DATABASE_UNAVAILABLE"`) {
-		t.Errorf("list_databases = %s", got)
-	}
-	if logs := p.stderr.String(); strings.Contains(logs, password) || !strings.Contains(logs, "level=WARN") {
-		t.Errorf("stderr must warn without the password:\n%s", logs)
+	for name, addr := range map[string]string{"closed port": freeAddr(t), "silent": newFakeDatabase(t).addr} {
+		t.Run(name, func(t *testing.T) {
+			p := startServer(t, discoveryEnv(fmt.Sprintf("postgresql://someone:%s@%s/appdb?sslmode=disable", password, addr)))
+			session := p.connect(t)
+			ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
+			defer cancel()
+			tools, err := session.ListTools(ctx, nil)
+			if err != nil || len(tools.Tools) != 1 {
+				t.Fatalf("tools/list = %v, %v", tools, err)
+			}
+			start := time.Now()
+			result := callListDatabases(t, session)
+			if took := time.Since(start); took > discoveryLimit {
+				t.Errorf("list_databases took %v", took)
+			}
+			if got := structured(t, result); !result.IsError || !strings.Contains(got, `"DATABASE_UNAVAILABLE"`) {
+				t.Errorf("list_databases = %s", got)
+			}
+			if logs := p.stderr.String(); strings.Contains(logs, password) || !strings.Contains(logs, "level=WARN") {
+				t.Errorf("stderr must warn without the password:\n%s", logs)
+			}
+		})
 	}
 }
 
@@ -393,28 +409,164 @@ func startWithPendingCall(t *testing.T) *process {
 	return p
 }
 
+func (p *process) closeStdin(t *testing.T) {
+	t.Helper()
+	if err := p.stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// remaining returns the rest of stdout, which must be at its end soon.
+func (p *process) remaining(t *testing.T) string {
+	t.Helper()
+	if err := p.stdout.SetReadDeadline(time.Now().Add(readyLimit)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(p.stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
 func TestStdinCloseEndsTheProcess(t *testing.T) {
+	t.Parallel()
+	t.Run("idle", func(t *testing.T) {
+		p := startServing(t, []string{"DATABASE_URI=postgresql://u@h/db"})
+		p.closeStdin(t)
+		p.expectExit(t, 0, endLimit)
+	})
+	// The process first answers what it has read, so these last as long as the discovery.
+	t.Run("pending call", func(t *testing.T) {
+		t.Parallel()
+		p := startWithPendingCall(t)
+		p.closeStdin(t)
+		p.expectExit(t, 0, discoveryLimit)
+		if out := p.remaining(t); !strings.Contains(out, `"id":7`) || !strings.Contains(out, "DATABASE_UNAVAILABLE") {
+			t.Errorf("stdout = %q", out)
+		}
+	})
+	t.Run("startup discovery", func(t *testing.T) {
+		t.Parallel()
+		db := newFakeDatabase(t)
+		p := startServer(t, discoveryEnv(db.uri()))
+		p.send(t, toolsList)
+		db.waitContact(t)
+		p.closeStdin(t)
+		p.expectExit(t, 0, discoveryLimit)
+		if out := p.remaining(t); !strings.Contains(out, `"id":8`) {
+			t.Errorf("stdout = %q", out)
+		}
+	})
+}
+
+func TestPipedRequestsAreAnswered(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		start func(t *testing.T) *process
+		name string
+		env  []string
+		want string
 	}{
-		{"idle", func(t *testing.T) *process { return startServing(t, []string{"DATABASE_URI=postgresql://u@h/db"}) }},
-		{"pending call", startWithPendingCall},
-		{"startup discovery", func(t *testing.T) *process {
-			db := newFakeDatabase(t)
-			p := startServer(t, discoveryEnv(db.uri()))
-			p.send(t, toolsList) // a client has usually sent its first request already
-			db.waitContact(t)
-			return p
-		}},
+		{"without discovery", []string{"DATABASE_URI=postgresql://u@h/appdb"}, `"appdb"`},
+		{"with discovery", allowedEnv(startPostgres(t)), `"app_development"`},
+		{"database down", discoveryEnv("postgresql://u:p@" + freeAddr(t) + "/appdb?sslmode=disable"), "DATABASE_UNAVAILABLE"},
+	} {
+		for _, n := range []int{1, 30} {
+			t.Run(fmt.Sprintf("%s/%d", c.name, n), func(t *testing.T) {
+				p := startServer(t, c.env)
+				var input strings.Builder
+				for id := range n {
+					fmt.Fprintf(&input, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"list_databases","arguments":{},%s}}`+"\n", id, requestMeta)
+				}
+				if _, err := io.WriteString(p.stdin, input.String()); err != nil {
+					t.Fatal(err)
+				}
+				p.closeStdin(t)
+				answered := map[int]bool{}
+				for line := range strings.Lines(p.remaining(t)) {
+					var m struct{ ID int }
+					if err := json.Unmarshal([]byte(line), &m); err != nil || !strings.Contains(line, c.want) {
+						t.Errorf("line = %q, %v", line, err)
+					}
+					answered[m.ID] = true
+				}
+				if len(answered) != n {
+					t.Errorf("%d answers, want %d", len(answered), n)
+				}
+				p.expectExit(t, 0, endLimit)
+			})
+		}
+	}
+}
+
+func TestRefusedLinesDoNotEndTheSession(t *testing.T) {
+	for _, c := range []struct{ name, line string }{
+		{"garbage", "garbage"},
+		{"too long", strings.Repeat("x", 5<<20)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := c.start(t)
-			if err := p.stdin.Close(); err != nil {
-				t.Fatal(err)
+			p := startServer(t, []string{"DATABASE_URI=postgresql://u@h/db"})
+			stdout := bufio.NewReader(p.stdout)
+			for _, line := range []string{toolsList, c.line + "\n" + refreshCall} {
+				p.send(t, line)
+				if answer := p.readLine(t, stdout); !strings.Contains(answer, `"result"`) {
+					t.Errorf("answer = %s", answer)
+				}
 			}
+			p.closeStdin(t)
 			p.expectExit(t, 0, endLimit)
+			if logs := p.stderr.String(); strings.Count(logs, "level=WARN") != 1 || strings.Contains(logs, "garbage") {
+				t.Errorf("stderr must have one warning without the line:\n%.500s", logs)
+			}
 		})
+	}
+}
+
+func TestStderrClosedDoesNotEndTheProcess(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	defer func() { _ = writer.Close() }()
+	p := startServerWith(t, writer, []string{"DATABASE_URI=postgresql://u@h/db"})
+	p.send(t, "garbage") // makes it log
+	p.send(t, toolsList)
+	if answer := p.readLine(t, bufio.NewReader(p.stdout)); !strings.Contains(answer, `"result"`) {
+		t.Errorf("answer = %s", answer)
+	}
+	p.signal(t, syscall.SIGTERM)
+	p.expectExit(t, 143, endLimit)
+}
+
+// With a full stderr the first log line never ends, so nothing in the process can move on.
+func TestSIGTERMEndsAProcessBlockedOnStderr(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+	if err := writer.SetWriteDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(make([]byte, 4<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the pipe is not full: %v", err)
+	}
+	p := startServerWith(t, writer, []string{"DATABASE_URI=postgresql://u@h/db"})
+	time.Sleep(time.Second) // nothing it could say would reach the test
+	p.signal(t, syscall.SIGTERM)
+	p.expectExit(t, 143, endLimit)
+}
+
+func TestStdoutClosedEndsTheProcess(t *testing.T) {
+	p := startServing(t, []string{"DATABASE_URI=postgresql://u@h/db"})
+	if err := p.stdout.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p.send(t, toolsList)
+	p.expectExit(t, 1, endLimit)
+	if got := p.stderr.String(); !strings.Contains(got, "stdout cannot be written") {
+		t.Errorf("stderr = %q", got)
 	}
 }
 
@@ -533,9 +685,7 @@ func TestStdoutHasOnlyProtocol(t *testing.T) {
 	for range 3 {
 		check(p.readLine(t, stdout))
 	}
-	if err := p.stdin.Close(); err != nil {
-		t.Fatal(err)
-	}
+	p.closeStdin(t)
 	p.expectExit(t, 0, endLimit)
 	for {
 		line, err := stdout.ReadString('\n')

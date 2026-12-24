@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,45 @@ func TestRunReportsAPortInUse(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, busy.Addr().String()) {
 		t.Errorf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
+}
+
+func TestListenOpensEveryLoopbackAddressOfLocalhost(t *testing.T) {
+	addrs, err := net.DefaultResolver.LookupHost(t.Context(), "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whether each address can be used, and a port free on all of them, is up to the machine.
+	first, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(addrs[0], "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	port := first.Addr().(*net.TCPAddr).Port
+	var usable int
+	for _, a := range addrs[1:] {
+		if l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(a, strconv.Itoa(port))); err == nil {
+			_ = l.Close()
+			usable++
+		}
+	}
+	open := func(want int) {
+		t.Helper()
+		listeners, err := listen(t.Context(), "localhost", port)
+		if (err == nil) != (want > 0) || len(listeners) != want {
+			t.Errorf("listen = %v, %v, want %d addresses", listeners, err, want)
+		}
+		for _, l := range listeners {
+			if !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
+				t.Errorf("%v is not loopback", l.Addr())
+			}
+			_ = l.Close()
+		}
+	}
+	open(usable) // the first address is busy
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	open(usable + 1)
 }
 
 func TestHTTPErrorLogHidesItsText(t *testing.T) {
