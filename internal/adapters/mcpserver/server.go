@@ -22,7 +22,7 @@ const (
 )
 
 // New returns the MCP server with every tool registered.
-func New(version string, databases DatabaseLister, logger *slog.Logger) *mcp.Server {
+func New(version string, databases DatabaseLister, catalog Catalog, logger *slog.Logger) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
 	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
 		SupportedProtocolVersions: []string{protocolVersion},
@@ -30,9 +30,10 @@ func New(version string, databases DatabaseLister, logger *slog.Logger) *mcp.Ser
 		// The tools never change and nothing is logged to the client, so neither is advertised.
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
-	t := toolSet{server: s, names: map[string]bool{}}
+	t := toolSet{server: s, names: map[string]bool{}, logger: logger}
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
 	addListDatabases(t, databases)
+	addCatalogTools(t, catalog)
 	return s
 }
 
@@ -48,6 +49,7 @@ func cacheLists(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
 type toolSet struct {
 	server *mcp.Server
 	names  map[string]bool
+	logger *slog.Logger
 }
 
 type handlerStartedKey struct{}
@@ -55,11 +57,18 @@ type handlerStartedKey struct{}
 // addTool registers a tool whose handler returns its errors as they are: containFailures
 // makes them public. The mark it sets separates them from rejected arguments.
 func addTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) (Out, error)) {
+	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, Out, error) {
+		out, err := handler(ctx, in)
+		return nil, out, err
+	})
+}
+
+// addResultTool is addTool for a handler that may also build the result itself.
+func addResultTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) (*mcp.CallToolResult, Out, error)) {
 	t.names[tool.Name] = true
 	mcp.AddTool(t.server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		*ctx.Value(handlerStartedKey{}).(*bool) = true
-		out, err := handler(ctx, in)
-		return nil, out, err
+		return handler(ctx, in)
 	})
 }
 
@@ -124,9 +133,14 @@ type errorDetail struct {
 	Retryable bool   `json:"retryable"`
 }
 
-// errorResult logs a failed operation and returns its public result. Only a
-// fault.Error reaches the client; any other error is logged by type and hidden.
+// errorResult logs a failed operation and returns its public result.
 func errorResult(ctx context.Context, err error, operation string, logger *slog.Logger) *mcp.CallToolResult {
+	return publicError(reportFailure(ctx, err, operation, logger))
+}
+
+// reportFailure logs a failure and returns its public form. Only a fault.Error
+// reaches the client; any other error is logged by type and hidden.
+func reportFailure(ctx context.Context, err error, operation string, logger *slog.Logger) *fault.Error {
 	f, ok := errors.AsType[*fault.Error](err)
 	if !ok {
 		f = internalFault()
@@ -137,16 +151,18 @@ func errorResult(ctx context.Context, err error, operation string, logger *slog.
 		level = slog.LevelDebug
 	}
 	logFailure(logger, level, operation, err)
-	return publicError(f)
+	return f
 }
 
 func internalFault() *fault.Error { return fault.New("INTERNAL_ERROR", internalMessage, false) }
+
+func detailOf(f *fault.Error) errorDetail { return errorDetail{f.Code, f.Message, f.Retryable} }
 
 func publicError(f *fault.Error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		IsError:           true,
 		Content:           []mcp.Content{&mcp.TextContent{Text: "Error: " + f.Message}},
-		StructuredContent: errorBody{errorDetail{f.Code, f.Message, f.Retryable}},
+		StructuredContent: errorBody{detailOf(f)},
 	}
 }
 

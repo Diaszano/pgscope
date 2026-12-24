@@ -30,7 +30,7 @@ func withToken() HTTPOptions {
 func startHTTP(t *testing.T, lister DatabaseLister, o HTTPOptions) (*httptest.Server, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	server := httptest.NewServer(Handler(New("1.2.3", lister, logger), o, logger))
+	server := httptest.NewServer(Handler(New("1.2.3", lister, nil, logger), o, logger))
 	t.Cleanup(server.Close)
 	return server, logs
 }

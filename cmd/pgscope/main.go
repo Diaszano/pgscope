@@ -158,7 +158,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		pools.Close(ctx)
 	}()
 
-	server := mcpserver.New(resolveVersion(), pools, logger)
+	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}), logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)
 	}

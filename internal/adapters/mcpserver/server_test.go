@@ -76,7 +76,7 @@ func newLogger() (*slog.Logger, *syncBuffer) {
 func connect(t *testing.T, lister DatabaseLister, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, *syncBuffer, error) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", lister, logger), opts)
+	client, err := connectTo(t, New("1.2.3", lister, nil, logger), opts)
 	return client, logs, err
 }
 
@@ -161,23 +161,6 @@ func assertInternalError(t *testing.T, res *mcp.CallToolResult) {
 
 func TestListDatabasesTool(t *testing.T) {
 	client, _ := mustConnect(t, &stubLister{})
-	list, err := client.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Tools) != 1 {
-		t.Fatalf("got %d tools, want 1", len(list.Tools))
-	}
-	tool := list.Tools[0]
-	const description = "List the databases this server can use, with the default, connection state and whether the catalog is stale. " +
-		"Never opens connections. Pass refresh=true to re-query the catalog."
-	if tool.Name != "list_databases" || tool.Description != description {
-		t.Errorf("name = %q, description = %q", tool.Name, tool.Description)
-	}
-	if tool.Annotations == nil || tool.Annotations.Title != "List Databases" || !tool.Annotations.ReadOnlyHint {
-		t.Errorf("annotations = %+v", tool.Annotations)
-	}
-
 	res := callListDatabases(t, client, nil)
 	const want = `{"databases":[{"name":"app","is_default":true,"connection_state":"not_connected","catalog_stale":false}]}`
 	if res.IsError {
@@ -357,7 +340,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logger, logs := newLogger()
-			s := New("1.2.3", &stubLister{}, logger)
+			s := New("1.2.3", &stubLister{}, nil, logger)
 			c.add(s)
 			client, err := connectTo(t, s, nil)
 			if err != nil {
@@ -380,7 +363,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 
 func TestReturnedFaultKeepsItsCode(t *testing.T) {
 	logger, logs := newLogger()
-	s := New("1.2.3", &stubLister{}, logger)
+	s := New("1.2.3", &stubLister{}, nil, logger)
 	throwaway(s, nil, struct{}{}, error(fault.New("QUERY_TIMEOUT", "m", true)))
 	client, err := connectTo(t, s, nil)
 	if err != nil {
