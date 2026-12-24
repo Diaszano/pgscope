@@ -350,3 +350,47 @@ func TestSilentServerIsUnavailableAndRecovers(t *testing.T) {
 	t.Logf("unavailable after %v", took)
 	wantValue(t, pool, app.SessionOptions{Timeout: 5 * time.Second}, "SELECT 1", int32(1))
 }
+
+// The session that was waiting before the caller gets the only connection and gives it back to a pool that the
+// server no longer answers, so at the end of the wait nothing is in use. The pool was saturated all along.
+func TestSaturatedPoolIsAtCapacityEvenIfNothingIsInUseWhenTheWaitEnds(t *testing.T) {
+	s := startPostgres(t)
+	dbname := newDatabase(t, s, "")
+	t.Parallel() // about 31 s, almost all of it waiting
+	p := newProxy(t, s)
+	uri := "postgresql://" + mcpRole + ":" + s.mcpPassword + "@" + p.addr + "/" + dbname + "?sslmode=disable&connect_timeout=1"
+	pool, err := newConnector(t, uri, 1, slog.New(slog.DiscardHandler)).Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	release := make(chan struct{})
+	holding := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_ = pool.WithSession(t.Context(), app.SessionOptions{}, func(context.Context, app.Session) error {
+			close(holding)
+			<-release
+			return nil
+		})
+	})
+	<-holding
+	// The silence ends only with the test. The ROLLBACK that closes the session of the second caller then waits
+	// its second, which leaves the connection closed and nothing in use from t=30 s, before the third caller's t=30.5 s.
+	defer p.mu.Unlock()
+	wg.Go(func() {
+		err := pool.WithSession(t.Context(), app.SessionOptions{}, func(ctx context.Context, s app.Session) error {
+			_, err := s.Query(ctx, "SELECT 1")
+			p.mu.Lock()
+			return err
+		})
+		if err != nil {
+			t.Errorf("second caller: %v", err)
+		}
+	})
+	time.Sleep(500 * time.Millisecond)
+	time.AfterFunc(28500*time.Millisecond, func() { close(release) })
+	_, err = run(t.Context(), pool, app.SessionOptions{}, "SELECT 1")
+	wantCode(t, err, "POOL_CAPACITY_EXCEEDED")
+	wg.Wait()
+}

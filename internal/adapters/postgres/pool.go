@@ -124,7 +124,8 @@ type pool struct {
 	conns    *pgxpool.Pool
 	database string
 	logger   *slog.Logger
-	inUse    atomic.Int32 // connections lent to sessions; pgxpool also counts the ones it checks or closes
+	inUse    atomic.Int32  // connections lent to sessions; pgxpool also counts the ones it checks or closes
+	lent     atomic.Uint64 // connections lent in total
 }
 
 // Close waits for the connections in use.
@@ -137,6 +138,7 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 		return err
 	}
 	p.inUse.Add(1)
+	p.lent.Add(1)
 	defer p.inUse.Add(-1)
 	defer conn.Release() // which drops a connection that is closed or still in a transaction
 
@@ -164,13 +166,15 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	wait, cancel := context.WithTimeout(ctx, acquireTimeout)
 	defer cancel()
+	lentBefore := p.lent.Load()
 	conn, err := p.conns.Acquire(wait)
 	switch {
 	case err == nil:
 		return conn, nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
-	case wait.Err() != nil && p.inUse.Load() >= p.conns.Config().MaxConns:
+	// inUse is one instant: a pool saturated by short sessions may have none in use right now. A silent server lends nothing.
+	case wait.Err() != nil && (p.inUse.Load() >= p.conns.Config().MaxConns || p.lent.Load() != lentBefore):
 		return nil, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
 	}
 	logFailure(p.logger, err, "operation", "acquire", "database", p.database)
