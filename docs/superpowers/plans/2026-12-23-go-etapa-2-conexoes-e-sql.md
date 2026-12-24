@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **Não publicar antes da correção do Python.** Este plano descreve formas de contornar o modo `restricted` da versão 0.12.2, que está publicada. A branch fica local até a correção sair.
+> Este plano descreve formas de contornar o modo `restricted` até a versão 0.12.2. Todas foram corrigidas na 0.12.3.
 
 **Goal:** a base que todas as próximas ferramentas usam: pools por banco, sessões somente leitura e a política que recusa SQL perigoso no modo `restricted`.
 
