@@ -1,5 +1,7 @@
 > [English](README.md) | **Português (Brasil)**
 
+> **Aviso:** esta branch (`main-go`) é a versão em Go em desenvolvimento. A versão publicada está na [`main`](https://github.com/Diaszano/pgscope/tree/main).
+
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

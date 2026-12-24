@@ -4,9 +4,9 @@ on:
   pull_request:
     # "edited" reruns pr-checks when the pull request title changes
     types: [opened, synchronize, reopened, edited]
-    branches: [main]
+    branches: [main, main-go]
   push:
-    branches: [main]
+    branches: [main, main-go]
 
 permissions:
   contents: read
@@ -41,12 +41,12 @@ jobs:
       - name: Setup project
         uses: Diaszano/workflows/actions/setup@v2
         with:
-          install: uv sync --locked --group dev
-          cache-paths: ~/.cache/uv
-          cache-key-files: uv.lock
+          install: go mod download
+          cache-paths: ~/go/pkg/mod
+          cache-key-files: go.sum
 
-      # The same task runs locally: fmt-check, lint, typecheck, test and build of mise.toml
-      - name: Format, lint, typecheck, test and build
+      # The same task runs locally: fmt-check, lint, vuln, test and build of mise.toml
+      - name: Format, lint, vulnerability check, test and build
         run: mise run ci
 
       - name: Upload dist artifacts
@@ -61,15 +61,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
-        postgres-version: ["16", "17"]
-        experimental: [false]
-        include:
-          - postgres-version: "18"
-            experimental: true
+        postgres-version: ["15", "16", "17", "18"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,10 +72,10 @@ jobs:
       - name: Setup project
         uses: Diaszano/workflows/actions/setup@v2
         with:
-          tools: python uv
-          install: uv sync --locked --group dev
-          cache-paths: ~/.cache/uv
-          cache-key-files: uv.lock
+          tools: go
+          install: go mod download
+          cache-paths: ~/go/pkg/mod
+          cache-key-files: go.sum
 
       - name: Build PostgreSQL container image with HypoPG
         env:
@@ -91,9 +86,4 @@ jobs:
       - name: Run Integration test suite
         env:
           MULTIDB_PG_IMAGE: "postgres-hypopg:${{ matrix.postgres-version }}"
-          NO_PROXY: "*"
-          # Ryuk is another Docker Hub pull; the runner is discarded after the job, so nothing is left to reap.
-          TESTCONTAINERS_RYUK_DISABLED: "true"
-        run: |
-          export no_proxy="*"
-          uv run pytest -q tests/integration
+        run: mise run test-integration
