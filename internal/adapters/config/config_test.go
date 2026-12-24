@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -165,13 +167,13 @@ func TestDatabaseEnv(t *testing.T) {
 	})
 
 	bad := []struct{ name, key, value, want string }{
-		{"bool", "DATABASE_AUTO_DISCOVER", "maybe", "DATABASE_AUTO_DISCOVER must be one of true/false, 1/0, yes/no; got 'maybe'"},
-		{"ttl zero", "DATABASE_DISCOVERY_TTL_SECONDS", "0", "DATABASE_DISCOVERY_TTL_SECONDS must be >= 1; got 0"},
-		{"ttl text", "DATABASE_DISCOVERY_TTL_SECONDS", "abc", "DATABASE_DISCOVERY_TTL_SECONDS must be an integer; got 'abc'"},
+		{"bool", "DATABASE_AUTO_DISCOVER", "maybe", "DATABASE_AUTO_DISCOVER must be one of true/false, 1/0, yes/no"},
+		{"ttl zero", "DATABASE_DISCOVERY_TTL_SECONDS", "0", "DATABASE_DISCOVERY_TTL_SECONDS must be >= 1"},
+		{"ttl text", "DATABASE_DISCOVERY_TTL_SECONDS", "abc", "DATABASE_DISCOVERY_TTL_SECONDS must be an integer"},
 		{"idle too large", "DATABASE_POOL_IDLE_SECONDS", "9223372037", "too large"},
 		{"pools zero", "DATABASE_MAX_POOLS", "0", "DATABASE_MAX_POOLS must be >= 1"},
 		{"pool size zero", "DATABASE_POOL_MAX_SIZE", "0", "DATABASE_POOL_MAX_SIZE must be >= 1"},
-		{"idle negative", "DATABASE_POOL_IDLE_SECONDS", "-1", "DATABASE_POOL_IDLE_SECONDS must be >= 1; got -1"},
+		{"idle negative", "DATABASE_POOL_IDLE_SECONDS", "-1", "DATABASE_POOL_IDLE_SECONDS must be >= 1"},
 		{"non string item", "DATABASE_ALLOWED_DATABASES", `["a", 1]`, "DATABASE_ALLOWED_DATABASES must be a JSON array of strings"},
 		{"bad json", "DATABASE_ALLOWED_DATABASES", "[not json", "DATABASE_ALLOWED_DATABASES is not a valid JSON array"},
 		{"trailing json", "DATABASE_EXCLUDED_DATABASES", `["a"]x`, "DATABASE_EXCLUDED_DATABASES is not a valid JSON array"},
@@ -323,9 +325,6 @@ func TestConfigNeverLogsSecrets(t *testing.T) {
 			t.Fatalf("output leaks %q:\n%s", secret, out)
 		}
 	}
-	if !strings.Contains(out, "streamable-http") {
-		t.Errorf("slog output lost the non-secret fields:\n%s", out)
-	}
 }
 
 func TestCommandLineNeverEchoesURI(t *testing.T) {
@@ -394,5 +393,59 @@ func TestJSONIsRedacted(t *testing.T) {
 func TestPortIsDecimal(t *testing.T) {
 	if got := mustParse(t, nil, uri, "--streamable-http-port=010").HTTPPort; got != 10 {
 		t.Errorf("port = %d, want 10", got)
+	}
+}
+
+// secretURI is what a user pastes into the wrong variable.
+const secretURI = "postgres://u:s3cret@h/db" //nolint:gosec // fake credentials: the test checks they never leak
+
+func TestNoVariableValueIsEverEchoed(t *testing.T) {
+	var vars []string
+	seen := map[string]bool{}
+	for _, f := range []string{"config.go", "http.go"} {
+		src, err := os.ReadFile(f) //nolint:gosec // fixed file names of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`"((?:DATABASE|MCP_HTTP)_[A-Z_]+)"`).FindAllStringSubmatch(string(src), -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				vars = append(vars, m[1])
+			}
+		}
+	}
+	if len(vars) < 20 {
+		t.Fatalf("found only %v", vars)
+	}
+	for _, name := range vars {
+		for _, discover := range []string{"", "true"} {
+			for _, extra := range [][]string{nil, {"--transport=streamable-http"}} {
+				env := map[string]string{"DATABASE_URI": uri, name: secretURI}
+				if discover != "" && name != "DATABASE_AUTO_DISCOVER" {
+					env["DATABASE_AUTO_DISCOVER"] = discover
+				}
+				var stderr bytes.Buffer
+				_, err := config.Parse(append([]string{}, extra...), envOf(env), &stderr)
+				if err != nil && strings.Contains(err.Error(), "s3cret") || strings.Contains(stderr.String(), "s3cret") {
+					t.Errorf("%s (discover=%q, %v): err=%v stderr=%q", name, discover, extra, err, stderr.String())
+				}
+			}
+		}
+	}
+}
+
+func TestDefaultDatabaseCannotBeAURI(t *testing.T) {
+	_, err := parse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_DEFAULT_DATABASE": secretURI})
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_DEFAULT_DATABASE") || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLogValueIsRedacted(t *testing.T) {
+	cfg := mustParse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_DEFAULT_DATABASE": "app"})
+	var logs bytes.Buffer
+	slog.New(slog.NewTextHandler(&logs, nil)).Info("c", "config", cfg, "auth", cfg.HTTPAuth)
+	if strings.Contains(logs.String(), "app") || strings.Contains(logs.String(), "stdio") {
+		t.Errorf("slog lists fields: %s", logs.String())
 	}
 }

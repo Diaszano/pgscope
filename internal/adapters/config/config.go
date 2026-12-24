@@ -55,26 +55,8 @@ func (Config) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "config.Con
 
 func (Config) MarshalJSON() ([]byte, error) { return []byte(`"config.Config{redacted}"`), nil }
 
-// LogValue lists the settings that are safe to log.
-func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(
-		slog.String("access_mode", c.AccessMode),
-		slog.String("transport", c.Transport),
-		slog.String("http_host", c.HTTPHost),
-		slog.Int("http_port", c.HTTPPort),
-		slog.Bool("auto_discover", c.AutoDiscover),
-		slog.String("default_database", c.DefaultDatabase),
-		slog.Any("allowed", c.Allowed),
-		slog.Any("excluded", c.Excluded),
-		slog.Duration("discovery_ttl", c.DiscoveryTTL),
-		slog.Duration("pool_idle", c.PoolIdle),
-		slog.Int("max_pools", c.MaxPools),
-		slog.Int("pool_max_size", c.PoolMaxSize),
-		slog.Bool("query_guardrails", c.Query.Enabled),
-		slog.Bool("pagination", c.Pagination.Enabled),
-		slog.Any("http_auth", c.HTTPAuth),
-	)
-}
+// LogValue logs nothing but the redaction marker, like Format.
+func (Config) LogValue() slog.Value { return slog.StringValue("config.Config{redacted}") }
 
 // Parse builds the Config from args (without the program name) and the environment. stderr receives the usage text for -h.
 func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) (Config, error) {
@@ -224,6 +206,10 @@ func (c *Config) parseDatabase(e env, dbURL string) error {
 		return err
 	}
 	c.DefaultDatabase, _ = e.trimmed("DATABASE_DEFAULT_DATABASE")
+	// A URI pasted here would be echoed back by the startup checks, password included.
+	if strings.Contains(c.DefaultDatabase, "://") {
+		return errors.New("DATABASE_DEFAULT_DATABASE must be a database name, not a URI")
+	}
 
 	for _, l := range []struct {
 		name string
@@ -277,7 +263,7 @@ func (e env) flexBool(name string, def bool) (bool, error) {
 	}
 	v, known := parseBool(raw)
 	if !known {
-		return false, fmt.Errorf("%s must be one of true/false, 1/0, yes/no; got '%s'", name, raw)
+		return false, fmt.Errorf("%s must be one of true/false, 1/0, yes/no", name)
 	}
 	return v, nil
 }
@@ -289,10 +275,10 @@ func (e env) atLeastOne(name string, def int) (int, error) {
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer; got '%s'", name, raw)
+		return 0, fmt.Errorf("%s must be an integer", name)
 	}
 	if n < 1 {
-		return 0, fmt.Errorf("%s must be >= 1; got %d", name, n)
+		return 0, fmt.Errorf("%s must be >= 1", name)
 	}
 	return n, nil
 }
@@ -306,7 +292,7 @@ func (e env) names(name string) ([]string, error) {
 	if strings.HasPrefix(raw, "[") {
 		var items []any
 		if err := json.Unmarshal([]byte(raw), &items); err != nil {
-			return nil, fmt.Errorf("%s is not a valid JSON array: %w", name, err)
+			return nil, fmt.Errorf("%s is not a valid JSON array", name)
 		}
 		out := make([]string, len(items))
 		for i, it := range items {

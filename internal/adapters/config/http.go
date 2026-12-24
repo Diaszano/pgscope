@@ -24,10 +24,8 @@ func (HTTPAuth) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "config.H
 
 func (HTTPAuth) MarshalJSON() ([]byte, error) { return []byte(`"config.HTTPAuth{redacted}"`), nil }
 
-// LogValue keeps the token out of slog.
-func (a HTTPAuth) LogValue() slog.Value {
-	return slog.GroupValue(slog.Bool("token_set", a.Token != ""), slog.Any("hosts", a.Hosts), slog.Any("origins", a.Origins))
-}
+// LogValue logs nothing but the redaction marker, like Format.
+func (HTTPAuth) LogValue() slog.Value { return slog.StringValue("config.HTTPAuth{redacted}") }
 
 const (
 	errInvalidAuth = "Invalid HTTP authentication configuration."
