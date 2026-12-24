@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -178,11 +180,41 @@ func TestInvalidTargetNeverReachesTheCatalog(t *testing.T) {
 				if len(stub.calls) != 0 {
 					t.Errorf("calls = %v", stub.calls)
 				}
-				if got := onlyRecord(t, logs); got.Code != c.code || strings.Contains(logs.String(), "s3cret") {
+				if got := onlyRecord(t, logs); got.Level != "DEBUG" || got.Code != c.code || strings.Contains(logs.String(), "s3cret") {
 					t.Errorf("log = %s", logs)
 				}
 			})
 		}
+	}
+}
+
+func TestRejectedArgumentsAreNotRepeated(t *testing.T) {
+	const uri = refusedName
+	for _, c := range []struct {
+		name, tool string
+		args       any
+	}{
+		{"databases is a string", "list_schemas", map[string]any{"databases": uri}},
+		{"database is a list", "list_schemas", map[string]any{"database": []string{uri}}},
+		{"database is an object", "list_schemas", map[string]any{"database": map[string]any{"uri": uri}}},
+		{"schema_name is a list", "list_objects", map[string]any{"schema_name": []string{uri}}},
+		{"object_name is an object", "get_object_details", map[string]any{"schema_name": "s", "object_name": map[string]any{"name": uri}}},
+		{"unknown field", "list_schemas", map[string]any{uri: "x"}},
+		{"arguments are a list", "list_schemas", []string{uri}},
+		{"missing schema_name", "list_objects", map[string]any{"database": uri}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stub := &stubCatalog{}
+			client, logs := connectCatalog(t, stub)
+			res, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRejected(t, res, logs, c.tool)
+			if len(stub.calls) != 0 {
+				t.Errorf("calls = %v", stub.calls)
+			}
+		})
 	}
 }
 
@@ -326,4 +358,40 @@ func TestAllDatabasesFailed(t *testing.T) {
 func TestErrorOfTheWholeCallHasNoEnvelope(t *testing.T) {
 	client, _ := connectCatalog(t, &stubCatalog{err: context.Canceled})
 	assertInternalError(t, callTool(t, client, "list_schemas", nil))
+}
+
+func TestMissingObjectIsLoggedAtDebug(t *testing.T) {
+	client, logs := connectCatalog(t, &stubCatalog{details: []app.Outcome[catalog.Details]{{Database: "a", Err: app.ErrObjectNotFound()}}})
+	res := callTool(t, client, "get_object_details", map[string]any{"schema_name": "s", "object_name": "o"})
+	if !res.IsError {
+		t.Error("isError is false")
+	}
+	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "get_object_details", ErrorType: "*fault.Error", Code: "OBJECT_NOT_FOUND"})
+}
+
+// panicking is a connector, a pool and a catalog reader that panics.
+type panicking struct {
+	app.CatalogReader
+	value any
+}
+
+func (p panicking) Open(context.Context, string) (app.Pool, error) { return p, nil }
+func (panicking) Close()                                           {}
+func (panicking) WithSession(ctx context.Context, _ app.SessionOptions, fn func(context.Context, app.Session) error) error {
+	return fn(ctx, nil)
+}
+
+func (p panicking) Schemas(context.Context, app.Session) ([]catalog.Schema, error) { panic(p.value) }
+
+func TestPanicInADatabaseCallIsHiddenAndLoggedByItsCause(t *testing.T) {
+	p := panicking{value: fmt.Errorf("outer: %w", &net.ParseError{Type: "password=s3cret"})}
+	pools := app.NewPools(app.PoolsConfig{MaxPools: 1, Idle: time.Minute}, app.NewDirectory(app.DirectoryConfig{Default: "a"}, nil, time.Now), p, time.Now)
+	t.Cleanup(func() { pools.Close(context.Background()) })
+	client, logs := connectCatalog(t, app.NewCatalog(pools, p))
+	res := callTool(t, client, "list_schemas", nil)
+	assertAnswer(t, res, true, `{"results":[{"database":"a","ok":false,"error":{"code":"INTERNAL_ERROR","message":"The operation failed.","retryable":false}}]}`)
+	if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
+		t.Errorf("the secret leaked: result %s, logs %s", toJSON(t, res), logs)
+	}
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_schemas", ErrorType: "*net.ParseError"})
 }

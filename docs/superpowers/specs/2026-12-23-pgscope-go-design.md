@@ -294,6 +294,7 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 15. `get_object_details` de objeto que não existe, ou que o usuário não pode ver, dá `OBJECT_NOT_FOUND`. O Python respondia com listas vazias ou `{}`.
 16. Índices saem em ordem de nome.
 17. `database` vazio dá `INVALID_ARGUMENT`.
+18. Argumentos inválidos recebem uma mensagem fixa, sem repetir o valor. O padrão `table` de `object_type` não aparece no schema de entrada, embora valha como no Python.
 
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 

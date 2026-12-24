@@ -49,6 +49,7 @@ func TestAcrossKeepsTheOrder(t *testing.T) {
 
 func TestAcrossIsolatesFailures(t *testing.T) {
 	testPools(t, 4, func(t *testing.T, h *poolsHarness) {
+		cause := errors.New(driverText)
 		h.found = []string{"main", "closed", "failed", "panicked"}
 		h.onOpen["closed"] = func(context.Context) error { return errors.New(driverText) }
 		failure := errors.New("tool failed")
@@ -57,7 +58,7 @@ func TestAcrossIsolatesFailures(t *testing.T) {
 			case "failed":
 				return "partial", failure
 			case "panicked":
-				panic(errors.New(driverText))
+				panic(cause)
 			}
 			time.Sleep(time.Second) // outlives the failures
 			return name, nil
@@ -70,7 +71,7 @@ func TestAcrossIsolatesFailures(t *testing.T) {
 		if got[1].Err != failure { //nolint:errorlint // the very same error must come back
 			t.Fatalf("got %v", got[1].Err)
 		}
-		if got[2].Err == nil || got[2].Err.Error() != "panic in database call: *errors.errorString" || errors.Unwrap(got[2].Err) != nil {
+		if got[2].Err == nil || got[2].Err.Error() != "panic in database call: *errors.errorString" || errors.Unwrap(got[2].Err) != cause { //nolint:errorlint // the very same error must come back
 			t.Fatalf("got %#v", got[2].Err)
 		}
 		for i, name := range []string{"closed", "failed", "panicked"} {

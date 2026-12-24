@@ -380,20 +380,25 @@ func TestReturnedFaultKeepsItsCode(t *testing.T) {
 	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "throwaway", ErrorType: "*fault.Error", Code: "QUERY_TIMEOUT"})
 }
 
+// assertRejected checks the answer to arguments that do not match the schema and hold "s3cret".
+func assertRejected(t *testing.T, res *mcp.CallToolResult, logs *syncBuffer, tool string) {
+	t.Helper()
+	const message = "The arguments do not match the input schema of this tool."
+	if !res.IsError || text(t, res) != "Error: "+message {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+	assertJSON(t, toJSON(t, res.StructuredContent), `{"error":{"code":"INVALID_ARGUMENT","message":"`+message+`","retryable":false}}`)
+	if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
+		t.Errorf("the argument leaked: result %s, logs %s", toJSON(t, res), logs)
+	}
+	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: tool, ErrorType: "*fault.Error", Code: "INVALID_ARGUMENT"})
+}
+
 func TestInvalidArgument(t *testing.T) {
 	lister := &stubLister{}
 	client, logs := mustConnect(t, lister)
 	res := callListDatabases(t, client, map[string]any{"refresh": "s3cret"})
-	message, ok := strings.CutPrefix(text(t, res), "Error: ")
-	if !res.IsError || !ok || !strings.Contains(message, "refresh") || !strings.Contains(message, "boolean") {
-		t.Errorf("result does not explain the mistake: %s", toJSON(t, res))
-	}
-	assertJSON(t, toJSON(t, res.StructuredContent),
-		`{"error":{"code":"INVALID_ARGUMENT","message":`+toJSON(t, message)+`,"retryable":false}}`)
-	if strings.Contains(logs.String(), "s3cret") {
-		t.Errorf("the argument was logged: %s", logs)
-	}
-	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "list_databases", ErrorType: "*fault.Error", Code: "INVALID_ARGUMENT"})
+	assertRejected(t, res, logs, "list_databases")
 	if n := len(lister.recorded()); n != 0 {
 		t.Errorf("List was called %d times", n)
 	}

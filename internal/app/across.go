@@ -50,12 +50,22 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 	return outcomes, nil
 }
 
-// runIn runs fn in a session of one database. A panic becomes an error with only the type of its
-// value, which may carry secrets.
+// panicError is a panic of a database call. Its text has only the type of the value, which may carry secrets.
+type panicError struct{ value any }
+
+func (e panicError) Error() string { return fmt.Sprintf("panic in database call: %T", e.value) }
+
+// Unwrap returns the value when it is an error, so that a log can name the type of its cause.
+func (e panicError) Unwrap() error {
+	err, _ := e.value.(error)
+	return err
+}
+
+// runIn runs fn in a session of one database. A panic becomes a panicError.
 func runIn[T any](ctx context.Context, p *Pools, c *call, name string, o SessionOptions, fn func(context.Context, Session) (T, error)) (data T, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			err = fmt.Errorf("panic in database call: %T", v)
+			err = panicError{v}
 		}
 		if err != nil {
 			data = *new(T)

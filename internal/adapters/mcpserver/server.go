@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -114,7 +115,8 @@ func containFailures(names map[string]bool, logger *slog.Logger) mcp.Middleware 
 			if result, ok := res.(*mcp.CallToolResult); ok && result.GetError() != nil {
 				failure := result.GetError()
 				if names[operation] && !started {
-					failure = fault.New(codeInvalidArgument, failure.Error(), false)
+					// Not the text of the SDK: it repeats the rejected value, which may be a connection string.
+					failure = fault.New(codeInvalidArgument, "The arguments do not match the input schema of this tool.", false)
 				}
 				return errorResult(ctx, failure, operation, logger), nil
 			}
@@ -147,7 +149,8 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	}
 	level := slog.LevelError
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
-	if clientLeft || f.Code == codeInvalidArgument { // nothing is wrong with the server
+	clientMistake := slices.Contains([]string{codeInvalidArgument, "INVALID_OBJECT_TYPE", "OBJECT_NOT_FOUND"}, f.Code)
+	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug
 	}
 	logFailure(logger, level, operation, err)
