@@ -18,7 +18,7 @@
 - `domain` importa só a biblioteca padrão e `domain`. `app` importa `domain`. Um adaptador não importa outro. Sem estado global mutável.
 - Nenhuma mensagem, log ou erro contém URI, senha, token, SQL do cliente ou texto do driver. Só código, mensagem fixa, SQLSTATE e nome do banco (este, só no log).
 - A política é uma lista do que é permitido. Tipo de nó, função ou opção desconhecida é recusada.
-- Comportamento de referência: tag `v0.12.2`. Diferenças intencionais: seção "Diferenças do Python".
+- Comportamento de referência: tag `v0.12.2`; para a política do modo `restricted`, `v0.12.3`, com todos os testes de `tests/integration/test_restricted_security.py`. Diferenças intencionais: seção "Diferenças do Python".
 - Dependências novas além das listadas exigem aprovação.
 - Não alterar `.releaserc.json`, `Dockerfile`, `docker-entrypoint.sh`, `smithery.yaml`, `scripts/`, `CHANGELOG.md` nem os workflows de release: são da etapa 7.
 
@@ -50,7 +50,8 @@ No Python 0.12.2, no modo `restricted`, estes SQLs foram aceitos e executaram um
 | `ts_stat('SELECT ...')`, `ts_rewrite(q, 'SELECT ...')` | não |
 | `pg_input_is_valid('x', 'public.dominio')` (e, pela mesma regra, `pg_input_error_info`) | sim, domínio com `CHECK` |
 | `SELECT x.evil FROM t x`, `SELECT (x).evil FROM t x` | sim, função que recebe a linha |
-| `SELECT ('a'::varchar).evil` | sim, função de um argumento de qualquer tipo |
+| `SELECT (0.3::float8).pg_sleep`, `SELECT x.pg_sleep FROM unnest(...) x` | não, qualquer função nativa de um argumento |
+| `SELECT ('a'::varchar).evil`, `('x'::text).dominio`, `('{x}'::text)._dominio` | sim, função ou domínio |
 | `hypopg_create_index('CREATE INDEX ... WHERE public.evil(1)')`, também por `hypothetical_indexes` | sim, função `IMMUTABLE` |
 | operador de `public` ligado a uma função de `pg_catalog` | sim, operador |
 | `BETWEEN`, `IN (SELECT ...)`, `= ANY (SELECT ...)`, `CASE x WHEN`, `JOIN USING`, `NATURAL JOIN` | sim, operador |
@@ -113,8 +114,8 @@ package access
 // Names are the unqualified names that PostgreSQL resolves through search_path, sorted and without repeats.
 type Names struct {
 	Functions, Operators, Types []string
-	RowFields   []string // b in a.b: PostgreSQL may call it as a function of the row
-	ValueFields []string // b in (a).b: PostgreSQL may call it as a function of any value
+	RowFields   []string // b in a.b, with a being a row: PostgreSQL may call it as a function of the row
+	ValueFields []string // b in (a).b, or in a.b when a is a function in FROM: may be called with any value
 }
 
 // Facts describe one SQL text. The zero value has no statement and is refused.
@@ -130,6 +131,7 @@ type Facts struct {
 // CheckRestricted returns nil or a *fault.Error with code SQL_VALIDATION_FAILED.
 func CheckRestricted(f Facts) error
 
+func AllowedFunctions() []string  // copy, sorted
 func AllowedExtensions() []string // copy, sorted
 
 package sqlparse
@@ -261,7 +263,7 @@ type Result struct {
 type Session interface {
 	Query(ctx context.Context, sql string, args ...any) (Result, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
-	Untrusted(ctx context.Context, n access.Names, extensions []string) (bool, error)
+	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
 }
 
 type SessionOptions struct {
@@ -369,68 +371,12 @@ Conexão:
 - `Session.Query` usa sempre `Query` do pgx, nunca `Exec`, para que o servidor recuse dois comandos no mesmo texto.
 - O rollback usa um contexto próprio de 1 s, que não depende do cancelamento da chamada.
 
-Consulta de `Untrusted`, com `$1` funções, `$2` operadores, `$3` tipos, `$4` `RowFields`, `$5` extensões e `$6` `ValueFields`, todos `text[]`:
+Consulta de `Untrusted`: portar, sem mudar a lógica, a de `validate_restricted_function_resolution` da tag `v0.12.3` do Python, junto com as regras que montam os parâmetros. A sessão também recebe a lista de funções permitidas. Regras que ela cumpre:
 
-```sql
-SELECT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_proc AS p
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'public'
-      AND (
-          p.proname = ANY ($1::pg_catalog.text[])
-          OR (
-              p.pronargs >= 1 AND p.pronargs - p.pronargdefaults <= 1
-              AND (
-                  p.proname = ANY ($6::pg_catalog.text[])
-                  OR (
-                      p.proname = ANY ($4::pg_catalog.text[])
-                      AND (  -- only a function that can take a row
-                          p.provariadic <> 0
-                          OR EXISTS (
-                              SELECT 1 FROM pg_catalog.pg_type AS a
-                              WHERE a.oid = p.proargtypes[0] AND a.typtype IN ('c', 'p', 'd')
-                          )
-                          OR EXISTS (
-                              SELECT 1 FROM pg_catalog.pg_cast AS c
-                              JOIN pg_catalog.pg_type AS s ON s.oid = c.castsource
-                              WHERE c.castcontext = 'i' AND s.typtype = 'c'
-                          )
-                      )
-                  )
-              )
-          )
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM pg_catalog.pg_depend AS d
-          JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
-          WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-            AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-            AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY ($5::pg_catalog.text[])
-      )
-) OR EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_operator AS o
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = o.oprnamespace
-    WHERE n.nspname = 'public'
-      AND o.oprname = ANY ($2::pg_catalog.text[])
-      AND NOT EXISTS (
-          SELECT 1 FROM pg_catalog.pg_depend AS d
-          JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
-          WHERE d.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass
-            AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-            AND d.objid = o.oid AND d.deptype = 'e' AND e.extname = ANY ($5::pg_catalog.text[])
-      )
-) OR EXISTS (
-    SELECT 1
-    FROM pg_catalog.unnest($3::pg_catalog.text[]) AS requested(name)
-    WHERE NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_type AS t
-        JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
-        WHERE n.nspname = 'pg_catalog' AND t.typname = requested.name AND t.typtype <> 'd'
-    )
-)
-```
+- `(x).nome` e `x.nome`, com `x` sendo apelido de função no `FROM`, podem chamar qualquer função de um argumento, também de `pg_catalog`: só passam se a função estiver na lista ou for conversão para um tipo nativo. Função no `FROM` sem apelido faz todo campo qualificado seguir esta regra.
+- `x.nome`, com `x` sendo linha, só é recusado por função que pode receber uma linha.
+- `nome(x)`, `(x).nome` e `x.nome` também convertem para o tipo `nome`: domínio de `public`, ou tipo que contém um, é recusado.
+- Operador de `public` fora de extensão permitida é recusado.
 
 Erros do banco, em `errors.go`:
 
