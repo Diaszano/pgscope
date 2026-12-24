@@ -166,15 +166,15 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	wait, cancel := context.WithTimeout(ctx, acquireTimeout)
 	defer cancel()
-	lentBefore := p.lent.Load()
+	// Read now: when the wait ends, a pool saturated by sessions may have none in use for an instant.
+	lentBefore, full := p.lent.Load(), p.inUse.Load() >= p.conns.Config().MaxConns
 	conn, err := p.conns.Acquire(wait)
 	switch {
 	case err == nil:
 		return conn, nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
-	// inUse is one instant: a pool saturated by short sessions may have none in use right now. A silent server lends nothing.
-	case wait.Err() != nil && (p.inUse.Load() >= p.conns.Config().MaxConns || p.lent.Load() != lentBefore):
+	case wait.Err() != nil && (full || p.lent.Load() != lentBefore): // a silent server lends nothing
 		return nil, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
 	}
 	logFailure(p.logger, err, "operation", "acquire", "database", p.database)

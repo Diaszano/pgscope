@@ -356,9 +356,9 @@ func TestSilentServerIsUnavailableAndRecovers(t *testing.T) {
 func TestSaturatedPoolIsAtCapacityEvenIfNothingIsInUseWhenTheWaitEnds(t *testing.T) {
 	s := startPostgres(t)
 	dbname := newDatabase(t, s, "")
-	t.Parallel() // about 31 s, almost all of it waiting
+	t.Parallel() // about 33 s, almost all of it waiting
 	p := newProxy(t, s)
-	uri := "postgresql://" + mcpRole + ":" + s.mcpPassword + "@" + p.addr + "/" + dbname + "?sslmode=disable&connect_timeout=1"
+	uri := "postgresql://" + mcpRole + ":" + s.mcpPassword + "@" + p.addr + "/" + dbname + "?sslmode=disable"
 	pool, err := newConnector(t, uri, 1, slog.New(slog.DiscardHandler)).Open(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -376,21 +376,27 @@ func TestSaturatedPoolIsAtCapacityEvenIfNothingIsInUseWhenTheWaitEnds(t *testing
 	})
 	<-holding
 	// The silence ends only with the test. The ROLLBACK that closes the session of the second caller then waits
-	// its second, which leaves the connection closed and nothing in use from t=30 s, before the third caller's t=30.5 s.
-	defer p.mu.Unlock()
+	// its second, which leaves the connection closed and nothing in use from t=28 s, before the third caller's t=33 s.
+	silent := false
+	defer func() {
+		if silent {
+			p.mu.Unlock()
+		}
+	}()
 	wg.Go(func() {
 		err := pool.WithSession(t.Context(), app.SessionOptions{}, func(ctx context.Context, s app.Session) error {
 			_, err := s.Query(ctx, "SELECT 1")
 			p.mu.Lock()
+			silent = true
 			return err
 		})
 		if err != nil {
 			t.Errorf("second caller: %v", err)
 		}
 	})
-	time.Sleep(500 * time.Millisecond)
-	time.AfterFunc(28500*time.Millisecond, func() { close(release) })
+	time.Sleep(3 * time.Second)
+	time.AfterFunc(24*time.Second, func() { close(release) })
 	_, err = run(t.Context(), pool, app.SessionOptions{}, "SELECT 1")
-	wantCode(t, err, "POOL_CAPACITY_EXCEEDED")
 	wg.Wait()
+	wantCode(t, err, "POOL_CAPACITY_EXCEEDED")
 }
