@@ -112,8 +112,9 @@ func createPostgres() (*testServer, error) {
 	s := &testServer{host: "127.0.0.1", adminPassword: randomHex(), mcpPassword: randomHex()}
 	// The server stops by itself after 15 minutes, so a panic or a go test
 	// timeout, which skip TestMain's cleanup, cannot leave it running.
+	// Without autovacuum: it makes new connections rebuild a cache from the catalog, and they would wait for lockExtensions.
 	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD="+s.adminPassword,
-		image, "timeout", "900", "docker-entrypoint.sh", "postgres")
+		image, "timeout", "900", "docker-entrypoint.sh", "postgres", "-c", "autovacuum=off")
 	if err != nil {
 		return nil, fmt.Errorf("docker run: %w", err)
 	}

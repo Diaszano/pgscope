@@ -223,7 +223,7 @@ func TestToolRefusesOtherDatabasesWithoutDiscovery(t *testing.T) {
 }
 
 // lockExtensions makes every read of pg_extension in a database wait until the returned release runs.
-// New connections do not read it, so they still open.
+// New connections still open, because autovacuum is off: see createPostgres.
 func lockExtensions(t *testing.T, s *testServer, dbname string) (release func()) {
 	t.Helper()
 	conn, err := s.admin(t.Context(), dbname)
