@@ -326,7 +326,7 @@ func TestIneligibleDefaultStopsStartup(t *testing.T) {
 	s := startPostgres(t)
 	p := startServer(t, discoveryEnv(s.mcpURI("postgres", "sslmode=disable"), "DATABASE_DEFAULT_DATABASE=missing_db"))
 	p.expectExit(t, 2, readyLimit)
-	if got := p.stderr.String(); !strings.Contains(got, `Default database "missing_db" is not eligible`) {
+	if got := p.stderr.String(); !strings.Contains(got, "The default database is not eligible") {
 		t.Errorf("stderr = %q", got)
 	}
 	if out, err := io.ReadAll(p.stdout); err != nil || len(out) != 0 {

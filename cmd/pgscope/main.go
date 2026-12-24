@@ -153,6 +153,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 }
 
 // directoryConfig decides the default database and checks it against the filters.
+// Its errors do not repeat the name: it may be a connection string pasted by mistake.
 func directoryConfig(c config.Config, uriDatabase string) (app.DirectoryConfig, error) {
 	d := app.DirectoryConfig{
 		AutoDiscover: c.AutoDiscover,
@@ -170,9 +171,9 @@ func directoryConfig(c config.Config, uriDatabase string) (app.DirectoryConfig, 
 	case d.Default == "":
 		return d, errors.New("DATABASE_DEFAULT_DATABASE or an explicit dbname in DATABASE_URI is required when DATABASE_AUTO_DISCOVER=true")
 	case slices.Contains(c.Excluded, d.Default):
-		return d, fmt.Errorf("Default database '%s' is excluded by DATABASE_EXCLUDED_DATABASES", d.Default) //nolint:staticcheck // the message of the Python version
+		return d, errors.New("The default database is excluded by DATABASE_EXCLUDED_DATABASES") //nolint:staticcheck // shown to the operator as a sentence
 	case len(c.Allowed) > 0 && !slices.Contains(c.Allowed, d.Default):
-		return d, fmt.Errorf("Default database '%s' is not in DATABASE_ALLOWED_DATABASES", d.Default) //nolint:staticcheck // the message of the Python version
+		return d, errors.New("The default database is not in DATABASE_ALLOWED_DATABASES") //nolint:staticcheck // shown to the operator as a sentence
 	}
 	return d, nil
 }

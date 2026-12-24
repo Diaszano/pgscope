@@ -238,6 +238,15 @@ func TestDatabaseNameIncludesPGDATABASE(t *testing.T) {
 	}
 }
 
+func TestParseURIRejectsAConnectionStringInPGDATABASE(t *testing.T) {
+	for _, pasted := range []string{"host=h2 password=s3cret dbname=x", "password = s3cret", "postgresql://u:s3cret@h2/x"} {
+		t.Setenv("PGDATABASE", pasted)
+		if _, err := postgres.ParseURI("postgresql://u@h"); err == nil || err.Error() != invalidMessage {
+			t.Errorf("PGDATABASE=%q: error = %v, want the fixed message", pasted, err)
+		}
+	}
+}
+
 func TestParseURIRejectsCredentialsThatLandInAnotherField(t *testing.T) {
 	for _, uri := range []string{
 		"DATABASE_URI=postgresql://u:s3cret@h/app?sslmode=disable",

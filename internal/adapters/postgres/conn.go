@@ -79,6 +79,9 @@ func unsupported(name string) error {
 // (for example a malformed URI) as a parameter name.
 var settingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$`)
 
+// passwordKeyword matches the password of a keyword/value connection string.
+var passwordKeyword = regexp.MustCompile(`password\s*=`)
+
 // credentialsMisplaced spots a URI whose userinfo pgx split in the wrong
 // place (an unescaped @ or / in the password, a doubled or mangled scheme, the
 // whole URI used as a value), which would send the password to a host, user,
@@ -93,7 +96,7 @@ func credentialsMisplaced(uri string, cfg *pgx.ConnConfig) bool {
 			return true
 		}
 	}
-	if strings.Contains(cfg.User, "://") || strings.Contains(cfg.Database, "://") {
+	if strings.Contains(cfg.User, "://") || strings.Contains(cfg.Database, "://") || passwordKeyword.MatchString(cfg.Database) {
 		return true
 	}
 	for _, v := range cfg.RuntimeParams {

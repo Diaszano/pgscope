@@ -206,10 +206,6 @@ func (c *Config) parseDatabase(e env, dbURL string) error {
 		return err
 	}
 	c.DefaultDatabase, _ = e.trimmed("DATABASE_DEFAULT_DATABASE")
-	// A URI pasted here would be echoed back by the startup checks, password included.
-	if strings.Contains(c.DefaultDatabase, "://") {
-		return errors.New("DATABASE_DEFAULT_DATABASE must be a database name, not a URI")
-	}
 
 	for _, l := range []struct {
 		name string

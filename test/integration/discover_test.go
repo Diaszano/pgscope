@@ -176,9 +176,7 @@ func TestDiscoverReadsNonASCIINamesWhateverTheURIEncoding(t *testing.T) {
 	if _, err := admin.Exec(t.Context(), `CREATE DATABASE "café"`); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_, _ = admin.Exec(context.Background(), `DROP DATABASE "café" WITH (FORCE)`) //nolint:errcheck // best effort
-	})
+	defer admin.Exec(t.Context(), `DROP DATABASE "café" WITH (FORCE)`) //nolint:errcheck // test cleanup, before the Close above
 	got, err := discover(t, s.mcpURI("postgres", "sslmode=disable&client_encoding=latin1"))
 	if err != nil {
 		t.Fatal(err)

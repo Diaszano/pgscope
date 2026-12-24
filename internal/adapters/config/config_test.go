@@ -434,13 +434,6 @@ func TestNoVariableValueIsEverEchoed(t *testing.T) {
 	}
 }
 
-func TestDefaultDatabaseCannotBeAURI(t *testing.T) {
-	_, err := parse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_DEFAULT_DATABASE": secretURI})
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_DEFAULT_DATABASE") || strings.Contains(err.Error(), "s3cret") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestLogValueIsRedacted(t *testing.T) {
 	cfg := mustParse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_DEFAULT_DATABASE": "app"})
 	var logs bytes.Buffer

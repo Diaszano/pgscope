@@ -42,8 +42,8 @@ func TestDirectoryConfigDefaultDatabase(t *testing.T) {
 		{"none", config.Config{AutoDiscover: true}, "", "", "DATABASE_DEFAULT_DATABASE or an explicit dbname in DATABASE_URI is required when DATABASE_AUTO_DISCOVER=true"},
 		{"from the uri", config.Config{AutoDiscover: true}, "x", "x", ""},
 		{"variable wins over the uri", config.Config{AutoDiscover: true, DefaultDatabase: "y"}, "x", "y", ""},
-		{"excluded", config.Config{AutoDiscover: true, Excluded: []string{"x"}}, "x", "", "Default database 'x' is excluded by DATABASE_EXCLUDED_DATABASES"},
-		{"not allowed", config.Config{AutoDiscover: true, Allowed: []string{"y"}}, "x", "", "Default database 'x' is not in DATABASE_ALLOWED_DATABASES"},
+		{"excluded", config.Config{AutoDiscover: true, Excluded: []string{"x"}}, "x", "", "The default database is excluded by DATABASE_EXCLUDED_DATABASES"},
+		{"not allowed", config.Config{AutoDiscover: true, Allowed: []string{"y"}}, "x", "", "The default database is not in DATABASE_ALLOWED_DATABASES"},
 		{"empty lists are no restriction", config.Config{AutoDiscover: true, Allowed: []string{}, Excluded: []string{}}, "x", "x", ""},
 		{"filters without discovery", config.Config{Allowed: []string{"y"}, Excluded: []string{"x"}}, "x", "x", ""},
 		{"no name without discovery", config.Config{}, "", "", ""},
@@ -114,7 +114,7 @@ func TestRunRefusesInvalidConfiguration(t *testing.T) {
 			"default database",
 			map[string]string{"DATABASE_AUTO_DISCOVER": "true", "DATABASE_EXCLUDED_DATABASES": "appdb"},
 			[]string{testURI},
-			"Default database 'appdb' is excluded by DATABASE_EXCLUDED_DATABASES",
+			"The default database is excluded by DATABASE_EXCLUDED_DATABASES",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -123,6 +123,21 @@ func TestRunRefusesInvalidConfiguration(t *testing.T) {
 				t.Errorf("code = %d, stdout = %q, stderr = %q, want 2 and %q", code, stdout, stderr, c.want)
 			}
 		})
+	}
+}
+
+// A connection string pasted as the database name must not be repeated.
+func TestRunNeverRepeatsTheDefaultDatabase(t *testing.T) {
+	const pasted = "host=h user=u password=s3cret dbname=app"
+	for _, filter := range []string{"DATABASE_ALLOWED_DATABASES", "DATABASE_EXCLUDED_DATABASES"} {
+		env := map[string]string{"DATABASE_AUTO_DISCOVER": "true", "DATABASE_DEFAULT_DATABASE": pasted, filter: `["` + pasted + `"]`}
+		if filter == "DATABASE_ALLOWED_DATABASES" {
+			env[filter] = "other"
+		}
+		code, _, stderr := runWith(t, t.Context(), env, testURI)
+		if code != 2 || strings.Contains(stderr, "s3cret") {
+			t.Errorf("%s: code = %d, stderr = %q", filter, code, stderr)
+		}
 	}
 }
 

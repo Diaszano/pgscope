@@ -315,7 +315,7 @@ func TestIneligibleDefaultIsAConfigurationError(t *testing.T) {
 	clk.Advance(time.Minute)
 	_, err := dir.List(t.Context(), false)
 	var fe *fault.Error
-	if !errors.As(err, &fe) || fe.Code != "DATABASE_NOT_ALLOWED" || fe.Retryable || fe.Message != `Default database "x" is not eligible` {
+	if !errors.As(err, &fe) || fe.Code != "DATABASE_NOT_ALLOWED" || fe.Retryable || fe.Message != "The default database is not eligible" {
 		t.Fatalf("got %#v", err)
 	}
 	// The old list stays in place: with the default back, a cached read must not rediscover.

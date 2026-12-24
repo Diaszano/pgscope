@@ -150,7 +150,8 @@ func (d *Directory) run(base context.Context, f *flight) {
 	if out.ok {
 		eligible := d.cfg.Filter.Eligible(out.names)
 		if def := d.cfg.Default; def != "" && !slices.Contains(eligible, def) {
-			f.err = fault.New("DATABASE_NOT_ALLOWED", `Default database "`+def+`" is not eligible`, false)
+			// Without the name: it may be a connection string pasted by mistake.
+			f.err = fault.New("DATABASE_NOT_ALLOWED", "The default database is not eligible", false)
 			return
 		}
 		d.names, d.loaded, d.expiresAt = eligible, true, now.Add(d.cfg.TTL)
