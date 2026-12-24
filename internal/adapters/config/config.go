@@ -109,6 +109,10 @@ func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) 
 		return nil
 	})
 	fs.Func("streamable-http-host", "host to bind the streamable HTTP server to (default localhost)", func(v string) error {
+		// The host is logged, and a URI put here by mistake can carry a password.
+		if strings.ContainsAny(v, "@/") {
+			reject(errors.New("invalid --streamable-http-host: must be a host name or an IP address"))
+		}
 		host = v
 		return nil
 	})

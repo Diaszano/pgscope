@@ -338,6 +338,7 @@ func TestCommandLineNeverEchoesURI(t *testing.T) {
 		{"--streamable-http-port", secret},
 		{"--streamable-http-port=" + secret},
 		{"--streamable-http-host"},
+		{"--streamable-http-host", secret},
 		{"--version=" + secret},
 		{"-" + secret},
 		{"--=" + secret},
@@ -357,6 +358,16 @@ func TestCommandLineNeverEchoesURI(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "s3cret") || strings.Contains(stderr.String(), "s3cret") {
 			t.Errorf("%v leaks: err=%q stderr=%q", args, err, stderr.String())
+		}
+	}
+}
+
+// The host is logged when the server cannot listen, so a misplaced URI must not get that far.
+func TestHostRefusesAURI(t *testing.T) {
+	for _, host := range []string{"postgres://u:s3cret@h/db", "u:s3cret@h", "h/db"} {
+		_, err := parse(t, nil, uri, "--streamable-http-host", host)
+		if err == nil || err.Error() != "invalid --streamable-http-host: must be a host name or an IP address" {
+			t.Errorf("%q: error = %v", host, err)
 		}
 	}
 }

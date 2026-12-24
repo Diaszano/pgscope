@@ -7,15 +7,29 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
-func TestMain(m *testing.M) {
-	if err := exec.CommandContext(context.Background(), "docker", "version").Run(); err != nil {
+func TestMain(m *testing.M) { os.Exit(testMain(m)) }
+
+func testMain(m *testing.M) int {
+	ctx := context.Background()
+	if err := exec.CommandContext(ctx, "docker", "version").Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "integration tests need Docker:", err)
-		os.Exit(1)
+		return 1
 	}
-	code := m.Run()
-	stopPostgres()
-	os.Exit(code)
+	dir, err := os.MkdirTemp("", "pgscope-integration-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	binary = filepath.Join(dir, "pgscope")
+	if out, err := exec.CommandContext(ctx, "go", "build", "-race", "-o", binary, "../../cmd/pgscope").CombinedOutput(); err != nil { //nolint:gosec // fixed arguments
+		fmt.Fprintf(os.Stderr, "building pgscope: %v\n%s", err, out)
+		return 1
+	}
+	defer stopPostgres()
+	return m.Run()
 }
