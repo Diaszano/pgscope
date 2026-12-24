@@ -50,6 +50,9 @@ No Python 0.12.2, no modo `restricted`, estes SQLs foram aceitos e executaram um
 | `ts_stat('SELECT ...')`, `ts_rewrite(q, 'SELECT ...')` | não |
 | `pg_input_is_valid('x', 'public.dominio')` (e, pela mesma regra, `pg_input_error_info`) | sim, domínio com `CHECK` |
 | `SELECT x.evil FROM t x`, `SELECT (x).evil FROM t x` | sim, função que recebe a linha |
+| `SELECT ('a'::varchar).evil` | sim, função de um argumento de qualquer tipo |
+| `hypopg_create_index('CREATE INDEX ... WHERE public.evil(1)')`, também por `hypothetical_indexes` | sim, função `IMMUTABLE` |
+| operador de `public` ligado a uma função de `pg_catalog` | sim, operador |
 | `BETWEEN`, `IN (SELECT ...)`, `= ANY (SELECT ...)`, `CASE x WHEN`, `JOIN USING`, `NATURAL JOIN` | sim, operador |
 
 ## Diferenças do Python
@@ -110,7 +113,8 @@ package access
 // Names are the unqualified names that PostgreSQL resolves through search_path, sorted and without repeats.
 type Names struct {
 	Functions, Operators, Types []string
-	Fields []string // last part of a.b or (a).b: PostgreSQL may call it as a function of the row
+	RowFields   []string // b in a.b: PostgreSQL may call it as a function of the row
+	ValueFields []string // b in (a).b: PostgreSQL may call it as a function of any value
 }
 
 // Facts describe one SQL text. The zero value has no statement and is refused.
@@ -160,8 +164,10 @@ func TestFunctionsThatRunTextAreNotAllowed(t *testing.T) {
 | `x IN (SELECT 1)`, `CASE x WHEN 1 THEN 2 END`, `a JOIN b USING (c)`, `a NATURAL JOIN b` | `Names.Operators` contém `=` |
 | `x OPERATOR(public.=#) ANY (SELECT 1)` | `Operators` contém `{"public","=#"}` |
 | `ORDER BY x USING OPERATOR(public.<)` | `Operators` contém `{"public","<"}` |
-| `SELECT t.evil, (t).evil2, s.t.evil3 FROM s.t` | `Names.Fields` = `evil, evil2, evil3` |
-| `SELECT evil FROM t`, `SELECT t.* FROM t` | `Names.Fields` vazio |
+| `SELECT t.evil, (t).evil2, s.t.evil3 FROM s.t` | `Names.RowFields` = `evil, evil3`; `Names.ValueFields` = `evil2` |
+| `SELECT evil FROM t`, `SELECT t.* FROM t` | os dois vazios |
+| `hypopg_create_index('CREATE INDEX ON t (f(a)) WHERE g(b)')` | `Functions` contém `f` e `g` |
+| `hypopg_create_index` com texto não constante, com SQL inválido ou com outro comando | erro |
 | `SELECT * FROM ROWS FROM (generate_series(1,2), pg_read_file('x'))` | `Functions` contém as duas |
 | `SELECT (SELECT 1 FROM t FOR UPDATE)` | `Nodes` contém `LockingClause` |
 | `SELECT pg_catalog.lower('x')` | `Names.Functions` vazio |
@@ -187,7 +193,7 @@ Expected: FAIL, pacotes sem as funções.
 
 - [ ] **Step 6: Implementar `CheckRestricted` e `Inspect`**
 
-`Inspect` recusa byte zero antes de chamar o parser. O percurso usa `protoreflect.Message.Range` em toda mensagem, sem lista de campos, e ignora só os invólucros `ParseResult`, `RawStmt` e `Node`. Operadores implícitos vêm de `A_Expr` do tipo `BETWEEN`, de `SubLink` do tipo `ANY` sem `oper_name`, de `CaseExpr` com `arg` e de `JoinExpr` com `using_clause` ou `is_natural`. A palavra `BETWEEN` não entra como operador. `SubLink.oper_name` e `SortBy.use_op` contam como operadores escritos.
+`Inspect` recusa byte zero antes de chamar o parser. O percurso usa `protoreflect.Message.Range` em toda mensagem, sem lista de campos, e ignora só os invólucros `ParseResult`, `RawStmt` e `Node`. Operadores implícitos vêm de `A_Expr` do tipo `BETWEEN`, de `SubLink` do tipo `ANY` sem `oper_name`, de `CaseExpr` com `arg` e de `JoinExpr` com `using_clause` ou `is_natural`. A palavra `BETWEEN` não entra como operador. `SubLink.oper_name` e `SortBy.use_op` contam como operadores escritos. O texto dado a `hypopg_create_index` também é analisado: precisa ser uma constante só com `CREATE INDEX`, e as expressões e o `WHERE` entram nos fatos.
 
 - [ ] **Step 7: Rodar e ver passar**, com `-race`, e com um teste que chama `Inspect` em 32 goroutines.
 
@@ -363,7 +369,7 @@ Conexão:
 - `Session.Query` usa sempre `Query` do pgx, nunca `Exec`, para que o servidor recuse dois comandos no mesmo texto.
 - O rollback usa um contexto próprio de 1 s, que não depende do cancelamento da chamada.
 
-Consulta de `Untrusted`, com `$1` funções, `$2` operadores, `$3` tipos, `$4` campos e `$5` extensões, todos `text[]`:
+Consulta de `Untrusted`, com `$1` funções, `$2` operadores, `$3` tipos, `$4` `RowFields`, `$5` extensões e `$6` `ValueFields`, todos `text[]`:
 
 ```sql
 SELECT EXISTS (
@@ -374,12 +380,24 @@ SELECT EXISTS (
       AND (
           p.proname = ANY ($1::pg_catalog.text[])
           OR (
-              p.proname = ANY ($4::pg_catalog.text[])
-              AND p.pronargs >= 1
-              AND p.pronargs - p.pronargdefaults <= 1
-              AND EXISTS (
-                  SELECT 1 FROM pg_catalog.pg_type AS a
-                  WHERE a.oid = p.proargtypes[0] AND a.typtype IN ('c', 'p', 'd')
+              p.pronargs >= 1 AND p.pronargs - p.pronargdefaults <= 1
+              AND (
+                  p.proname = ANY ($6::pg_catalog.text[])
+                  OR (
+                      p.proname = ANY ($4::pg_catalog.text[])
+                      AND (  -- only a function that can take a row
+                          p.provariadic <> 0
+                          OR EXISTS (
+                              SELECT 1 FROM pg_catalog.pg_type AS a
+                              WHERE a.oid = p.proargtypes[0] AND a.typtype IN ('c', 'p', 'd')
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM pg_catalog.pg_cast AS c
+                              JOIN pg_catalog.pg_type AS s ON s.oid = c.castsource
+                              WHERE c.castcontext = 'i' AND s.typtype = 'c'
+                          )
+                      )
+                  )
               )
           )
       )
@@ -434,7 +452,7 @@ Falha ao abrir um pool ou ao descobrir bancos vai para o log em nível `WARN`, c
 
 Portar `git show v0.12.2:tests/integration/test_restricted_security.py`. Depois, um teste em tabela com os SQLs de "No Python 0.12.2": uma função em `public` pega uma trava consultiva quando roda. Para cada SQL, o teste primeiro roda direto com o administrador e confirma que a trava **é** tomada, para provar que o ataque funciona. Depois roda por `Reader.Query` e exige `SQL_VALIDATION_FAILED` e nenhuma trava.
 
-Também aceitos, para não recusar demais: coluna chamada `status` quando existe `public.status()` sem argumentos; `similarity('a','b')` com `pg_trgm` em `public`; `x BETWEEN 1 AND 2` com `citext` em `public`.
+Também aceitos, para não recusar demais: coluna `p.status` quando existe `public.status(text)`; `similarity('a','b')` com `pg_trgm` em `public`; `x BETWEEN 1 AND 2` com `citext` em `public`.
 
 - [ ] **Step 3: Testes de integração** (`pool_test.go`)
 
