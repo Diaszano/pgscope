@@ -144,6 +144,8 @@ func ParseURI(uri string) (*pgx.ConnConfig, error) {
 			return nil, unsupported(o.env)
 		}
 	}
+	// Go strings are UTF-8: any other client encoding would damage non-ASCII names.
+	cfg.RuntimeParams["client_encoding"] = "UTF8"
 	return cfg, nil
 }
 

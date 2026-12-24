@@ -165,3 +165,25 @@ func TestDiscoverObeysItsContextWhileTheCatalogIsLocked(t *testing.T) {
 	t.Cleanup(release)
 	assertDiscoverEndsWithItsContext(t, s, cfg, release)
 }
+
+func TestDiscoverReadsNonASCIINamesWhateverTheURIEncoding(t *testing.T) {
+	s := startPostgres(t)
+	admin, err := s.admin(t.Context(), "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(t.Context()) //nolint:errcheck // test cleanup
+	if _, err := admin.Exec(t.Context(), `CREATE DATABASE "café"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DROP DATABASE "café" WITH (FORCE)`) //nolint:errcheck // best effort
+	})
+	got, err := discover(t, s.mcpURI("postgres", "sslmode=disable&client_encoding=latin1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got, "café") {
+		t.Errorf("Discover = %q, want it to contain café", got)
+	}
+}

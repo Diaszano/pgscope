@@ -54,8 +54,8 @@ func TestParseURIDropsLibpqOnlyOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.RuntimeParams) != 2 || cfg.RuntimeParams["application_name"] != "x" || cfg.RuntimeParams["search_path"] != "s" {
-		t.Errorf("RuntimeParams = %v, want only application_name and search_path", cfg.RuntimeParams)
+	if len(cfg.RuntimeParams) != 3 || cfg.RuntimeParams["application_name"] != "x" || cfg.RuntimeParams["search_path"] != "s" {
+		t.Errorf("RuntimeParams = %v, want only application_name, search_path and client_encoding", cfg.RuntimeParams)
 	}
 }
 
@@ -283,5 +283,26 @@ func TestParseURIKeepsLegitimateAtSignsAndSlashes(t *testing.T) {
 		if cfg.Database != c.database {
 			t.Errorf("ParseURI(%q) database = %q, want %q", c.uri, cfg.Database, c.database)
 		}
+	}
+}
+
+func TestParseURIAlwaysAsksForUTF8(t *testing.T) {
+	for _, uri := range []string{
+		"postgresql://u:p@h/app?sslmode=disable",
+		"postgresql://u:p@h/app?sslmode=disable&client_encoding=latin1",
+		"host=h dbname=app user=u sslmode=disable client_encoding=LATIN1",
+	} {
+		cfg, err := postgres.ParseURI(uri)
+		if err != nil {
+			t.Fatalf("ParseURI(%q): %v", uri, err)
+		}
+		if got := cfg.RuntimeParams["client_encoding"]; got != "UTF8" {
+			t.Errorf("ParseURI(%q) client_encoding = %q", uri, got)
+		}
+	}
+	t.Setenv("PGCLIENTENCODING", "latin1")
+	cfg, err := postgres.ParseURI("postgresql://u:p@h/app?sslmode=disable")
+	if err != nil || cfg.RuntimeParams["client_encoding"] != "UTF8" {
+		t.Errorf("with PGCLIENTENCODING: %v, %v", cfg, err)
 	}
 }
