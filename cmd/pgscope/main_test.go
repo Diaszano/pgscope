@@ -3,15 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/adapters/config"
+	"github.com/Diaszano/pgscope/internal/adapters/mcpserver"
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/database"
 )
@@ -189,43 +195,96 @@ func TestRunReportsAPortInUse(t *testing.T) {
 	}
 }
 
-func TestListenOpensEveryLoopbackAddressOfLocalhost(t *testing.T) {
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The client closed stdin but keeps stdout open without reading it.
+func TestServeStdioEndsWhenNobodyReadsStdout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var logs bytes.Buffer
+		logger := newLogger(&logs)
+		server := mcpserver.New("0", app.NewDirectory(app.DirectoryConfig{}, nil, time.Now), logger)
+		stdin := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"unknown"}` + "\n")
+		code := serveStdio(t.Context(), server, stdin, writerFunc(func(p []byte) (int, error) {
+			<-release
+			return len(p), nil
+		}), logger)
+		if code != 1 || !strings.Contains(logs.String(), "stdout cannot be written") {
+			t.Errorf("code = %d, stderr = %q", code, logs.String())
+		}
+	})
+}
+
+func listenOn(t *testing.T, host string, port int) (net.Listener, error) {
+	t.Helper()
+	return (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+func TestListenOnLocalhost(t *testing.T) {
 	addrs, err := net.DefaultResolver.LookupHost(t.Context(), "localhost")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Whether each address can be used, and a port free on all of them, is up to the machine.
-	first, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(addrs[0], "0"))
+	slices.Sort(addrs)
+	var usable []string
+	for _, a := range slices.Compact(addrs) { // the machine may not have all of them
+		if l, err := listenOn(t, a, 0); err == nil && net.ParseIP(a).IsLoopback() {
+			_ = l.Close()
+			usable = append(usable, a)
+		}
+	}
+	free, err := listenOn(t, usable[0], 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = first.Close() }()
-	port := first.Addr().(*net.TCPAddr).Port
-	var usable int
-	for _, a := range addrs[1:] {
-		if l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(a, strconv.Itoa(port))); err == nil {
-			_ = l.Close()
-			usable++
-		}
+	port := free.Addr().(*net.TCPAddr).Port
+	_ = free.Close()
+
+	listeners, err := listen(t.Context(), "localhost", port)
+	if err != nil || len(listeners) != len(usable) {
+		t.Errorf("listen = %v, %v, want %v", listeners, err, usable)
 	}
-	open := func(want int) {
-		t.Helper()
-		listeners, err := listen(t.Context(), "localhost", port)
-		if (err == nil) != (want > 0) || len(listeners) != want {
-			t.Errorf("listen = %v, %v, want %d addresses", listeners, err, want)
+	for _, l := range listeners {
+		_ = l.Close()
+	}
+
+	// Another program on one of the addresses would get part of the clients, with their tokens.
+	for _, busy := range usable {
+		taken, err := listenOn(t, busy, port)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, l := range listeners {
-			if !l.Addr().(*net.TCPAddr).IP.IsLoopback() {
-				t.Errorf("%v is not loopback", l.Addr())
+		if listeners, err := listen(t.Context(), "localhost", port); !errors.Is(err, syscall.EADDRINUSE) || listeners != nil {
+			t.Errorf("%s busy: listen = %v, %v", busy, listeners, err)
+		}
+		_ = taken.Close()
+		for _, a := range usable {
+			l, err := listenOn(t, a, port)
+			if err != nil {
+				t.Errorf("%s busy: %s was left open: %v", busy, a, err)
+				continue
 			}
 			_ = l.Close()
 		}
 	}
-	open(usable) // the first address is busy
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
+}
+
+func TestAddressMissing(t *testing.T) {
+	for errno, want := range map[syscall.Errno]bool{
+		syscall.EADDRNOTAVAIL: true, syscall.EAFNOSUPPORT: true, 10047: true, 10049: true,
+		syscall.EADDRINUSE: false, syscall.EACCES: false, 10048: false, 10013: false,
+	} {
+		err := &net.OpError{Op: "listen", Err: os.NewSyscallError("bind", errno)}
+		if got := addressMissing(err); got != want {
+			t.Errorf("addressMissing(%d) = %v", errno, got)
+		}
 	}
-	open(usable + 1)
+	if addressMissing(errors.New("other")) {
+		t.Error("an unknown error counts as a missing address")
+	}
 }
 
 func TestHTTPErrorLogHidesItsText(t *testing.T) {

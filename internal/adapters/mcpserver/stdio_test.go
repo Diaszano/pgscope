@@ -48,7 +48,15 @@ type stdioResult struct {
 func serveInput(ctx context.Context, lister DatabaseLister, input io.Reader, out io.Writer) stdioResult {
 	logger, logs := newLogger()
 	start := time.Now()
-	err := New("1.2.3", lister, logger).Run(ctx, Stdio(input, out, logger))
+	transport := NewStdio(input, out, logger)
+	done := make(chan error, 1)
+	go func() { done <- New("1.2.3", lister, logger).Run(ctx, transport) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-transport.Stuck():
+		err = errors.New("stuck")
+	}
 	return stdioResult{err: err, took: time.Since(start), logs: logs.String()}
 }
 
@@ -143,7 +151,7 @@ func (zeros) Read(p []byte) (int, error) {
 }
 
 func TestReadLineDoesNotHoldALongLine(t *testing.T) {
-	input := newLineReader(io.MultiReader(io.LimitReader(zeros{}, 64*maxLine), strings.NewReader("\nnext\n")))
+	input := newLineReader(io.MultiReader(io.LimitReader(zeros{}, 32*maxLine), strings.NewReader("\nnext\n")))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	line, tooLong, err := readLine(input)
@@ -152,7 +160,7 @@ func TestReadLineDoesNotHoldALongLine(t *testing.T) {
 		t.Errorf("%d bytes, tooLong = %v, err = %v", len(line), tooLong, err)
 	}
 	if used := after.TotalAlloc - before.TotalAlloc; used > 16*maxLine {
-		t.Errorf("a line of %d bytes allocated %d", 64*maxLine, used)
+		t.Errorf("a line of %d bytes allocated %d", 32*maxLine, used)
 	}
 	if line, tooLong, err := readLine(input); string(line) != "next\n" || tooLong || err != nil {
 		t.Errorf("next line = %q, %v, %v", line, tooLong, err)
@@ -228,6 +236,25 @@ func TestStdioDoesNotWaitForASubscription(t *testing.T) {
 		if r.err != nil || r.took != 3*time.Second || !strings.Contains(out.String(), `"id":2`) {
 			t.Errorf("err = %v after %v; output:\n%s", r.err, r.took, out.String())
 		}
+	})
+}
+
+// The SDK reads once after the end; nothing says it always will.
+func TestStdioReadsAfterTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, _ := newLogger()
+		transport := NewStdio(strings.NewReader(""), io.Discard, logger)
+		conn, err := transport.Connect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := conn.Read(t.Context()); !errors.Is(err, io.EOF) {
+				t.Errorf("err = %v", err)
+			}
+		}
+		<-transport.Stuck()
+		time.Sleep(time.Second) // a second timer would panic here
 	})
 }
 

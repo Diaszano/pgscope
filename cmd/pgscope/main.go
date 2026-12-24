@@ -178,48 +178,70 @@ func directoryConfig(c config.Config, uriDatabase string) (app.DirectoryConfig, 
 }
 
 func serveStdio(ctx context.Context, server *mcp.Server, stdin io.Reader, stdout io.Writer, logger *slog.Logger) int {
+	transport := mcpserver.NewStdio(stdin, stdout, logger)
 	done := make(chan error, 1)
-	go func() { done <- server.Run(ctx, mcpserver.Stdio(stdin, stdout, logger)) }()
+	go func() { done <- server.Run(ctx, transport) }()
+	var err error
 	select {
-	case err := <-done:
-		if err != nil && ctx.Err() == nil {
-			logger.Error("the stdio session failed: stdout cannot be written")
-			return exitRuntime
-		}
+	case err = <-done:
+	case <-transport.Stuck():
+		err = errors.New("the client does not read stdout")
 	case <-ctx.Done():
 		select {
 		case <-done: //nolint:errcheck // the process is ending anyway
 		case <-time.After(shutdownGrace):
 		}
 	}
+	if err != nil && ctx.Err() == nil {
+		logger.Error("the stdio session failed: stdout cannot be written")
+		return exitRuntime
+	}
 	return exitOK
 }
 
 // listen opens every loopback address localhost resolves to, as clients may try any of them, or
-// the one address of any other host. It fails only if no address works.
-func listen(ctx context.Context, host string, port int) ([]net.Listener, error) {
+// the one address of any other host. It skips the addresses this machine does not have, but a
+// busy one is an error: the program that holds it would get requests, and tokens, meant for us.
+func listen(ctx context.Context, host string, port int) (listeners []net.Listener, err error) {
 	hosts := []string{host}
 	if host == "localhost" {
-		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
-		if err != nil {
+		if hosts, err = net.DefaultResolver.LookupHost(ctx, host); err != nil {
 			return nil, err
 		}
-		hosts = slices.DeleteFunc(addrs, func(a string) bool { return !net.ParseIP(a).IsLoopback() })
+		hosts = slices.DeleteFunc(hosts, func(a string) bool { return !net.ParseIP(a).IsLoopback() })
+		slices.Sort(hosts)
+		hosts = slices.Compact(hosts)
 	}
-	var listeners []net.Listener
-	failure := errors.New("no loopback address")
+	missing := errors.New("no loopback address")
 	for _, h := range hosts {
 		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", net.JoinHostPort(h, strconv.Itoa(port)))
-		if err != nil {
-			failure = err
-			continue
+		switch {
+		case err == nil:
+			listeners = append(listeners, l)
+		case addressMissing(err):
+			missing = err
+		default:
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			return nil, err
 		}
-		listeners = append(listeners, l)
 	}
 	if len(listeners) == 0 {
-		return nil, failure
+		return nil, missing
 	}
 	return listeners, nil
+}
+
+// addressMissing reports whether a listen failed because the machine does not have the address.
+func addressMissing(err error) bool {
+	errno, _ := errors.AsType[syscall.Errno](err)
+	switch errno {
+	case syscall.EADDRNOTAVAIL, syscall.EAFNOSUPPORT,
+		10049, 10047: // the same two on Windows, whose syscall constants are not the values it returns
+		return true
+	}
+	return false
 }
 
 func serveHTTP(ctx context.Context, host string, port int, handler http.Handler, logger *slog.Logger) int {

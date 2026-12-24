@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	// maxLine is the longest message accepted, as in the HTTP transport.
-	maxLine = mcp.DefaultMaxRequestBodyBytes
+	// maxLine is the limit of the SDK for stdio. It is larger than the one of HTTP because the sender
+	// of a skipped line gets no answer and waits.
+	maxLine = mcp.DefaultMaxLineLength
 	// answerLimit is how long the calls already read may take once the input ends. It is longer than
 	// the 10 s a database discovery may take, so a call that waits for one still gets its answer.
 	answerLimit = 15 * time.Second
@@ -26,26 +27,32 @@ const (
 	methodListen = "subscriptions/listen"
 )
 
-// Stdio returns a transport with one JSON-RPC message per line, for a single session. Unlike the
-// one of the SDK, it skips the lines it cannot accept and answers the calls already read before
-// it ends with the input.
-func Stdio(in io.Reader, out io.Writer, logger *slog.Logger) mcp.Transport {
-	return &stdioTransport{in: in, out: out, logger: logger}
-}
-
-type stdioTransport struct {
+// StdioTransport carries one JSON-RPC message per line, for a single session. Unlike the one of the
+// SDK, it skips the lines it cannot accept and answers the calls already read before it ends with
+// the input.
+type StdioTransport struct {
 	in     io.Reader
 	out    io.Writer
 	logger *slog.Logger
+	stuck  chan struct{}
 }
 
+// NewStdio returns a transport that reads in and writes to out.
+func NewStdio(in io.Reader, out io.Writer, logger *slog.Logger) *StdioTransport {
+	return &StdioTransport{in: in, out: out, logger: logger, stuck: make(chan struct{})}
+}
+
+// Stuck is closed when the input ended and the session had all the time it may take to end. If it
+// is still running, it waits for a write that cannot be interrupted.
+func (t *StdioTransport) Stuck() <-chan struct{} { return t.stuck }
+
 // Connect keeps ctx because the SDK hides the end of the session's context from Read.
-func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+func (t *StdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	c := &stdioConn{
 		out:      t.out,
 		messages: make(chan jsonrpc.Message),
 		writing:  make(chan struct{}, 1),
-		gaveUp:   make(chan struct{}),
+		giveUp:   sync.OnceFunc(func() { close(t.stuck) }),
 		progress: make(chan struct{}, 1),
 		pending:  map[jsonrpc.ID]bool{},
 		dropped:  map[jsonrpc.ID]bool{},
@@ -61,14 +68,13 @@ type stdioConn struct {
 	messages chan jsonrpc.Message // closed at the end of the input
 	ended    <-chan struct{}      // closed by Close or with the session's context
 	end      context.CancelFunc
-	writing  chan struct{} // holds one value during a write
-	gaveUp   chan struct{} // closed when writes must stop waiting for the client
-	progress chan struct{} // holds one value when an answer was written since the last look
+	giveUp   func()
+	progress chan struct{} // holds one value when an answer started since the last look
+	writing  chan struct{} // holds one value during a write; synctest cannot wait on a mutex
 
-	mu        sync.Mutex
-	pending   map[jsonrpc.ID]bool // calls read and not answered yet
-	dropped   map[jsonrpc.ID]bool // calls the client cancelled, which get no answer
-	answering int                 // answers being written
+	mu      sync.Mutex
+	pending map[jsonrpc.ID]bool // calls read and not answered yet
+	dropped map[jsonrpc.ID]bool // calls the client cancelled, which get no answer
 }
 
 func (*stdioConn) SessionID() string { return "" }
@@ -133,7 +139,7 @@ func (c *stdioConn) Read(context.Context) (jsonrpc.Message, error) {
 	case <-c.ended:
 		return nil, io.EOF
 	}
-	time.AfterFunc(answerLimit+writeGrace, func() { close(c.gaveUp) })
+	time.AfterFunc(answerLimit+writeGrace, c.giveUp)
 	limit := time.After(answerLimit)
 	for !c.allAnswered() {
 		select {
@@ -160,7 +166,7 @@ func (c *stdioConn) track(msg jsonrpc.Message) {
 func (c *stdioConn) allAnswered() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.pending) == 0 && c.answering == 0
+	return len(c.pending) == 0
 }
 
 // DropResponse is the optional interface the SDK calls when the client cancels a call: the
@@ -171,25 +177,19 @@ func (c *stdioConn) DropResponse(id jsonrpc.ID) {
 	c.dropped[id] = true
 }
 
-// startAnswer forgets the call before its answer is written: from then on the client may reuse the id.
+// startAnswer forgets the call before its answer is written: from then on the client may reuse the
+// id, and the SDK does not end the session during a write.
 func (c *stdioConn) startAnswer(id jsonrpc.ID) (dropped bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	dropped = c.dropped[id]
 	delete(c.dropped, id)
 	delete(c.pending, id)
-	c.answering++
-	return dropped
-}
-
-func (c *stdioConn) endAnswer() {
-	c.mu.Lock()
-	c.answering--
-	c.mu.Unlock()
 	select {
 	case c.progress <- struct{}{}:
 	default:
 	}
+	return dropped
 }
 
 // Write sends one message. Any error makes the SDK end the session.
@@ -197,33 +197,15 @@ func (c *stdioConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if answer, ok := msg.(*jsonrpc.Response); ok {
-		dropped := c.startAnswer(answer.ID)
-		defer c.endAnswer()
-		if dropped {
-			return nil
-		}
+	if answer, ok := msg.(*jsonrpc.Response); ok && c.startAnswer(answer.ID) {
+		return nil
 	}
 	data, err := jsonrpc.EncodeMessage(msg)
 	if err != nil {
 		return err
 	}
-	errGaveUp := errors.New("the client does not read stdout")
-	select {
-	case c.writing <- struct{}{}:
-	case <-c.gaveUp:
-		return errGaveUp
-	}
-	written := make(chan error, 1)
-	go func() { // a write to a full pipe cannot be interrupted
-		_, err := c.out.Write(append(data, '\n'))
-		<-c.writing
-		written <- err
-	}()
-	select {
-	case err := <-written:
-		return err
-	case <-c.gaveUp:
-		return errGaveUp
-	}
+	c.writing <- struct{}{}
+	defer func() { <-c.writing }()
+	_, err = c.out.Write(append(data, '\n'))
+	return err
 }

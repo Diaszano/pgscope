@@ -501,7 +501,7 @@ func TestPipedRequestsAreAnswered(t *testing.T) {
 func TestRefusedLinesDoNotEndTheSession(t *testing.T) {
 	for _, c := range []struct{ name, line string }{
 		{"garbage", "garbage"},
-		{"too long", strings.Repeat("x", 5<<20)},
+		{"too long", strings.Repeat("x", 17<<20)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := startServer(t, []string{"DATABASE_URI=postgresql://u@h/db"})
