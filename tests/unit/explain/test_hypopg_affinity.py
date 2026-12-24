@@ -228,3 +228,13 @@ async def test_restricted_hypopg_rejects_user_sql_before_extension_queries(pool,
 
     assert text_at(result).startswith("Error:")
     assert not any("hypopg" in query or "pg_extension" in query or "EXPLAIN" in query for query in pool.backend.commands)
+
+
+@pytest.mark.asyncio
+async def test_restricted_hypopg_rejects_unchecked_index_expression(pool, monkeypatch):
+    monkeypatch.setattr(server, "current_access_mode", server.AccessMode.RESTRICTED)
+    monkeypatch.setattr("pgscope.sql.safe_sql.validate_restricted_function_resolution", AsyncMock())
+    result = await server.explain_query("SELECT * FROM users", analyze=False, hypothetical_indexes=[{"table": "users", "columns": ["pg_sleep(1)"]}])
+
+    assert text_at(result).startswith("Error:")
+    assert not any("hypopg_create_index" in query for query in pool.backend.commands)
