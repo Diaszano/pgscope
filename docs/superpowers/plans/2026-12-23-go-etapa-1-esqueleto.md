@@ -246,7 +246,7 @@ Nesta etapa não há pools, então `ConnectionState` é sempre `not_connected`. 
 
 - [ ] **Step 3: Rodar e ver falhar.** `go test ./internal/domain/... ./internal/app/...` → FAIL.
 
-- [ ] **Step 4: Implementar.** `singleflight.Group.DoChan` com contexto de `context.WithoutCancel` e prazo de 10 s; quem chama espera o canal ou o próprio contexto. Um `sync.Mutex` protege o estado e nunca fica preso durante a descoberta.
+- [ ] **Step 4: Implementar.** Um ponteiro para a descoberta em andamento, protegido por um `sync.Mutex`, com contexto de `context.WithoutCancel` e prazo de 10 s; quem chama espera o fim dela ou o próprio contexto. O mutex nunca fica preso durante a descoberta. Não usar `singleflight`: com ele, conferir o cache e iniciar a descoberta não são um passo só.
 
 - [ ] **Step 5: Rodar e ver passar**, com `-race -count=20`. **Commit** `feat: list authorized databases with a cached catalog`.
 
