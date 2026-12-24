@@ -5,6 +5,8 @@ go 1.27
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/pganalyze/pg_query_go/v18 v18.1.0
+	google.golang.org/protobuf v1.33.0
 )
 
 require (
