@@ -273,9 +273,15 @@ func TestDiscoveryTimesOutAfter10Seconds(t *testing.T) {
 		}
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		var fe *fault.Error
-		if err := <-done; !errors.As(err, &fe) || fe.Code != "DATABASE_UNAVAILABLE" {
-			t.Fatalf("got %v", err)
+		// A blocking receive would let the fake clock run to any later deadline and still pass.
+		select {
+		case err := <-done:
+			var fe *fault.Error
+			if !errors.As(err, &fe) || fe.Code != "DATABASE_UNAVAILABLE" {
+				t.Fatalf("got %v", err)
+			}
+		default:
+			t.Fatal("still blocked at 10s")
 		}
 	})
 }
