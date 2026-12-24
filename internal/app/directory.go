@@ -2,6 +2,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sync"
@@ -121,30 +122,56 @@ func (d *Directory) List(ctx context.Context, refresh bool) ([]DatabaseInfo, err
 // List already limits to once every 5 seconds. A refusal after discovery also
 // returns the eligible names.
 func (d *Directory) Authorize(ctx context.Context, requested string) (name string, eligible []string, err error) {
-	name = requested
-	if name == "" {
-		name = d.cfg.Default
+	names, eligible, errs := d.AuthorizeAll(ctx, []string{requested})
+	if errs[0] != nil {
+		return "", eligible, errs[0]
+	}
+	return names[0], eligible, nil
+}
+
+// AuthorizeAll resolves each name (empty means the default). errs has one entry per name.
+// It lists the databases once, and refreshes at most once if a name is missing.
+// A refused name comes back as requested. eligible is nil when the last listing failed,
+// and, without discovery, when every name is refused.
+func (d *Directory) AuthorizeAll(ctx context.Context, requested []string) (names []string, eligible []string, errs []error) {
+	names, errs = make([]string, len(requested)), make([]error, len(requested))
+	for i, name := range requested {
+		names[i], errs[i] = cmp.Or(name, d.cfg.Default), errDatabaseNotAvailable()
 	}
 	if !d.cfg.AutoDiscover {
-		if name != d.cfg.Default {
-			return "", nil, errDatabaseNotAvailable()
+		for i, name := range names {
+			if name == d.cfg.Default {
+				eligible, errs[i] = []string{name}, nil
+			}
 		}
-		return name, []string{name}, nil
+		return names, eligible, errs
 	}
 	for _, refresh := range []bool{false, true} {
 		infos, err := d.List(ctx, refresh)
 		if err != nil {
-			return "", nil, err
+			for i := range errs {
+				if errs[i] != nil { // a name that the first listing had stays authorized
+					errs[i] = err
+				}
+			}
+			return names, nil, errs
 		}
 		eligible = make([]string, 0, len(infos))
 		for _, in := range infos {
 			eligible = append(eligible, *in.Name)
 		}
-		if slices.Contains(eligible, name) {
-			return name, eligible, nil
+		missing := false
+		for i, name := range names {
+			errs[i] = nil
+			if !slices.Contains(eligible, name) {
+				errs[i], missing = errDatabaseNotAvailable(), true
+			}
+		}
+		if !missing {
+			break
 		}
 	}
-	return "", eligible, errDatabaseNotAvailable()
+	return names, eligible, errs
 }
 
 // errDatabaseNotAvailable never carries the requested name: it may be a connection string.

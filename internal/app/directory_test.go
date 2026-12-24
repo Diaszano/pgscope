@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -525,5 +526,85 @@ func TestAuthorizeRepeatedMissesDiscoverAtMostTwice(t *testing.T) {
 	}
 	if d.calls.Load() > 2 {
 		t.Fatalf("calls = %d, want at most 2", d.calls.Load())
+	}
+}
+
+func TestAuthorizeAllWithDiscovery(t *testing.T) {
+	d := &discoverer{fn: fixed("app", "main")}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	got, eligible, errs := dir.AuthorizeAll(t.Context(), []string{"", "app", "missing"})
+	if !slices.Equal(got, []string{"main", "app", "missing"}) || !slices.Equal(eligible, []string{"app", "main"}) {
+		t.Fatalf("names = %q, eligible = %q", got, eligible)
+	}
+	if len(errs) != 3 || errs[0] != nil || errs[1] != nil {
+		t.Fatalf("errs = %v", errs)
+	}
+	notAllowed(t, errs[2])
+	if d.calls.Load() > 2 {
+		t.Fatalf("calls = %d, want at most 2", d.calls.Load())
+	}
+}
+
+func TestAuthorizeAllDiscoversAtMostTwice(t *testing.T) {
+	d := &discoverer{fn: fixed("main")}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	requested := make([]string, 100)
+	for i := range requested {
+		requested[i] = fmt.Sprintf("missing%d", i)
+	}
+	_, _, errs := dir.AuthorizeAll(t.Context(), requested)
+	if len(errs) != len(requested) {
+		t.Fatalf("got %d errors", len(errs))
+	}
+	for _, err := range errs {
+		notAllowed(t, err)
+	}
+	if d.calls.Load() > 2 {
+		t.Fatalf("calls = %d, want at most 2", d.calls.Load())
+	}
+}
+
+func TestAuthorizeAllWhenDiscoveryFails(t *testing.T) {
+	d := &discoverer{fn: func(context.Context) ([]string, error) { return nil, errors.New("password=s3cret") }}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	_, eligible, errs := dir.AuthorizeAll(t.Context(), []string{"", "app"})
+	if len(errs) != 2 || eligible != nil {
+		t.Fatalf("eligible = %q, errs = %v", eligible, errs)
+	}
+	for _, err := range errs {
+		wantFault(t, err, "DATABASE_UNAVAILABLE", "Database discovery is unavailable")
+	}
+	if d.calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", d.calls.Load())
+	}
+}
+
+func TestAuthorizeAllKeepsTheFoundNamesWhenTheRefreshFails(t *testing.T) {
+	found := []string{"app", "main"}
+	d := &discoverer{fn: func(context.Context) ([]string, error) { return found, nil }}
+	dir := newDir(app.DirectoryConfig{Default: "main", TTL: time.Minute}, d, newClock().Now)
+	if _, err := dir.List(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	found = []string{"app"} // without the default, the refresh is an error
+	_, _, errs := dir.AuthorizeAll(t.Context(), []string{"app", "missing"})
+	if errs[0] != nil || errs[1] == nil {
+		t.Fatalf("errs = %v", errs)
+	}
+}
+
+func TestAuthorizeAllWithoutDiscovery(t *testing.T) {
+	d := &discoverer{fn: fixed("other")}
+	dir := app.NewDirectory(app.DirectoryConfig{Default: "main"}, d, newClock().Now)
+	got, eligible, errs := dir.AuthorizeAll(t.Context(), []string{"", "other", "main"})
+	if !slices.Equal(got, []string{"main", "other", "main"}) || !slices.Equal(eligible, []string{"main"}) {
+		t.Fatalf("names = %q, eligible = %q", got, eligible)
+	}
+	if errs[0] != nil || errs[2] != nil {
+		t.Fatalf("errs = %v", errs)
+	}
+	notAllowed(t, errs[1])
+	if d.calls.Load() != 0 {
+		t.Fatalf("Discover called %d times", d.calls.Load())
 	}
 }

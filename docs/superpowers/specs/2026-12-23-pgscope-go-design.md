@@ -130,6 +130,7 @@ As ferramentas ganham o argumento opcional `databases`, uma lista de nomes, ao l
 
 - Sem nenhum dos dois, vale o banco padrão.
 - Os dois juntos, lista vazia ou nome vazio dão `INVALID_ARGUMENT`. Nomes repetidos contam uma vez.
+- `databases` aceita até 100 nomes, contando os repetidos. Mais que isso dá `INVALID_ARGUMENT` para a chamada inteira.
 - Sem `DATABASE_AUTO_DISCOVER=true`, só o banco de `DATABASE_URI` é aceito.
 
 | Ferramenta | Vários bancos |
@@ -171,6 +172,8 @@ Toda ferramenta que recebe banco responde com o mesmo envelope, com um ou vário
   - `execute_sql`: `rows`, `returned_rows`, `truncated`, `limit_reached` e `execution_time_ms`. Comando sem linhas devolve `rows` vazio e `command`, como `UPDATE 3`.
 
 Extensão ausente (`pg_stat_statements` ou `hypopg`) é erro daquele banco: `ok: false`, código novo `EXTENSION_NOT_INSTALLED`, `retryable: false` e o comando de instalação na mensagem. Hoje ela volta como sucesso. **[Proposta]**
+
+Objeto que não existe, ou que o usuário do banco não pode ver, também é erro daquele banco: código novo `OBJECT_NOT_FOUND`, `retryable: false`.
 
 Valores em JSON: inteiros, booleanos e `float` finito como número ou booleano; `numeric` como texto, para não perder precisão; `NaN` e infinito como `null`; datas em ISO 8601; `bytea` em hexadecimal; `json` e arrays como JSON; outros tipos como o texto do PostgreSQL. Colunas de mesmo nome ganham sufixo: `id`, `id_2`.
 
@@ -216,6 +219,7 @@ Prazos **[Proposta]**:
 - No modo `restricted`, o limite de 30 s por comando continua valendo.
 - O prazo do banco começa quando ele recebe a vaga.
 - A espera por uma vaga ocupada por **outra** chamada tem limite próprio de 30 s. Esperar uma conexão do pool já aberto tem outro limite de 30 s, e abrir o pool, um de 10 s: no pior caso, o erro chega depois de cerca de 70 s. A espera pelos bancos da mesma chamada não conta.
+- Esse limite de cerca de 70 s é por banco e não inclui a descoberta, que pode somar até 10 s cada vez que roda. Uma chamada com muitos bancos não tem limite total, e o cliente pode cancelá-la.
 - Cada `SELECT` limitado usa uma vaga de `DATABASE_QUERY_MAX_CONCURRENCY`, por banco.
 
 Uma sessão nunca é usada por duas goroutines ao mesmo tempo.
@@ -286,6 +290,12 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 10. `hypopg_hide_index` e `hypopg_unhide_index` são recusadas: o índice escondido continua assim depois de `ROLLBACK`, `DISCARD ALL` e `hypopg_reset`, e muda os planos de outros clientes na mesma conexão.
 11. `json_populate_record`, `jsonb_populate_record`, `json_populate_recordset`, `jsonb_populate_recordset` e `jsonb_populate_record_valid` são recusadas: levam um valor do cliente até o `CHECK` de uma coluna cujo tipo é um domínio.
 12. Números em `json` e `jsonb` mantêm todos os dígitos, sem passar por `float64`: `12345678901234567890` não é arredondado e `1e400` não dá erro.
+13. Restrições vêm de `pg_catalog.pg_constraint`: um usuário só com `SELECT` também as vê. `NOT NULL` não aparece como restrição, porque `is_nullable` já diz isso, `EXCLUDE` passa a aparecer (sem coluna, se usar só expressões), e `CHECK` traz suas colunas. Uma tabela ou view é visível quando o usuário tem qualquer privilégio nela, e então é descrita por completo, inclusive com as colunas que ele não pode ler. Views materializadas mostram suas colunas.
+14. Só nomes que começam com `pg_`, com o sublinhado, são `System Schema`.
+15. `get_object_details` de objeto que não existe, ou que o usuário não pode ver, dá `OBJECT_NOT_FOUND`. O Python respondia com listas vazias ou `{}`.
+16. Índices saem em ordem de nome.
+17. `database` vazio dá `INVALID_ARGUMENT`.
+18. Argumentos inválidos recebem uma mensagem fixa, sem repetir o valor. O padrão `table` de `object_type` não aparece no schema de entrada, embora valha como no Python.
 
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 
@@ -296,7 +306,7 @@ Cada etapa é um ou mais PRs em `main-go`, com testes e utilizável sozinha.
 1. **Esqueleto:** remove o Python, cria módulo, CI, configuração, transportes, autenticação HTTP e `list_databases`.
 2. **Conexões e validação de SQL:** pools, descoberta, sessões, política de acesso e o corpus de segurança.
 3. **Execução em vários bancos e catálogo:** `list_schemas`, `list_objects`, `get_object_details`, recursos, autocompletar.
-4. **`execute_sql`:** limites, paginação, `fetch_query_page` e confirmação.
+4. **`execute_sql`:** limites, paginação, `fetch_query_page` e confirmação. O limite de tamanho da resposta também precisa cobrir as ferramentas de catálogo e agir enquanto os resultados são reunidos, não só no fim: o resultado de cada banco fica na memória até o último terminar (medido: 924 MB para 20 bancos com 20.000 views cada).
 5. **Saúde, consultas caras e `explain_query`:** inclui HypoPG e a troca de parâmetros por valores, com o caminho próprio do PostgreSQL 15.
 6. **Análise de índices:** as duas ferramentas e os prompts.
 7. **Distribuição e troca:** binários, imagem, Homebrew, README nos dois idiomas, guia de migração e a troca da seção 4.

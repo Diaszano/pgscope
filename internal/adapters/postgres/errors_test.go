@@ -197,7 +197,7 @@ func unexpectedSession(t *testing.T) func(context.Context, app.Session) error {
 func TestSilentServerIsUnavailable(t *testing.T) {
 	testPool(t, silentServer, func(t *testing.T, p *pool, log *strings.Builder) {
 		start := time.Now()
-		wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), errUnavailable())
+		wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), app.ErrDatabaseUnavailable())
 		if d := time.Since(start); d != 10*time.Second {
 			t.Errorf("took %v", d)
 		}
@@ -218,7 +218,7 @@ func TestSilentServerIsUnavailableForTheCallersInLine(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 6 {
 			wg.Go(func() {
-				wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), errUnavailable())
+				wantFault(t, p.WithSession(t.Context(), app.SessionOptions{}, unexpectedSession(t)), app.ErrDatabaseUnavailable())
 			})
 		}
 		wg.Wait()

@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Diaszano/pgscope/internal/app"
-	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
 const (
@@ -175,10 +174,10 @@ func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case wait.Err() != nil && (full || p.lent.Load() != lentBefore): // a silent server lends nothing
-		return nil, fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
+		return nil, app.ErrPoolCapacity()
 	}
 	logFailure(p.logger, err, "operation", "acquire", "database", p.database)
-	return nil, errUnavailable()
+	return nil, app.ErrDatabaseUnavailable()
 }
 
 type session struct{ conn *pgxpool.Conn }
@@ -197,7 +196,7 @@ func (s session) Query(ctx context.Context, sql string, args ...any) (app.Result
 	for rows.Next() {
 		values, err := rows.Values()
 		if err != nil && ctx.Err() == nil && !s.conn.Conn().IsClosed() {
-			return app.Result{}, errSQL("The result has a value that cannot be read.")
+			return app.Result{}, errUnreadable
 		}
 		if err != nil {
 			return app.Result{}, publicError(ctx, err)

@@ -76,7 +76,7 @@ func newLogger() (*slog.Logger, *syncBuffer) {
 func connect(t *testing.T, lister DatabaseLister, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, *syncBuffer, error) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", lister, logger), opts)
+	client, err := connectTo(t, New("1.2.3", lister, nil, logger), opts)
 	return client, logs, err
 }
 
@@ -161,23 +161,6 @@ func assertInternalError(t *testing.T, res *mcp.CallToolResult) {
 
 func TestListDatabasesTool(t *testing.T) {
 	client, _ := mustConnect(t, &stubLister{})
-	list, err := client.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Tools) != 1 {
-		t.Fatalf("got %d tools, want 1", len(list.Tools))
-	}
-	tool := list.Tools[0]
-	const description = "List the databases this server can use, with the default, connection state and whether the catalog is stale. " +
-		"Never opens connections. Pass refresh=true to re-query the catalog."
-	if tool.Name != "list_databases" || tool.Description != description {
-		t.Errorf("name = %q, description = %q", tool.Name, tool.Description)
-	}
-	if tool.Annotations == nil || tool.Annotations.Title != "List Databases" || !tool.Annotations.ReadOnlyHint {
-		t.Errorf("annotations = %+v", tool.Annotations)
-	}
-
 	res := callListDatabases(t, client, nil)
 	const want = `{"databases":[{"name":"app","is_default":true,"connection_state":"not_connected","catalog_stale":false}]}`
 	if res.IsError {
@@ -245,6 +228,7 @@ type logRecord struct {
 	Code      string `json:"code"`
 	Status    int    `json:"status"`
 	Reason    string `json:"reason"`
+	Database  string `json:"database"`
 }
 
 func onlyRecord(t *testing.T, logs *syncBuffer) logRecord {
@@ -357,7 +341,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logger, logs := newLogger()
-			s := New("1.2.3", &stubLister{}, logger)
+			s := New("1.2.3", &stubLister{}, nil, logger)
 			c.add(s)
 			client, err := connectTo(t, s, nil)
 			if err != nil {
@@ -380,7 +364,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 
 func TestReturnedFaultKeepsItsCode(t *testing.T) {
 	logger, logs := newLogger()
-	s := New("1.2.3", &stubLister{}, logger)
+	s := New("1.2.3", &stubLister{}, nil, logger)
 	throwaway(s, nil, struct{}{}, error(fault.New("QUERY_TIMEOUT", "m", true)))
 	client, err := connectTo(t, s, nil)
 	if err != nil {
@@ -397,20 +381,25 @@ func TestReturnedFaultKeepsItsCode(t *testing.T) {
 	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "throwaway", ErrorType: "*fault.Error", Code: "QUERY_TIMEOUT"})
 }
 
+// assertRejected checks the answer to arguments that do not match the schema and hold "s3cret".
+func assertRejected(t *testing.T, res *mcp.CallToolResult, logs *syncBuffer, tool string) {
+	t.Helper()
+	const message = "The arguments do not match the input schema of this tool."
+	if !res.IsError || text(t, res) != "Error: "+message {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+	assertJSON(t, toJSON(t, res.StructuredContent), `{"error":{"code":"INVALID_ARGUMENT","message":"`+message+`","retryable":false}}`)
+	if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
+		t.Errorf("the argument leaked: result %s, logs %s", toJSON(t, res), logs)
+	}
+	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: tool, ErrorType: "*fault.Error", Code: "INVALID_ARGUMENT"})
+}
+
 func TestInvalidArgument(t *testing.T) {
 	lister := &stubLister{}
 	client, logs := mustConnect(t, lister)
 	res := callListDatabases(t, client, map[string]any{"refresh": "s3cret"})
-	message, ok := strings.CutPrefix(text(t, res), "Error: ")
-	if !res.IsError || !ok || !strings.Contains(message, "refresh") || !strings.Contains(message, "boolean") {
-		t.Errorf("result does not explain the mistake: %s", toJSON(t, res))
-	}
-	assertJSON(t, toJSON(t, res.StructuredContent),
-		`{"error":{"code":"INVALID_ARGUMENT","message":`+toJSON(t, message)+`,"retryable":false}}`)
-	if strings.Contains(logs.String(), "s3cret") {
-		t.Errorf("the argument was logged: %s", logs)
-	}
-	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "list_databases", ErrorType: "*fault.Error", Code: "INVALID_ARGUMENT"})
+	assertRejected(t, res, logs, "list_databases")
 	if n := len(lister.recorded()); n != 0 {
 		t.Errorf("List was called %d times", n)
 	}
