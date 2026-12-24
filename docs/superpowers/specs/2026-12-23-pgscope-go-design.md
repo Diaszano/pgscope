@@ -232,6 +232,7 @@ As regras do Python valem todas. As mais importantes, com os erros que a auditor
 6. **Erros públicos.** Texto do driver, URI e senha nunca chegam ao cliente. Só código, mensagem fixa e SQLSTATE.
 7. **HTTP.** Fora de `localhost`, exige token, hosts e origens, com as mesmas variáveis e respostas (401, 421, 403). A comparação do token leva tempo constante. O SDK responde 403 para host inválido, então a verificação de host é do pgscope.
 8. **Cursores** continuam ligados à credencial e guardados em memória, com uso único.
+9. **Funções que executam texto como SQL** (`ts_stat`, `ts_rewrite` e parentes) ficam fora da lista: o PostgreSQL executaria o texto sem passar pela política. Operadores implícitos (`BETWEEN`, `JOIN USING`) e a forma `t.funcao` passam pela verificação do catálogo.
 
 O parser é da versão 18, e os servidores vão da 15 à 18. Sintaxe que só um lado conhece resulta em recusa ou erro do servidor, nunca em aceitação sem validação.
 
@@ -266,6 +267,21 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 3. **Comparação com o Python:** um conjunto de testes roda o mesmo pedido no binário Go e na imagem publicada do Python 0.12.2, contra o mesmo banco. Compara a decisão de aceitar ou recusar SQL, o relatório de saúde, a lista de bancos e as recomendações de índices. Diferença intencional precisa estar em uma lista, com motivo. Esses testes saem na troca.
 4. **Segurança:** os ataques da auditoria viram testes que confirmam que a tabela alvo continua existindo. Fuzzing nativo do Go cobre a substituição de parâmetros e a política de acesso.
 5. **Concorrência:** tudo roda com `-race`. Casos: um banco fora do ar, um lento, cancelamento no meio, mais bancos que pools, e nenhuma goroutine ou conexão sobrando.
+
+### Diferenças intencionais em relação ao Python
+
+1. `ts_stat('SELECT ...')`, `ts_rewrite(q, 'SELECT ...')`, `pg_input_is_valid` e `pg_input_error_info` com domínio de `public`, e os casos parecidos, são recusados.
+2. Qualquer operador de `public` que não venha de extensão permitida é recusado, mesmo que use uma função de `pg_catalog`.
+3. SQL com byte zero é recusado.
+4. Pools cheios: espera até 30 s antes do erro.
+5. `SQL_ERROR` traz só o SQLSTATE, sem o nome da classe do driver. Erros das classes 38, 39, 2F e HV viram `SQL_ERROR`, e não `DATABASE_UNAVAILABLE`.
+6. Cancelar quem abriu o pool não faz os outros abrirem de novo.
+7. Opção de `EXPLAIN` fora de `format verbose costs settings generic_plan buffers summary memory` é recusada.
+8. Método de `TABLESAMPLE` fora de `system bernoulli system_rows system_time` é recusado.
+9. `hypopg_create_index` com texto vazio, ou dentro do texto de outro índice, é recusado.
+10. `hypopg_hide_index` e `hypopg_unhide_index` são recusadas: o índice escondido continua assim depois de `ROLLBACK`, `DISCARD ALL` e `hypopg_reset`, e muda os planos de outros clientes na mesma conexão.
+11. `json_populate_record`, `jsonb_populate_record`, `json_populate_recordset`, `jsonb_populate_recordset` e `jsonb_populate_record_valid` são recusadas: levam um valor do cliente até o `CHECK` de uma coluna cujo tipo é um domínio.
+12. Números em `json` e `jsonb` mantêm todos os dígitos, sem passar por `float64`: `12345678901234567890` não é arredondado e `1e400` não dá erro.
 
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 

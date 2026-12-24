@@ -309,6 +309,26 @@ func TestStartsWithDatabaseDown(t *testing.T) {
 	}
 }
 
+func TestRefusedConnectionIsLoggedWithoutThePassword(t *testing.T) {
+	t.Parallel()
+	const password = "s3cret-password"
+	p := startServer(t, discoveryEnv(fmt.Sprintf("postgresql://someone:%s@%s/appdb?sslmode=disable", password, freeAddr(t))))
+	callListDatabases(t, p.connect(t))
+	if logs := p.stderr.String(); !strings.Contains(logs, "reason=refused") || strings.Contains(logs, password) {
+		t.Errorf("stderr must give the reason without the password:\n%s", logs)
+	}
+}
+
+// Listing databases must not open a pool: only discovery connects, and it closes its connection.
+func TestListDatabasesOpensNoPool(t *testing.T) {
+	s := startPostgres(t)
+	p := startServer(t, allowedEnv(s))
+	session := p.connect(t)
+	assertAllowedDatabases(t, session)
+	assertAllowedDatabases(t, session)
+	waitNoMCPConnections(t, s)
+}
+
 // Without discovery the database is not contacted, so its state does not matter.
 func TestServesWithoutDiscovery(t *testing.T) {
 	db := newFakeDatabase(t)

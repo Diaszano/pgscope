@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -36,6 +37,8 @@ const (
 
 	// shutdownGrace is how long pending requests may take to finish after a signal.
 	shutdownGrace = time.Second
+	// poolsCloseLimit is how long sessions in progress may take to end once the transport is closed.
+	poolsCloseLimit = 300 * time.Millisecond
 	// shutdownLimit ends the process whatever run is doing. It leaves shutdownGrace time to work.
 	shutdownLimit     = shutdownGrace + 500*time.Millisecond
 	readHeaderTimeout = 10 * time.Second
@@ -142,7 +145,20 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		}
 	}
 
-	server := mcpserver.New(resolveVersion(), directory, logger)
+	opts := postgres.PoolOptions{
+		MaxConns: int32(min(cfg.PoolMaxSize, math.MaxInt32)), //nolint:gosec // clamped
+		Idle:     cfg.PoolIdle,
+	}
+	pools := app.NewPools(app.PoolsConfig{MaxPools: cfg.MaxPools, Idle: cfg.PoolIdle}, directory,
+		postgres.NewConnector(conn, opts, logger), time.Now)
+	defer func() {
+		// Within shutdownLimit: shutdownGrace for the transport, then this.
+		ctx, cancel := context.WithTimeout(context.Background(), poolsCloseLimit)
+		defer cancel()
+		pools.Close(ctx)
+	}()
+
+	server := mcpserver.New(resolveVersion(), pools, logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)
 	}
