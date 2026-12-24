@@ -17,10 +17,6 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
-func errQueryTimeout() *fault.Error {
-	return fault.New("QUERY_TIMEOUT", "The query exceeded its time limit.", true)
-}
-
 func errSQL(message string) *fault.Error { return fault.New("SQL_ERROR", message, false) }
 
 var errUnreadable = errSQL("The result has a value that cannot be read.")
@@ -34,7 +30,7 @@ func connectError(ctx context.Context) error {
 }
 
 // publicError replaces an error of the driver, whose text may carry secrets or SQL. The session deadline
-// has errQueryTimeout as its cause, which tells it from the end of the caller's context.
+// has app.ErrQueryTimeout as its cause, which tells it from the end of the caller's context.
 func publicError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		if timeout, ok := errors.AsType[*fault.Error](context.Cause(ctx)); ok {
@@ -47,7 +43,7 @@ func publicError(ctx context.Context, err error) error {
 	case !ok:
 		return app.ErrDatabaseUnavailable()
 	case failure.Code == "57014": // query_canceled, which statement_timeout also gives
-		return errQueryTimeout()
+		return app.ErrQueryTimeout()
 	case failure.Code == "08P01": // protocol_violation, for example a $1 without its argument
 	case slices.ContainsFunc([]string{"08", "28", "40", "53", "55", "57", "58"}, func(class string) bool { return strings.HasPrefix(failure.Code, class) }):
 		return app.ErrDatabaseUnavailable()

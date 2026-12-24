@@ -24,14 +24,15 @@ type namedSession struct {
 }
 
 type recordedPool struct {
-	r    *recorder
-	name string
+	app.Pool // only WithSession and Close are used
+	r        *recorder
+	name     string
 }
 
 func (*recorder) Discover(context.Context) ([]string, error) { return []string{"main", "other"}, nil }
 
 func (r *recorder) Open(_ context.Context, name string) (app.Pool, error) {
-	return recordedPool{r, name}, nil
+	return recordedPool{r: r, name: name}, nil
 }
 
 func (p recordedPool) WithSession(ctx context.Context, o app.SessionOptions, fn func(context.Context, app.Session) error) error {

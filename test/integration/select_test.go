@@ -155,3 +155,43 @@ func TestSelectValues(t *testing.T) {
 		}
 	}
 }
+
+// The cursor takes one statement, so a second one never runs, outside the read-only transaction or in it.
+func TestSelectRefusesTwoStatements(t *testing.T) {
+	s := startPostgres(t)
+	pool := openPool(t, s, newDatabase(t, s, ""))
+	for _, sql := range []string{"SELECT 1; COMMIT", "SELECT 1; SELECT 2", "SELECT 1; COMMIT; DROP SCHEMA public CASCADE"} {
+		_, err := selectPage(t, pool, sql, nil, app.Bounds{Rows: 10, Bytes: unlimited})
+		if err == nil || err.Error() != "SQL_ERROR: The database rejected the statement (SQLSTATE 42601)." {
+			t.Errorf("%s: got %v", sql, err)
+		}
+	}
+	wantValue(t, pool, app.SessionOptions{}, "SELECT count(*) FROM pg_namespace WHERE nspname = 'public'", int64(1))
+}
+
+func TestReadRunsWhatACursorCannot(t *testing.T) {
+	s := startPostgres(t)
+	pool := openPool(t, s, newDatabase(t, s, ""))
+	read := func(sql string, b app.Bounds) (page app.Page, err error) {
+		err = pool.WithSession(t.Context(), app.SessionOptions{ReadOnly: true, Timeout: 10 * time.Second}, func(ctx context.Context, s app.Session) error {
+			page, err = s.Read(ctx, sql, b)
+			return err
+		})
+		return page, err
+	}
+	page, err := read("SHOW standard_conforming_strings", app.Bounds{Bytes: unlimited})
+	if err != nil || joined(page.Rows) != `{"standard_conforming_strings":"on"}` {
+		t.Errorf("got %s, %v", joined(page.Rows), err)
+	}
+	page, err = read("EXPLAIN (FORMAT JSON) SELECT 1", app.Bounds{Bytes: unlimited})
+	if err != nil || !strings.HasPrefix(joined(page.Rows), `{"QUERY PLAN":[{"Plan":`) {
+		t.Errorf("got %s, %v", joined(page.Rows), err)
+	}
+	page, err = read("EXPLAIN SELECT * FROM generate_series(1, 10) a, generate_series(1, 10) b WHERE a = b", app.Bounds{Bytes: 200})
+	if err != nil || len(page.Rows) == 0 || page.Limit != "max_result_bytes" {
+		t.Errorf("got %s, %q, %v", joined(page.Rows), page.Limit, err)
+	}
+	if _, err := read("SHOW work_mem; COMMIT", app.Bounds{Bytes: unlimited}); err == nil || err.Error() != "SQL_ERROR: The database rejected the statement (SQLSTATE 42601)." {
+		t.Errorf("got %v", err)
+	}
+}

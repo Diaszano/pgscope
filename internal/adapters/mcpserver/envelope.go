@@ -3,8 +3,10 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Diaszano/pgscope/internal/app"
@@ -61,38 +63,72 @@ func databaseAttrs[T any](o app.Outcome[T]) []any {
 // addDatabaseTool registers a tool that answers with the envelope. convert turns app data into its wire form.
 func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error), convert func(A) T) {
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, envelope[T], error) {
-		outcomes, err := handler(ctx, in)
-		if err != nil {
-			return nil, envelope[T]{}, err
-		}
-		out := envelope[T]{Results: make([]databaseResult[T], len(outcomes))}
-		failed := 0
-		for i, o := range outcomes {
-			r := &out.Results[i]
-			if o.Database != "" {
-				r.Database = &o.Database
-			}
-			if o.Err != nil {
-				failed++
-				detail := detailOf(reportFailure(ctx, o.Err, tool.Name, t.logger, databaseAttrs(o)...))
-				r.Error = &detail
-				continue
-			}
-			data := convert(o.Data)
-			r.OK, r.Data = true, &data
-		}
-		if failed < len(outcomes) {
-			return nil, out, nil
+		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
+		if err != nil || !failed {
+			return nil, out, err
 		}
 		// The SDK drops the typed output of an error result.
-		raw, err := json.Marshal(out)
-		if err != nil {
-			return nil, envelope[T]{}, err
-		}
-		return &mcp.CallToolResult{
-			IsError:           true,
-			Content:           []mcp.Content{&mcp.TextContent{Text: string(raw)}},
-			StructuredContent: json.RawMessage(raw),
-		}, envelope[T]{}, nil
+		res, err := rawResult(out, true)
+		return res, envelope[T]{}, err
 	})
+}
+
+// addRawDatabaseTool is addDatabaseTool for data that the SDK must not decode: the check of the output
+// would decode each object into a map, which loses the order of its keys.
+func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error), convert func(A) T) {
+	schema, err := jsonschema.For[envelope[T]](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[json.RawMessage](): {Type: "object"}, // the rows of a query
+	}})
+	if err != nil {
+		panic(err) // a mistake in the types of the tool
+	}
+	tool.OutputSchema = schema
+	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, any, error) {
+		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
+		if err != nil {
+			return nil, nil, err
+		}
+		res, err := rawResult(out, failed)
+		return res, nil, err
+	})
+}
+
+// answer runs handler and builds the envelope. failed reports whether every database failed.
+func answer[In, A, T any](ctx context.Context, t toolSet, name string, in In, handler func(context.Context, In) ([]app.Outcome[A], error),
+	convert func(A) T,
+) (out envelope[T], failed bool, err error) {
+	outcomes, err := handler(ctx, in)
+	if err != nil {
+		return envelope[T]{}, false, err
+	}
+	out.Results = make([]databaseResult[T], len(outcomes))
+	failures := 0
+	for i, o := range outcomes {
+		r := &out.Results[i]
+		if o.Database != "" {
+			r.Database = &o.Database
+		}
+		if o.Err != nil {
+			failures++
+			detail := detailOf(reportFailure(ctx, o.Err, name, t.logger, databaseAttrs(o)...))
+			r.Error = &detail
+			continue
+		}
+		data := convert(o.Data)
+		r.OK, r.Data = true, &data
+	}
+	return out, failures == len(outcomes), nil
+}
+
+// rawResult carries the JSON of out twice, as structured content and as text, as the SDK does.
+func rawResult(out any, isError bool) (*mcp.CallToolResult, error) {
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return &mcp.CallToolResult{
+		IsError:           isError,
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(raw)}},
+		StructuredContent: json.RawMessage(raw),
+	}, nil
 }

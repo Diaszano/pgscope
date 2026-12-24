@@ -78,6 +78,11 @@ func (p *Pools) WithSession(ctx context.Context, database string, o SessionOptio
 }
 
 func (p *Pools) withSession(ctx context.Context, c *call, database string, o SessionOptions, fn func(context.Context, Session) error) error {
+	return p.withPool(ctx, c, database, func(pool Pool) error { return pool.WithSession(ctx, o, fn) })
+}
+
+// withPool runs fn with the open pool of the database, which stays open until fn returns.
+func (p *Pools) withPool(ctx context.Context, c *call, database string, fn func(Pool) error) error {
 	p.mu.Lock()
 	closed := p.closed
 	p.mu.Unlock()
@@ -101,7 +106,7 @@ func (p *Pools) withSession(ctx context.Context, c *call, database string, o Ses
 		return err
 	}
 	defer p.release(c, e)
-	return e.pool.WithSession(ctx, o, fn)
+	return fn(e.pool)
 }
 
 // List returns the eligible databases with the state of their pools. It never opens one.

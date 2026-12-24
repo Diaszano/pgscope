@@ -87,19 +87,27 @@ func wantCode(t *testing.T, err error, code string) {
 	}
 }
 
-func wantRows(t *testing.T, r *app.Reader, sql string, want ...any) {
+// newExecutor runs SQL in the database of the URI in restricted mode, without guardrails.
+func newExecutor(t *testing.T, s *testServer, dbname string) *app.Executor {
 	t.Helper()
-	got, err := r.Query(t.Context(), "", sql)
+	return app.NewExecutor(newPools(t, s, dbname), app.ExecutorConfig{Restricted: true, MaxResultBytes: 1 << 20, MaxConcurrency: 4},
+		sqlparse.Inspect, sqlparse.CheckScript)
+}
+
+// executeOne runs sql in the default database and returns its result.
+func executeOne(ctx context.Context, e *app.Executor, sql string) (app.Execution, error) {
+	got, err := e.Execute(ctx, app.ExecuteRequest{SQL: sql})
 	if err != nil {
-		t.Errorf("%s: %v", sql, err)
-		return
+		return app.Execution{}, err
 	}
-	var values []any
-	for _, row := range got.Rows {
-		values = append(values, row...)
-	}
-	if !reflect.DeepEqual(values, want) {
-		t.Errorf("%s = %#v, want %#v", sql, values, want)
+	return got[0].Data, got[0].Err
+}
+
+func wantRows(t *testing.T, e *app.Executor, sql, want string) {
+	t.Helper()
+	got, err := executeOne(t.Context(), e, sql)
+	if err != nil || joined(got.Rows) != want {
+		t.Errorf("%s = %s, %v, want %s", sql, joined(got.Rows), err, want)
 	}
 }
 
@@ -114,8 +122,8 @@ func probeLocks(t *testing.T, observer *pgx.Conn) (n int) {
 }
 
 // attack runs sql with no check, as the administrator, and fails unless it reaches the code that takes the lock.
-// Then it expects the Reader to refuse the same text without running it.
-func attack(t *testing.T, s *testServer, dbname string, r *app.Reader, sql string) {
+// Then it expects the Executor to refuse the same text without running it.
+func attack(t *testing.T, s *testServer, dbname string, e *app.Executor, sql string) {
 	t.Helper()
 	admin, observer := adminConn(t, s, dbname), adminConn(t, s, dbname)
 	execute(t, admin, "BEGIN READ ONLY; SET LOCAL search_path = pg_catalog, public, pg_temp")
@@ -135,7 +143,7 @@ func attack(t *testing.T, s *testServer, dbname string, r *app.Reader, sql strin
 	defer execute(t, observer, "SELECT pg_advisory_unlock_all()")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	result, err := r.Query(ctx, "", sql)
+	result, err := executeOne(ctx, e, sql)
 	wantCode(t, err, "SQL_VALIDATION_FAILED")
 	if result.Rows != nil || ctx.Err() != nil {
 		t.Error("the refused query ran")
@@ -173,10 +181,10 @@ INSERT INTO public.td VALUES (1);
 SELECT pg_advisory_unlock_all();
 GRANT SELECT ON public.probe, public.td TO ` + mcpRole
 
-func TestReaderNeverRunsUntrustedCode(t *testing.T) {
+func TestExecutorNeverRunsUntrustedCode(t *testing.T) {
 	s := startPostgres(t)
 	dbname := newDatabase(t, s, probeObjects)
-	reader := app.NewReader(newPools(t, s, dbname), sqlparse.Inspect)
+	executor := newExecutor(t, s, dbname)
 	for _, sql := range []string{
 		"SELECT * FROM ts_stat('SELECT to_tsvector(pg_advisory_lock(6413403, 5)::text)')",
 		"SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery FROM (SELECT pg_advisory_lock(6413403, 5)) x')",
@@ -215,7 +223,7 @@ func TestReaderNeverRunsUntrustedCode(t *testing.T) {
 		"SELECT 6413403 <<<# 5",
 		"SELECT json_populate_record(t, '{\"d\":\"x\"}') FROM td t",
 	} {
-		t.Run(sql, func(t *testing.T) { attack(t, s, dbname, reader, sql) })
+		t.Run(sql, func(t *testing.T) { attack(t, s, dbname, executor, sql) })
 	}
 	t.Run("pg_input", func(t *testing.T) {
 		var version int
@@ -225,52 +233,53 @@ func TestReaderNeverRunsUntrustedCode(t *testing.T) {
 		if version < 160000 {
 			t.Skip("these functions are new in PostgreSQL 16")
 		}
-		attack(t, s, dbname, reader, "SELECT pg_input_is_valid('x', 'public.probe_domain')")
-		attack(t, s, dbname, reader, "SELECT * FROM pg_input_error_info('x', 'public.probe_domain')")
+		attack(t, s, dbname, executor, "SELECT pg_input_is_valid('x', 'public.probe_domain')")
+		attack(t, s, dbname, executor, "SELECT * FROM pg_input_error_info('x', 'public.probe_domain')")
 	})
 	t.Run("row function reached by a cast", func(t *testing.T) {
 		execute(t, adminConn(t, s, dbname), `
 			CREATE FUNCTION public.probe_cast(public.probe) RETURNS text LANGUAGE sql AS 'SELECT ''x''::text';
 			CREATE CAST (public.probe AS text) WITH FUNCTION public.probe_cast(public.probe) AS IMPLICIT`)
-		attack(t, s, dbname, reader, "SELECT x.probe_text FROM probe x")
+		attack(t, s, dbname, executor, "SELECT x.probe_text FROM probe x")
 	})
 }
 
-func TestReaderRunsOrdinaryQueries(t *testing.T) {
+func TestExecutorRunsOrdinaryQueries(t *testing.T) {
 	s := startPostgres(t)
-	reader := app.NewReader(newPools(t, s, newDatabase(t, s, probeObjects)), sqlparse.Inspect)
+	e := newExecutor(t, s, newDatabase(t, s, probeObjects))
 	// public.status(text) and the domain public.name cannot take a row; the public < belongs to citext, an allowed extension
-	wantRows(t, reader, "SELECT p.status, p.name, p.id < 2 AS small FROM probe p, unnest(ARRAY[1]) AS n", "ok", "a", true)
-	wantRows(t, reader, "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e", int32(1), "a", json.Number("1"))
-	wantRows(t, reader, "SELECT s.stddev, s.sha256, s.system FROM (SELECT 1 AS stddev, 2 AS sha256, 3 AS system) s", int32(1), int32(2), int32(3))
+	wantRows(t, e, "SELECT p.status, p.name, p.id < 2 AS small FROM probe p, unnest(ARRAY[1]) AS n", `{"status":"ok","name":"a","small":true}`)
+	wantRows(t, e, "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e", `{"id":1,"key":"a","value":1}`)
+	wantRows(t, e, "SELECT s.stddev, s.sha256, s.system FROM (SELECT 1 AS stddev, 2 AS sha256, 3 AS system) s", `{"stddev":1,"sha256":2,"system":3}`)
 	// an enum or a table may share the name of an allowed function
-	wantRows(t, reader, "SELECT rank() OVER (ORDER BY p.id), version() IS NOT NULL FROM probe p", int64(1), true)
-	wantRows(t, reader, "SELECT hypopg_create_index('CREATE INDEX ON probe (lower(name), id) WHERE id > 0') IS NOT NULL", true)
-	wantRows(t, reader, "SELECT similarity('same', 'same')", float32(1))
-	wantRows(t, reader, "SELECT id FROM public.probe", int32(1))
-	wantRows(t, reader, "SELECT id::pg_catalog.text FROM probe", "1")
-	wantRows(t, reader, "SELECT 'a'::varchar OPERATOR(pg_catalog.=) 'b'::varchar", false)
+	wantRows(t, e, "SELECT rank() OVER (ORDER BY p.id), version() IS NOT NULL FROM probe p", `{"rank":1,"?column?":true}`)
+	wantRows(t, e, "SELECT hypopg_create_index('CREATE INDEX ON probe (lower(name), id) WHERE id > 0') IS NOT NULL", `{"?column?":true}`)
+	wantRows(t, e, "SELECT similarity('same', 'same')", `{"similarity":1}`)
+	wantRows(t, e, "SELECT id FROM public.probe", `{"id":1}`)
+	wantRows(t, e, "SELECT id::pg_catalog.text FROM probe", `{"id":"1"}`)
+	wantRows(t, e, "SELECT 'a'::varchar OPERATOR(pg_catalog.=) 'b'::varchar", `{"?column?":false}`)
+	wantRows(t, e, "SHOW standard_conforming_strings", `{"standard_conforming_strings":"on"}`)
 }
 
-func TestReaderTrustsTheOperatorsOfAnAllowedExtension(t *testing.T) {
+func TestExecutorTrustsTheOperatorsOfAnAllowedExtension(t *testing.T) {
 	s := startPostgres(t)
-	reader := app.NewReader(newPools(t, s, newDatabase(t, s, "CREATE EXTENSION citext")), sqlparse.Inspect)
-	wantRows(t, reader, "SELECT x BETWEEN 1 AND 2 FROM (SELECT 1 AS x) t", true) // citext has <, <=, > and >= in public
+	e := newExecutor(t, s, newDatabase(t, s, "CREATE EXTENSION citext"))
+	wantRows(t, e, "SELECT x BETWEEN 1 AND 2 FROM (SELECT 1 AS x) t", `{"?column?":true}`) // citext has <, <=, > and >= in public
 }
 
-func TestReaderDoesNotTrustShadowedFunctions(t *testing.T) {
+func TestExecutorDoesNotTrustShadowedFunctions(t *testing.T) {
 	s := startPostgres(t)
 	dbname := newDatabase(t, s, probeObjects+`;
 		CREATE FUNCTION public.lower(character varying) RETURNS text LANGUAGE sql AS $$ SELECT public.probe_run(1)::text $$`)
-	reader := app.NewReader(newPools(t, s, dbname), sqlparse.Inspect)
+	e := newExecutor(t, s, dbname)
 	// PostgreSQL prefers the exact public overload despite pg_catalog coming first.
-	attack(t, s, dbname, reader, "SELECT lower('X'::varchar)")
-	wantRows(t, reader, "SELECT pg_catalog.lower('X'::varchar)", "x")
+	attack(t, s, dbname, e, "SELECT lower('X'::varchar)")
+	wantRows(t, e, "SELECT pg_catalog.lower('X'::varchar)", `{"lower":"x"}`)
 }
 
 // An allowed extension also has functions that are not in the list, and x.name may call them. No name is
 // written as a function here, and a NULL list would make PostgreSQL answer that nothing is wrong.
-func TestReaderRefusesUnlistedExtensionFunctionsReachedAsFields(t *testing.T) {
+func TestExecutorRefusesUnlistedExtensionFunctionsReachedAsFields(t *testing.T) {
 	s := startPostgres(t)
 	dbname := newDatabase(t, s, "CREATE EXTENSION pg_trgm")
 	admin := adminConn(t, s, dbname)
@@ -280,36 +289,47 @@ func TestReaderRefusesUnlistedExtensionFunctionsReachedAsFields(t *testing.T) {
 	if err := admin.QueryRow(t.Context(), "SELECT show_limit()").Scan(&limit); err != nil || limit != 0.7 {
 		t.Fatalf("the query must reach the function when nothing checks it: %v, %v", limit, err)
 	}
-	_, err := app.NewReader(newPools(t, s, dbname), sqlparse.Inspect).Query(t.Context(), "", sql)
+	_, err := executeOne(t.Context(), newExecutor(t, s, dbname), sql)
 	wantCode(t, err, "SQL_VALIDATION_FAILED")
 }
 
-func TestReaderErrorsAreFixedTexts(t *testing.T) {
+func TestExecutorErrorsAreFixedTexts(t *testing.T) {
 	s := startPostgres(t)
-	reader := app.NewReader(newPools(t, s, newDatabase(t, s, "")), sqlparse.Inspect)
+	dbname := newDatabase(t, s, "")
+	e := newExecutor(t, s, dbname)
 	for sql, message := range map[string]string{
 		"SELECT s3cret FROM s3cret": "The database rejected the statement (SQLSTATE 42P01).",
 		"SELECT $1":                 "The database rejected the statement (SQLSTATE 08P01).",
-		// deeper than encoding/json accepts
-		"SELECT (repeat('[', 10001) || repeat(']', 10001))::json": "The result has a value that cannot be read.",
 	} {
-		_, err := reader.Query(t.Context(), "", sql)
+		_, err := executeOne(t.Context(), e, sql)
 		want := fault.New("SQL_ERROR", message, false)
 		if !reflect.DeepEqual(err, error(want)) || errors.Unwrap(err) != nil || fmt.Sprintf("%+v", err) != want.Error() {
 			t.Errorf("%s: got %#v", sql, err)
 		}
 	}
+	// deeper than encoding/json accepts
+	_, err := run(t.Context(), openPool(t, s, dbname), app.SessionOptions{ReadOnly: true}, "SELECT (repeat('[', 10001) || repeat(']', 10001))::json")
+	if want := fault.New("SQL_ERROR", "The result has a value that cannot be read.", false); !reflect.DeepEqual(err, error(want)) {
+		t.Errorf("got %#v", err)
+	}
 }
 
-func TestReaderKeepsTheDigitsOfJSONNumbers(t *testing.T) {
+func TestQueryKeepsTheDigitsOfJSONNumbers(t *testing.T) {
 	s := startPostgres(t)
-	reader := app.NewReader(newPools(t, s, newDatabase(t, s, "")), sqlparse.Inspect)
+	pool := openPool(t, s, newDatabase(t, s, ""))
 	const long = "12345678901234567890"
-	for _, name := range []string{"json", "jsonb"} {
-		wantRows(t, reader, fmt.Sprintf(`SELECT '%s'::%s, '{"a": [%s, "x", null]}'::%s, NULL::%s`, long, name, long, name, name),
-			json.Number(long), map[string]any{"a": []any{json.Number(long), "x", nil}}, nil)
-		wantRows(t, reader, fmt.Sprintf("SELECT ARRAY['%s'::%s, NULL]", long, name), []any{json.Number(long), nil})
+	wantValues := func(sql string, want ...any) {
+		t.Helper()
+		got, err := run(t.Context(), pool, app.SessionOptions{ReadOnly: true}, sql)
+		if err != nil || len(got.Rows) != 1 || !reflect.DeepEqual(got.Rows[0], want) {
+			t.Errorf("%s = %#v, %v, want %#v", sql, got.Rows, err, want)
+		}
 	}
-	wantRows(t, reader, "SELECT '1e400'::json", json.Number("1e400"))
-	wantRows(t, reader, "SELECT '1e400'::jsonb", json.Number("1"+strings.Repeat("0", 400)))
+	for _, name := range []string{"json", "jsonb"} {
+		wantValues(fmt.Sprintf(`SELECT '%s'::%s, '{"a": [%s, "x", null]}'::%s, NULL::%s`, long, name, long, name, name),
+			json.Number(long), map[string]any{"a": []any{json.Number(long), "x", nil}}, nil)
+		wantValues(fmt.Sprintf("SELECT ARRAY['%s'::%s, NULL]", long, name), []any{json.Number(long), nil})
+	}
+	wantValues("SELECT '1e400'::json", json.Number("1e400"))
+	wantValues("SELECT '1e400'::jsonb", json.Number("1"+strings.Repeat("0", 400)))
 }

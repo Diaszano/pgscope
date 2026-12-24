@@ -16,3 +16,8 @@ func ErrPoolCapacity() *fault.Error {
 func ErrObjectNotFound() *fault.Error {
 	return fault.New("OBJECT_NOT_FOUND", "The object was not found, or the database user cannot see it.", false)
 }
+
+// ErrQueryTimeout is the public error of a query that ran out of time, waiting or running.
+func ErrQueryTimeout() *fault.Error {
+	return fault.New("QUERY_TIMEOUT", "The query exceeded its time limit.", true)
+}

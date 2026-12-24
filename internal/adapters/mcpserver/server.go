@@ -23,8 +23,9 @@ const (
 	internalMessage       = "The operation failed."
 )
 
-// New returns the MCP server with every tool and resource registered.
-func New(version string, databases DatabaseLister, catalog Catalog, logger *slog.Logger) *mcp.Server {
+// New returns the MCP server with every tool and resource registered. readOnly describes execute_sql as
+// the restricted mode does.
+func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, readOnly bool, logger *slog.Logger) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
 	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
 		SupportedProtocolVersions: []string{protocolVersion},
@@ -37,6 +38,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, logger *slog
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
 	addListDatabases(t, databases)
 	addCatalogTools(t, catalog)
+	addExecuteTool(t, executor, readOnly)
 	addResources(s, databases, catalog, logger)
 	return s
 }
@@ -160,7 +162,9 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	}
 	level := slog.LevelError
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
-	clientMistake := slices.Contains([]string{codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND"}, f.Code)
+	clientMistake := slices.Contains([]string{
+		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
+	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug
 	}

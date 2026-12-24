@@ -301,6 +301,13 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 21. O autocompletar omite `total` quando é zero e `hasMore` quando é falso: o SDK não envia esses valores.
 22. Em uma URI de recurso, só letras sem acento, dígitos e `-._~,` podem aparecer sem codificação. Os outros caracteres precisam de `%XX`: `sys$log` vira `sys%24log`, e `não` vira `n%C3%A3o`. Sem isso, ou com uma sequência `%` inválida, a resposta é `Resource not found`. O Python aceitava esses nomes sem codificar.
 23. Segmento de URI com byte zero ou UTF-8 inválido dá `INVALID_ARGUMENT`.
+24. `execute_sql`: `sql` é obrigatório. O Python tinha o padrão `all`.
+25. `execute_sql`: `DATABASE_QUERY_MAX_RESULT_BYTES` vale sempre, inclusive sem guardrails. A resposta sai com `truncated: true` e `limit_reached: "max_result_bytes"`; se nem a primeira linha cabe, `RESULT_TOO_LARGE`. Sem guardrails, a resposta é o mesmo JSON dos guardrails, e não o texto do Python (`No results` ou a lista em formato Python). `timeout_seconds` não aparece na resposta.
+26. `DATABASE_QUERY_MAX_CONCURRENCY` vale por banco.
+27. No modo `unrestricted` sem guardrails, `COPY ... FROM STDIN` e `COPY ... TO STDOUT` são recusados com `SQL_VALIDATION_FAILED`: o pgscope não responde ao `COPY`, e a conexão ficaria presa. Pelo mesmo motivo, texto que o parser não lê também é recusado, em vez de chegar ao servidor e voltar como `SQL_ERROR`.
+28. No modo `restricted` sem guardrails, `execute_sql` aceita um comando por chamada. Mais de um dá `SQL_ERROR` (SQLSTATE 42601); o Python executava todos e devolvia o último resultado.
+29. SQL com mais de 1 MiB dá `INVALID_ARGUMENT`.
+30. Valores: intervalos e tipos sem regra própria saem como o texto do PostgreSQL.
 
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 

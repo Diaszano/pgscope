@@ -82,7 +82,7 @@ func TestPublicErrorOfAnEndedContext(t *testing.T) {
 			t.Errorf("got %v, want %v", got, ctx.Err())
 		}
 	}
-	session, cancel := context.WithTimeoutCause(t.Context(), 0, errQueryTimeout())
+	session, cancel := context.WithTimeoutCause(t.Context(), 0, app.ErrQueryTimeout())
 	defer cancel()
 	if got, ok := publicError(session, errors.New(driverText)).(*fault.Error); !ok || got.Code != "QUERY_TIMEOUT" { //nolint:errorlint // it must not wrap the driver error
 		t.Errorf("the deadline of the session gave %v", got)

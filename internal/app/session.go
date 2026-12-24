@@ -39,6 +39,8 @@ type Session interface {
 	Query(ctx context.Context, sql string, args ...any) (Result, error)
 	// Select reads the rows of one SELECT through a cursor and stops at the bounds.
 	Select(ctx context.Context, sql string, args []any, b Bounds) (Page, error)
+	// Read reads the rows of one statement that a cursor cannot run, such as EXPLAIN or SHOW.
+	Read(ctx context.Context, sql string, b Bounds) (Page, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
 	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
 }
@@ -53,6 +55,9 @@ type SessionOptions struct {
 type Pool interface {
 	// WithSession runs fn in a transaction that always ends in rollback.
 	WithSession(ctx context.Context, o SessionOptions, fn func(context.Context, Session) error) error
+	// Script runs sql, which may hold several statements, outside a transaction of pgscope and without a time
+	// limit. It returns the rows that fit in b.Bytes and the command tag of the last statement.
+	Script(ctx context.Context, sql string, b Bounds) (Page, string, error)
 	Close()
 }
 
