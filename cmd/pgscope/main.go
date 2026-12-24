@@ -25,9 +25,11 @@ import (
 	"github.com/Diaszano/pgscope/internal/adapters/config"
 	"github.com/Diaszano/pgscope/internal/adapters/mcpserver"
 	"github.com/Diaszano/pgscope/internal/adapters/postgres"
+	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/database"
 	"github.com/Diaszano/pgscope/internal/domain/fault"
+	"github.com/Diaszano/pgscope/internal/domain/query"
 )
 
 const (
@@ -158,7 +160,18 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		pools.Close(ctx)
 	}()
 
-	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}), logger)
+	restricted := cfg.AccessMode == "restricted"
+	executor := app.NewExecutor(pools, app.ExecutorConfig{
+		Restricted: restricted,
+		Budget: query.Budget{
+			Enabled:     cfg.Query.Enabled,
+			DefaultRows: cfg.Query.DefaultMaxRows, HardRows: cfg.Query.HardMaxRows,
+			DefaultTimeout: cfg.Query.DefaultTimeout, HardTimeout: cfg.Query.HardTimeout,
+		},
+		MaxResultBytes: cfg.Query.MaxResultBytes,
+		MaxConcurrency: cfg.Query.MaxConcurrency,
+	}, sqlparse.Inspect, sqlparse.CheckScript)
+	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}), executor, restricted, logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)
 	}

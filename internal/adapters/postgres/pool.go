@@ -132,14 +132,11 @@ func (p *pool) Close() { p.conns.Close() }
 
 // WithSession implements app.Pool. The time limit starts when the connection is ready.
 func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(context.Context, app.Session) error) error {
-	conn, err := p.acquire(ctx)
+	conn, release, err := p.lend(ctx)
 	if err != nil {
 		return err
 	}
-	p.inUse.Add(1)
-	p.lent.Add(1)
-	defer p.inUse.Add(-1)
-	defer conn.Release() // which drops a connection that is closed or still in a transaction
+	defer release()
 
 	begin := "BEGIN; SET LOCAL standard_conforming_strings = on"
 	if o.ReadOnly {
@@ -149,7 +146,7 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 	begin += "; SET LOCAL DateStyle = ISO; SET LOCAL bytea_output = hex; SET LOCAL extra_float_digits = 1"
 	if o.Timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeoutCause(ctx, o.Timeout, errQueryTimeout())
+		ctx, cancel = context.WithTimeoutCause(ctx, o.Timeout, app.ErrQueryTimeout())
 		defer cancel()
 		begin += fmt.Sprintf("; SET LOCAL statement_timeout = %d", max(1, o.Timeout.Milliseconds())) // 0 would mean no limit
 	}
@@ -162,6 +159,21 @@ func (p *pool) WithSession(ctx context.Context, o app.SessionOptions, fn func(co
 		return publicError(ctx, err)
 	}
 	return fn(ctx, session{conn})
+}
+
+// lend acquires a connection and counts it as lent until release, which drops a connection that is closed or
+// still in a transaction.
+func (p *pool) lend(ctx context.Context) (*pgxpool.Conn, func(), error) {
+	conn, err := p.acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	p.inUse.Add(1)
+	p.lent.Add(1)
+	return conn, func() {
+		conn.Release()
+		p.inUse.Add(-1)
+	}, nil
 }
 
 func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {

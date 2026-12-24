@@ -294,7 +294,7 @@ func TestStartsWithDatabaseDown(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
 			defer cancel()
 			tools, err := session.ListTools(ctx, nil)
-			if err != nil || len(tools.Tools) != 4 {
+			if err != nil || len(tools.Tools) != 5 {
 				t.Fatalf("tools/list = %v, %v", tools, err)
 			}
 			start := time.Now()

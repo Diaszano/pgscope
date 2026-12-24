@@ -4,6 +4,9 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
@@ -40,7 +43,7 @@ func (s session) Select(ctx context.Context, sql string, args []any, b app.Bound
 		if b.Rows > 0 { // one row more tells whether the limit cut the result
 			n = min(n, b.Rows+1-len(sel.page.Rows))
 		}
-		got, err := s.fetch(ctx, n, &sel)
+		got, err := s.collect(ctx, "FETCH FORWARD "+strconv.Itoa(n)+" FROM pgscope_select", &sel)
 		if err != nil {
 			return app.Page{}, err
 		}
@@ -63,49 +66,70 @@ func (s session) run(ctx context.Context, sql string, args ...any) error {
 	return nil
 }
 
-// fetch reads up to n rows into sel and returns how many arrived.
-func (s session) fetch(ctx context.Context, n int, sel *selection) (int, error) {
-	rows, err := s.conn.Query(ctx, "FETCH FORWARD "+strconv.Itoa(n)+" FROM pgscope_select")
+// Read implements app.Session. Without a cursor, the server sends every row; the ones after a bound are dropped.
+func (s session) Read(ctx context.Context, sql string, b app.Bounds) (app.Page, error) {
+	sel := selection{bounds: b}
+	if _, err := s.collect(ctx, sql, &sel); err != nil {
+		return app.Page{}, err
+	}
+	return sel.page, nil
+}
+
+// collect keeps the rows of sql in sel until a bound refuses one, and returns how many arrived.
+func (s session) collect(ctx context.Context, sql string, sel *selection) (int, error) {
+	rows, err := s.conn.Query(ctx, sql)
 	if err != nil {
 		return 0, publicError(ctx, err)
 	}
 	defer rows.Close()
 	if sel.keys == nil {
-		names := make([]string, len(rows.FieldDescriptions()))
-		sel.oids = make([]uint32, len(names))
-		for i, field := range rows.FieldDescriptions() {
-			names[i], sel.oids[i] = field.Name, field.DataTypeOID
-		}
-		sel.page.Columns = columnNames(names)
-		sel.keys = columnKeys(sel.page.Columns)
+		sel.describe(rows.FieldDescriptions())
 	}
 	types := s.conn.Conn().TypeMap()
 	got := 0
 	for rows.Next() {
 		got++
-		if sel.bounds.Rows > 0 && len(sel.page.Rows) == sel.bounds.Rows {
-			sel.page.Limit = "max_rows"
-			return got, nil
+		if kept, err := sel.keep(types, rows.RawValues()); err != nil || !kept {
+			return got, err
 		}
-		row, err := appendRow(nil, types, sel.keys, sel.oids, rows.RawValues())
-		if err != nil {
-			return 0, errUnreadable
-		}
-		cost := app.Cost(row)
-		sel.most = max(sel.most, cost)
-		if sel.used+cost > sel.bounds.Bytes {
-			if len(sel.page.Rows) == 0 {
-				return 0, errResultTooLarge()
-			}
-			sel.page.Limit = "max_result_bytes"
-			return got, nil
-		}
-		sel.used += cost
-		sel.page.Rows = append(sel.page.Rows, row)
-		sel.page.Last = lastTexts(rows.RawValues())
 	}
 	if err := rows.Err(); err != nil {
 		return 0, publicError(ctx, err)
 	}
 	return got, nil
+}
+
+func (sel *selection) describe(fields []pgconn.FieldDescription) {
+	names := make([]string, len(fields))
+	sel.oids = make([]uint32, len(names))
+	for i, field := range fields {
+		names[i], sel.oids[i] = field.Name, field.DataTypeOID
+	}
+	sel.page.Columns = columnNames(names)
+	sel.keys = columnKeys(sel.page.Columns)
+}
+
+// keep adds one row to the page. It reports false, and sets the limit, when a bound refuses the row.
+func (sel *selection) keep(types *pgtype.Map, values [][]byte) (bool, error) {
+	if sel.bounds.Rows > 0 && len(sel.page.Rows) == sel.bounds.Rows {
+		sel.page.Limit = "max_rows"
+		return false, nil
+	}
+	row, err := appendRow(nil, types, sel.keys, sel.oids, values)
+	if err != nil {
+		return false, errUnreadable
+	}
+	cost := app.Cost(row)
+	sel.most = max(sel.most, cost)
+	if sel.used+cost > sel.bounds.Bytes {
+		if len(sel.page.Rows) == 0 {
+			return false, errResultTooLarge()
+		}
+		sel.page.Limit = "max_result_bytes"
+		return false, nil
+	}
+	sel.used += cost
+	sel.page.Rows = append(sel.page.Rows, row)
+	sel.page.Last = lastTexts(values)
+	return true, nil
 }

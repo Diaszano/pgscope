@@ -23,6 +23,17 @@ type Outcome[T any] struct {
 // does not stop the others. It returns an error only when ctx ends, and only after every fn returned.
 // A database that starts late is authorized again, so one revoked during the call is refused.
 func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionOptions, fn func(context.Context, Session) (T, error)) ([]Outcome[T], error) {
+	return across(ctx, p, databases, func(ctx context.Context, c *call, name string) (data T, err error) {
+		err = p.withSession(ctx, c, name, o, func(ctx context.Context, s Session) (err error) {
+			data, err = fn(ctx, s)
+			return err
+		})
+		return data, err
+	})
+}
+
+// across is Across with run in place of the session: run gets the call to share and the resolved name.
+func across[T any](ctx context.Context, p *Pools, databases []string, run func(context.Context, *call, string) (T, error)) ([]Outcome[T], error) {
 	if len(databases) == 0 {
 		databases = []string{""}
 	}
@@ -43,7 +54,7 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 		}
 		out := &outcomes[len(outcomes)-1]
 		g.Go(func() error {
-			out.Data, out.Err = runIn(ctx, p, c, name, o, fn)
+			out.Data, out.Err = runIn(ctx, c, name, run)
 			return nil
 		})
 	}
@@ -69,8 +80,8 @@ func (e panicError) Unwrap() error {
 	return err
 }
 
-// runIn runs fn in a session of one database. A panic becomes a panicError.
-func runIn[T any](ctx context.Context, p *Pools, c *call, name string, o SessionOptions, fn func(context.Context, Session) (T, error)) (data T, err error) {
+// runIn runs one database. A panic becomes a panicError.
+func runIn[T any](ctx context.Context, c *call, name string, run func(context.Context, *call, string) (T, error)) (data T, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = panicError{v}
@@ -79,9 +90,5 @@ func runIn[T any](ctx context.Context, p *Pools, c *call, name string, o Session
 			data = *new(T)
 		}
 	}()
-	err = p.withSession(ctx, c, name, o, func(ctx context.Context, s Session) (err error) {
-		data, err = fn(ctx, s)
-		return err
-	})
-	return data, err
+	return run(ctx, c, name)
 }

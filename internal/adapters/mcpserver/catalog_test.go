@@ -51,7 +51,7 @@ func (s *stubCatalog) Details(_ context.Context, databases []string, schema, nam
 func connectCatalog(t *testing.T, c Catalog) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, true, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +112,9 @@ func TestCatalogToolDefinitions(t *testing.T) {
 		"get_object_details": {"Get Object Details", "Show detailed information about a database object", map[string]any{
 			"database": database, "databases": databases, "schema_name": schemaName, "object_name": "Object name", "object_type": objectType,
 		}, []any{"schema_name", "object_name"}},
+		"execute_sql": {"Execute SQL (Read-Only)", "Execute a read-only SQL query", map[string]any{
+			"database": database, "databases": databases, "sql": "SQL to run", "max_rows": nil, "timeout_seconds": nil,
+		}, []any{"sql"}},
 	}
 	if len(list.Tools) != len(want) {
 		t.Errorf("got %d tools, want %d", len(list.Tools), len(want))
@@ -372,6 +375,7 @@ func TestMissingObjectIsLoggedAtDebug(t *testing.T) {
 // fakeDatabase is a discoverer, a connector, a pool and a catalog reader with the given behaviour.
 type fakeDatabase struct {
 	app.CatalogReader
+	app.Pool // only WithSession and Close are used
 	discover func() ([]string, error)
 	schemas  func() ([]catalog.Schema, error)
 }

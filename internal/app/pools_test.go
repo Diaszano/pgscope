@@ -22,11 +22,12 @@ const driverText = "host=h password=s3cret"
 // fakePool is also the Session it lends, so that fn can tell which pool it got.
 type fakePool struct {
 	app.Session
-	h      *poolsHarness
-	name   string
-	inUse  atomic.Int32
-	closes atomic.Int32
-	closed atomic.Bool
+	app.Pool // only WithSession and Close are used
+	h        *poolsHarness
+	name     string
+	inUse    atomic.Int32
+	closes   atomic.Int32
+	closed   atomic.Bool
 }
 
 func (p *fakePool) WithSession(ctx context.Context, _ app.SessionOptions, fn func(context.Context, app.Session) error) error {
