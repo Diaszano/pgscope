@@ -213,6 +213,8 @@ ORDER BY  name`,
 	"EXPLAIN (FORMAT JSON, VERBOSE, COSTS off) SELECT 1",
 	"SELECT * FROM t TABLESAMPLE system (1)",
 	"SELECT * FROM t TABLESAMPLE pg_catalog.bernoulli (1)",
+	"SELECT * FROM t TABLESAMPLE system_rows (10)",
+	"SELECT * FROM t TABLESAMPLE system_time (10)",
 }
 
 var rejected = []string{

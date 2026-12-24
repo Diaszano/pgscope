@@ -19,7 +19,9 @@ var allowedNodes = set(
 // analyze is missing on purpose, even as ANALYZE false: it runs the statement.
 var allowedExplainOptions = set("format verbose costs settings generic_plan buffers summary memory")
 
-var allowedSamplingMethods = set("system bernoulli")
+// system_rows and system_time come from the allowed extensions tsm_system_rows and tsm_system_time. Creating
+// another method with these names needs a superuser.
+var allowedSamplingMethods = set("system bernoulli system_rows system_time")
 
 // Every entry must treat its arguments as data. Functions that run a text argument as SQL (ts_stat,
 // ts_rewrite) or resolve a type named in it (pg_input_is_valid, pg_input_error_info) stay out: the

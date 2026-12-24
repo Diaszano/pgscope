@@ -17,5 +17,5 @@ type Facts struct {
 	Names                       Names
 	LikeNotConstant             bool
 	ExplainOptions              []string   // as the parser names them
-	SamplingMethods             [][]string // of TABLESAMPLE; not in Names because only built-in ones are allowed
+	SamplingMethods             [][]string // of TABLESAMPLE; not in Names: only a superuser can create one
 }
