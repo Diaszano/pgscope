@@ -1,3 +1,9 @@
+## [0.12.3](https://github.com/Diaszano/pgscope/compare/v0.12.2...v0.12.3) (2026-12-24)
+
+### Bug Fixes
+
+* tighten the restricted sql policy ([#93](https://github.com/Diaszano/pgscope/issues/93)) ([e3b6385](https://github.com/Diaszano/pgscope/commit/e3b6385380dface26c889e7418a143fe94de9edc))
+
 ## [0.12.2](https://github.com/Diaszano/pgscope/compare/v0.12.1...v0.12.2) (2026-12-23)
 
 ### Bug Fixes
