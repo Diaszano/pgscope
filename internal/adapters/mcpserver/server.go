@@ -1,0 +1,183 @@
+// Package mcpserver exposes the use cases of pgscope over MCP.
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Diaszano/pgscope/internal/domain/fault"
+)
+
+const (
+	protocolVersion = "2026-07-28"
+	listTTLMs       = 300_000
+
+	codeInvalidArgument = "INVALID_ARGUMENT"
+	internalMessage     = "The operation failed."
+)
+
+// New returns the MCP server with every tool registered.
+func New(version string, databases DatabaseLister, logger *slog.Logger) *mcp.Server {
+	// The SDK gets no logger: its records can hold request ids, results and handler errors.
+	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
+		SupportedProtocolVersions: []string{protocolVersion},
+		SetCacheable:              cacheLists,
+		// The tools never change and nothing is logged to the client, so neither is advertised.
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+	})
+	t := toolSet{server: s, names: map[string]bool{}}
+	s.AddReceivingMiddleware(containFailures(t.names, logger))
+	addListDatabases(t, databases)
+	return s
+}
+
+// cacheLists marks the lists as cacheable: they are the same for every client and fixed while the server runs.
+func cacheLists(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+	switch req.(type) {
+	case *mcp.ListToolsRequest, *mcp.ListPromptsRequest, *mcp.ListResourcesRequest, *mcp.ListResourceTemplatesRequest:
+		c.TTLMs, c.CacheScope = listTTLMs, "public"
+	}
+}
+
+// toolSet registers tools with addTool. names is only written while New runs.
+type toolSet struct {
+	server *mcp.Server
+	names  map[string]bool
+}
+
+type handlerStartedKey struct{}
+
+// addTool registers a tool whose handler returns its errors as they are: containFailures
+// makes them public. The mark it sets separates them from rejected arguments.
+func addTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) (Out, error)) {
+	t.names[tool.Name] = true
+	mcp.AddTool(t.server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		*ctx.Value(handlerStartedKey{}).(*bool) = true
+		out, err := handler(ctx, in)
+		return nil, out, err
+	})
+}
+
+// containFailures gives every failure of a tool the public error format, including the ones
+// the SDK builds around a handler. It also recovers panics of every method: without it the
+// SDK lets a panic end the process and print its value.
+//
+// Only the tools in names report rejected arguments. Any other tool does not set the mark,
+// so its failures stay hidden rather than risk showing an error of its handler.
+func containFailures(names map[string]bool, logger *slog.Logger) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (res mcp.Result, err error) {
+			call, isTool := req.(*mcp.CallToolRequest)
+			operation := method
+			if isTool {
+				operation = call.Params.Name
+			}
+			defer func() {
+				v := recover()
+				if v == nil {
+					return
+				}
+				logFailure(logger, slog.LevelError, operation, v)
+				if isTool {
+					res, err = publicError(internalFault()), nil
+				} else {
+					res, err = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: internalMessage}
+				}
+			}()
+			if !isTool {
+				return next(ctx, method, req)
+			}
+
+			started := false
+			res, err = next(context.WithValue(ctx, handlerStartedKey{}, &started), method, req)
+			if err != nil {
+				// Not errors.As: the text around a wrapped protocol error is not known to be safe.
+				if _, ok := err.(*jsonrpc.Error); ok { //nolint:errorlint // see above
+					return nil, err
+				}
+				return errorResult(ctx, err, operation, logger), nil
+			}
+			if result, ok := res.(*mcp.CallToolResult); ok && result.GetError() != nil {
+				failure := result.GetError()
+				if names[operation] && !started {
+					failure = fault.New(codeInvalidArgument, failure.Error(), false)
+				}
+				return errorResult(ctx, failure, operation, logger), nil
+			}
+			return res, nil
+		}
+	}
+}
+
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+// errorResult logs a failed operation and returns its public result. Only a
+// fault.Error reaches the client; any other error is logged by type and hidden.
+func errorResult(ctx context.Context, err error, operation string, logger *slog.Logger) *mcp.CallToolResult {
+	f, ok := errors.AsType[*fault.Error](err)
+	if !ok {
+		f = internalFault()
+	}
+	level := slog.LevelError
+	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
+	if clientLeft || f.Code == codeInvalidArgument { // nothing is wrong with the server
+		level = slog.LevelDebug
+	}
+	logFailure(logger, level, operation, err)
+	return publicError(f)
+}
+
+func internalFault() *fault.Error { return fault.New("INTERNAL_ERROR", internalMessage, false) }
+
+func publicError(f *fault.Error) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError:           true,
+		Content:           []mcp.Content{&mcp.TextContent{Text: "Error: " + f.Message}},
+		StructuredContent: errorBody{errorDetail{f.Code, f.Message, f.Retryable}},
+	}
+}
+
+// logFailure logs the type of an error or panic value, never the value: it may hold a password.
+func logFailure(logger *slog.Logger, level slog.Level, operation string, v any) {
+	attrs := []any{"operation", operation}
+	if err, ok := v.(error); ok {
+		if f, ok := errors.AsType[*fault.Error](err); ok {
+			v, attrs = f, append(attrs, "code", f.Code)
+		} else {
+			v = innermost(err)
+		}
+	}
+	logger.Log(context.Background(), level, "operation failed", append(attrs, "error_type", fmt.Sprintf("%T", v))...)
+}
+
+// innermost follows the first cause of err to its end: the type of a wrapper says nothing.
+func innermost(err error) error {
+	for {
+		var next error
+		switch e := err.(type) { //nolint:errorlint // walks the chain itself
+		case interface{ Unwrap() error }:
+			next = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			if causes := e.Unwrap(); len(causes) > 0 {
+				next = causes[0]
+			}
+		}
+		if next == nil {
+			return err
+		}
+		err = next
+	}
+}
