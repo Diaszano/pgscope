@@ -116,6 +116,41 @@ func (d *Directory) List(ctx context.Context, refresh bool) ([]DatabaseInfo, err
 	}
 }
 
+// Authorize resolves the requested database (empty means the default) and
+// returns every name it may use now. An unknown name forces one refresh, which
+// List already limits to once every 5 seconds.
+func (d *Directory) Authorize(ctx context.Context, requested string) (name string, eligible []string, err error) {
+	name = requested
+	if name == "" {
+		name = d.cfg.Default
+	}
+	if !d.cfg.AutoDiscover {
+		if name != d.cfg.Default {
+			return "", nil, errDatabaseNotAvailable()
+		}
+		return name, []string{name}, nil
+	}
+	for _, refresh := range []bool{false, true} {
+		infos, err := d.List(ctx, refresh)
+		if err != nil {
+			return "", nil, err
+		}
+		eligible = eligible[:0]
+		for _, in := range infos {
+			eligible = append(eligible, *in.Name)
+		}
+		if slices.Contains(eligible, name) {
+			return name, eligible, nil
+		}
+	}
+	return "", nil, errDatabaseNotAvailable()
+}
+
+// errDatabaseNotAvailable never carries the requested name: it may be a connection string.
+func errDatabaseNotAvailable() error {
+	return fault.New("DATABASE_NOT_ALLOWED", "The requested database is not available.", false)
+}
+
 type outcome struct {
 	names []string
 	ok    bool
