@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -722,4 +725,144 @@ func TestStdoutHasOnlyProtocol(t *testing.T) {
 	if !strings.Contains(p.stderr.String(), "level=WARN") {
 		t.Errorf("no warning in stderr:\n%s", p.stderr.String())
 	}
+}
+
+func readResource(t *testing.T, session *mcp.ClientSession, uri string) (*mcp.ReadResourceResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
+	defer cancel()
+	return session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+}
+
+// resourceJSON returns the JSON text of a resource.
+func resourceJSON(t *testing.T, session *mcp.ClientSession, uri string) string {
+	t.Helper()
+	result, err := readResource(t, session, uri)
+	if err != nil {
+		t.Fatalf("%s: %v", uri, err)
+	}
+	if len(result.Contents) != 1 || result.Contents[0].MIMEType != "application/json" || result.TTLMs != 0 || result.CacheScope != "private" {
+		t.Fatalf("%s: result = %+v", uri, result)
+	}
+	t.Logf("%s: %.600s", uri, result.Contents[0].Text)
+	return result.Contents[0].Text
+}
+
+// resourceError returns the protocol error of a read that must fail.
+func resourceError(t *testing.T, session *mcp.ClientSession, uri string) *jsonrpc.Error {
+	t.Helper()
+	result, err := readResource(t, session, uri)
+	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok {
+		t.Fatalf("%s: got %+v, %v", uri, result, err)
+	}
+	t.Logf("%s: %d %q %s", uri, rpcErr.Code, rpcErr.Message, rpcErr.Data)
+	return rpcErr
+}
+
+func completeArgument(t *testing.T, session *mcp.ClientSession, name, value string, given map[string]string) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
+	defer cancel()
+	result, err := session.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/resource", URI: "pgscope://{database}/{schema}/{object_type}/{name}"},
+		Argument: mcp.CompleteParamsArgument{Name: name, Value: value},
+		Context:  &mcp.CompleteContext{Arguments: given},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Completion.Values
+}
+
+func TestResourcesReadTheCatalog(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, catalogSetup)
+	name := url.PathEscape(weird)
+	onBothTransports(t, discoverAll(s, "DATABASE_EXCLUDED_DATABASES=analytics"), func(t *testing.T, p *process, session *mcp.ClientSession) {
+		if got := resourceJSON(t, session, "pgscope://databases"); !strings.Contains(got, `"app_development"`) || strings.Contains(got, `"analytics"`) {
+			t.Errorf("databases = %s", got)
+		}
+		if got := resourceJSON(t, session, "pgscope://"+db+"/schemas"); !strings.Contains(got, `"pgapp"`) {
+			t.Errorf("schemas = %s", got)
+		}
+		const mv = `{"basic":{"schema":"public","name":"mv","type":"view"},"columns":[{"column":"a","data_type":"integer","is_nullable":"YES","default":null}],` +
+			`"constraints":[],"indexes":[{"name":"mv_a","definition":"CREATE INDEX mv_a ON public.mv USING btree (a)"}]}`
+		for path, want := range map[string]string{
+			"public/sequence":     `[{"schema":"public","name":"seq","data_type":"integer"}]`,
+			"public/sequence/seq": `{"schema":"public","name":"seq","data_type":"integer","start_value":"5","increment":"3"}`,
+			"public/view":         `[{"schema":"public","name":"vw","type":"VIEW"}]`,
+			"public/view/mv":      mv,
+			// The type is not checked, as in get_object_details.
+			"public/table/vw": `{"basic":{"schema":"public","name":"vw","type":"table"},"columns":[{"column":"a","data_type":"integer","is_nullable":"YES","default":null}],"constraints":[],"indexes":[]}`,
+			"missing/table":   `[]`,
+			name + "/table/" + name: `{"basic":{"schema":"We \"ird\" ação/%","name":"We \"ird\" ação/%","type":"table"},` +
+				`"columns":[{"column":"id","data_type":"integer","is_nullable":"YES","default":null}],"constraints":[],"indexes":[]}`,
+		} {
+			if got := resourceJSON(t, session, "pgscope://"+db+"/"+path); canonical(t, []byte(got)) != canonical(t, []byte(want)) {
+				t.Errorf("%s = %s, want %s", path, got, want)
+			}
+		}
+		if got := resourceError(t, session, "pgscope://"+db+"/public/table/missing"); got.Code != jsonrpc.CodeInternalError || canonical(t, got.Data) != `{"code":"OBJECT_NOT_FOUND","retryable":false}` {
+			t.Errorf("missing object = %+v", got)
+		}
+		if logs := p.stderr.String(); strings.Contains(logs, "level=ERROR") {
+			t.Errorf("stderr has errors:\n%s", logs)
+		}
+	})
+}
+
+func TestCompletionReadsTheCatalog(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, catalogSetup)
+	onBothTransports(t, discoverAll(s), func(t *testing.T, p *process, session *mcp.ClientSession) {
+		inPublic := map[string]string{"database": db, "schema": "public", "object_type": "table"}
+		for _, c := range []struct {
+			name, value string
+			given       map[string]string
+			want        []string
+		}{
+			{"database", "APP_", nil, []string{"app_development", "app_testing"}},
+			{"schema", "pub", inPublic, []string{"public"}},
+			{"schema", "we ", inPublic, []string{weird}},
+			{"object_type", "s", nil, []string{"sequence"}},
+			{"name", "V", inPublic, []string{"v", "victim"}},
+			{"schema", "", map[string]string{"database": blockedDatabase}, []string{}},
+		} {
+			if got := completeArgument(t, session, c.name, c.value, c.given); !slices.Equal(got, c.want) {
+				t.Errorf("%s %q = %q, want %q", c.name, c.value, got, c.want)
+			}
+		}
+		if logs := p.stderr.String(); strings.Contains(logs, blockedDatabase) || strings.Contains(logs, "level=ERROR") {
+			t.Errorf("stderr:\n%s", logs)
+		}
+	})
+}
+
+func TestResourcesRefuseFilteredDatabases(t *testing.T) {
+	s := startPostgres(t)
+	onBothTransports(t, discoverAll(s, "DATABASE_EXCLUDED_DATABASES=analytics"), func(t *testing.T, p *process, session *mcp.ClientSession) {
+		for _, name := range []string{"analytics", blockedDatabase, "does_not_exist"} {
+			got := resourceError(t, session, "pgscope://"+name+"/schemas")
+			if got.Message != "The requested database is not available." || canonical(t, got.Data) != `{"code":"DATABASE_NOT_ALLOWED","retryable":false}` {
+				t.Errorf("%s: error = %+v", name, got)
+			}
+			if logs := p.stderr.String(); strings.Contains(logs, name) || strings.Contains(logs, s.mcpPassword) {
+				t.Errorf("stderr has the name or the password:\n%s", logs)
+			}
+		}
+	})
+}
+
+func TestUnknownResourceDoesNotRepeatTheURI(t *testing.T) {
+	onBothTransports(t, []string{"DATABASE_URI=postgresql://u@h/db"}, func(t *testing.T, p *process, session *mcp.ClientSession) {
+		for _, uri := range []string{"postgresql://u:s3cret@h/db", "pgscope://s3cret/%zz/table", "pgscope://a/b/table/c/s3cret"} {
+			if got := resourceError(t, session, uri); got.Code != jsonrpc.CodeInvalidParams || got.Message != "Resource not found" || len(got.Data) != 0 {
+				t.Errorf("%s: error = %+v", uri, got)
+			}
+		}
+		if strings.Contains(p.stderr.String(), "s3cret") {
+			t.Errorf("stderr has the URI:\n%s", p.stderr.String())
+		}
+	})
 }
