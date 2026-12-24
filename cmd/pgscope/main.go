@@ -127,7 +127,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 	}
 	logger.Info("starting pgscope", "version", resolveVersion(), "access_mode", cfg.AccessMode, "transport", cfg.Transport)
 
-	directory := app.NewDirectory(dirCfg, postgres.NewDiscovery(conn), time.Now)
+	directory := app.NewDirectory(dirCfg, postgres.NewDiscovery(conn, logger), time.Now)
 	if cfg.AutoDiscover {
 		_, err := directory.List(ctx, false)
 		failure, isFault := errors.AsType[*fault.Error](err)

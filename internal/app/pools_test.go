@@ -665,6 +665,16 @@ func TestPoolsIdleCleanupIsOpportunistic(t *testing.T) {
 	})
 }
 
+func TestPoolsIdleTimeCountsFromTheEndOfTheSession(t *testing.T) {
+	testPools(t, 8, func(t *testing.T, h *poolsHarness) {
+		release := h.hold("dev")
+		time.Sleep(11 * time.Minute) // longer than Idle
+		release()
+		h.use("main")
+		h.wantClosed("dev", false)
+	})
+}
+
 func TestPoolsRemovedDatabaseDrainsItsLease(t *testing.T) {
 	testPools(t, 8, func(t *testing.T, h *poolsHarness) {
 		release := h.hold("dev")
@@ -844,6 +854,19 @@ func TestPoolsCloseWakesTheCallersThatWait(t *testing.T) {
 		closed := make(chan error, 1)
 		go func() { h.Close(t.Context()); closed <- nil }()
 		wantUnavailable(t, wantDone(t, opening))
+		wantUnavailable(t, wantDone(t, waiting))
+		wantPending(t, closed)
+		release()
+		_ = wantDone(t, closed)
+	})
+}
+
+func TestPoolsCloseItselfWakesTheCallerThatWaitsForASlot(t *testing.T) {
+	testPools(t, 1, func(t *testing.T, h *poolsHarness) {
+		release := h.hold("main")
+		waiting := h.start(t.Context(), "dev")
+		closed := make(chan error, 1)
+		go func() { h.Close(t.Context()); closed <- nil }()
 		wantUnavailable(t, wantDone(t, waiting))
 		wantPending(t, closed)
 		release()

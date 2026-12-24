@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -21,7 +22,7 @@ func discover(t *testing.T, uri string) ([]string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return postgres.NewDiscovery(cfg).Discover(t.Context())
+	return postgres.NewDiscovery(cfg, slog.New(slog.DiscardHandler)).Discover(t.Context())
 }
 
 func TestDiscoverReturnsOnlyConnectableDatabases(t *testing.T) {
@@ -83,7 +84,7 @@ func TestDiscoverObeysItsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := postgres.NewDiscovery(cfg).Discover(ctx); err == nil {
+	if _, err := postgres.NewDiscovery(cfg, slog.New(slog.DiscardHandler)).Discover(ctx); err == nil {
 		t.Error("Discover with a cancelled context succeeded")
 	}
 }
@@ -110,7 +111,7 @@ func assertDiscoverEndsWithItsContext(t *testing.T, s *testServer, cfg *pgx.Conn
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := postgres.NewDiscovery(cfg).Discover(ctx)
+		_, err := postgres.NewDiscovery(cfg, slog.New(slog.DiscardHandler)).Discover(ctx)
 		done <- err
 	}()
 	select {
