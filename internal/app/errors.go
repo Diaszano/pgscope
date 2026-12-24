@@ -11,3 +11,8 @@ func ErrDatabaseUnavailable() *fault.Error {
 func ErrPoolCapacity() *fault.Error {
 	return fault.New("POOL_CAPACITY_EXCEEDED", "The database connection pool is at capacity.", true)
 }
+
+// ErrObjectNotFound is the public error of an object that does not exist or that the database user cannot see.
+func ErrObjectNotFound() *fault.Error {
+	return fault.New("OBJECT_NOT_FOUND", "The object was not found, or the database user cannot see it.", false)
+}
