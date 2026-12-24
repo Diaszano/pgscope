@@ -199,6 +199,10 @@ def side_effect_database(restricted_database, hypopg_postgres):
             CREATE DOMAIN public.probe_row_domain AS public.probe CHECK (public.probe_run(1));
             CREATE DOMAIN public.area AS text CHECK (public.probe_run(VALUE));
             CREATE DOMAIN public.name AS text;
+            CREATE TYPE public.probe_wrapper AS (value public.probe_domain);
+            CREATE TYPE public.probe_range AS RANGE (SUBTYPE = public.probe_domain);
+            CREATE TYPE public.rank AS ENUM ('low');
+            CREATE TABLE public.version (id integer);
             CREATE OPERATOR public.= (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
             CREATE OPERATOR public.>= (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
             CREATE OPERATOR public.=# (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
@@ -216,6 +220,10 @@ def side_effect_database(restricted_database, hypopg_postgres):
                 DROP OPERATOR public.>= (character varying, character varying);
                 DROP OPERATOR public.=# (character varying, character varying);
                 DROP OPERATOR public.<<<# (integer, integer);
+                DROP TABLE public.version;
+                DROP TYPE public.rank;
+                DROP TYPE public.probe_range;
+                DROP TYPE public.probe_wrapper;
                 DROP DOMAIN public.probe_domain;
                 DROP DOMAIN public.probe_row_domain;
                 DROP DOMAIN public.area;
@@ -258,6 +266,9 @@ def _lock_is_free(pg, database) -> bool:
         "SELECT ('x'::text).probe_domain",
         "SELECT x.probe_domain FROM unnest(ARRAY['a'::text]) x",
         "SELECT x.probe_row_domain FROM probe x",
+        "SELECT ('{x}'::text)._probe_domain",
+        "SELECT ('{(x)}'::text)._probe_wrapper",
+        "SELECT ('[a,b]'::text).probe_range",
         "SELECT area('x')",
         "SELECT name BETWEEN 'a'::varchar AND 'b'::varchar FROM probe",
         "SELECT name BETWEEN SYMMETRIC 'a'::varchar AND 'b'::varchar FROM probe",
@@ -291,7 +302,9 @@ async def test_restricted_still_runs_ordinary_queries(side_effect_database):
             # public.status(text) and the domain public.name cannot take a row; the public < belongs to citext, an allowed extension
             "SELECT p.status, p.name, p.id < 2 AS small FROM probe p, unnest(ARRAY[1]) AS n",
             "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e",
-            "SELECT s.stddev, s.sha256 FROM (SELECT 1 AS stddev, 2 AS sha256) s",
+            "SELECT s.stddev, s.sha256, s.system FROM (SELECT 1 AS stddev, 2 AS sha256, 3 AS system) s",
+            # an enum or a table may share the name of an allowed function
+            "SELECT rank() OVER (ORDER BY p.id), version() FROM probe p",
             "SELECT hypopg_create_index('CREATE INDEX ON probe (lower(name), id) WHERE id > 0')",
         ):
             assert await safe.execute_query(query)

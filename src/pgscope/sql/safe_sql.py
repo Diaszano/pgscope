@@ -1175,6 +1175,7 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                                   OR EXISTS (
                                       SELECT 1 FROM pg_catalog.pg_type AS a
                                       WHERE a.oid = p.proargtypes[0] AND a.typtype IN ('c', 'p', 'd')
+                                        AND a.typname NOT IN ('internal', 'cstring')
                                   )
                                   OR EXISTS (
                                       SELECT 1 FROM pg_catalog.pg_cast AS c
@@ -1206,14 +1207,23 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                         AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
                   )
               )
-        ) OR EXISTS (  -- name(x) also converts x to a type; a domain runs its CHECK
+        ) OR EXISTS (  -- name(x) also converts x to a type, and a domain anywhere inside that type runs its CHECK
             SELECT 1 FROM pg_catalog.pg_type AS t
             JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
-            WHERE n.nspname = 'public' AND t.typtype = 'd'
+            WHERE n.nspname = 'public'
               AND (
-                  t.typname = ANY(%(names)s::pg_catalog.text[])
-                  OR t.typname = ANY(%(value_fields)s::pg_catalog.text[])
-                  OR (t.typname = ANY(%(row_fields)s::pg_catalog.text[]) AND t.typcategory = 'C')
+                  (  -- PostgreSQL does not convert to a composite type this way, and an enum runs no code
+                      t.typtype NOT IN ('c', 'e')
+                      AND (t.typname = ANY(%(names)s::pg_catalog.text[]) OR t.typname = ANY(%(value_fields)s::pg_catalog.text[]))
+                  )
+                  OR (t.typtype = 'd' AND t.typcategory = 'C' AND t.typname = ANY(%(row_fields)s::pg_catalog.text[]))
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_depend AS d
+                  JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
+                  WHERE d.classid = 'pg_catalog.pg_type'::pg_catalog.regclass
+                    AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                    AND d.objid = t.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
               )
         ) OR EXISTS (
             SELECT 1 FROM pg_catalog.pg_operator AS o
