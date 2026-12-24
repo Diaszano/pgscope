@@ -34,6 +34,8 @@ from pglast.ast import FromExpr
 from pglast.ast import FuncCall
 from pglast.ast import GroupingFunc
 from pglast.ast import GroupingSet
+from pglast.ast import IndexElem
+from pglast.ast import IndexStmt
 from pglast.ast import Integer
 from pglast.ast import JoinExpr
 from pglast.ast import MinMaxExpr
@@ -72,6 +74,7 @@ from pglast.ast import WindowDef
 from pglast.ast import WindowFunc
 from pglast.ast import WithClause
 from pglast.enums import A_Expr_Kind
+from pglast.enums import SubLinkType
 from psycopg.sql import SQL
 from psycopg.sql import Composable
 from psycopg.sql import Literal
@@ -83,6 +86,56 @@ from ..security.errors import log_public_error
 from .sql_driver import SqlDriver
 
 logger = logging.getLogger(__name__)
+
+_BETWEEN_KINDS = {
+    A_Expr_Kind.AEXPR_BETWEEN,
+    A_Expr_Kind.AEXPR_NOT_BETWEEN,
+    A_Expr_Kind.AEXPR_BETWEEN_SYM,
+    A_Expr_Kind.AEXPR_NOT_BETWEEN_SYM,
+}
+
+
+def _operator_names(node: Any) -> list[tuple[str, ...]]:
+    """Name parts of the operators a node uses, including those PostgreSQL looks up without the query spelling them."""
+    written: Any = None
+    if isinstance(node, A_Expr):
+        if node.kind in _BETWEEN_KINDS:
+            return [("<",), ("<=",), (">",), (">=",)]
+        written = node.name
+    elif isinstance(node, SubLink):
+        if node.subLinkType == SubLinkType.ANY_SUBLINK and not node.operName:  # x IN (SELECT ...)
+            return [("=",)]
+        written = node.operName
+    elif isinstance(node, SortBy):
+        written = node.useOp
+    elif (isinstance(node, CaseExpr) and node.arg) or (isinstance(node, JoinExpr) and (node.usingClause or node.isNatural)):
+        return [("=",)]
+    return [tuple(part.sval for part in written)] if written else []
+
+
+def _field_names(path: Any) -> list[Any]:
+    return [part.sval for part in path or () if isinstance(part, String)]
+
+
+def _hypothetical_index_expressions(node: Any) -> list[Any]:
+    """Expressions inside the text given to hypopg_create_index, which the planner may evaluate."""
+    if not isinstance(node, FuncCall) or not isinstance(node.funcname, tuple) or node.funcname[-1].sval != "hypopg_create_index":
+        return []
+    argument: Any = node.args[0] if isinstance(node.args, tuple) and len(node.args) == 1 else None
+    if not isinstance(argument, A_Const) or not isinstance(argument.val, String):
+        raise SQLValidationError("The index definition must be a constant string")
+    try:
+        statements = pglast.parse_sql(argument.val.sval or "")
+    except pglast.parser.ParseError as exc:
+        raise SQLValidationError("Failed to parse the index definition") from exc
+    expressions: list[Any] = []
+    for statement in statements:
+        index: Any = statement.stmt
+        if not isinstance(index, IndexStmt):
+            raise SQLValidationError("Only CREATE INDEX is allowed in an index definition")
+        expressions.append(index.whereClause)
+        expressions.extend(element.expr for element in index.indexParams or () if isinstance(element, IndexElem))
+    return expressions
 
 
 class SafeSqlDriver(SqlDriver):
@@ -100,6 +153,8 @@ class SafeSqlDriver(SqlDriver):
 
     ALLOWED_STMT_TYPES: ClassVar[set[type]] = {SelectStmt, ExplainStmt, VariableShowStmt}
 
+    # Every entry must treat its arguments as data. Functions that run a text argument as SQL, or that
+    # resolve a type named in it, stay out: this validation never sees that text.
     ALLOWED_FUNCTIONS: ClassVar[set[str]] = {
         # Aggregate functions
         "array_agg",
@@ -396,9 +451,6 @@ class SafeSqlDriver(SqlDriver):
         "pg_client_encoding",
         "pg_encoding_to_char",
         "pg_char_to_encoding",
-        # Validity Checking
-        "pg_input_is_valid",
-        "pg_input_error_info",
         # Object Definition/Information Functions
         "pg_get_serial_sequence",
         "pg_get_viewdef",
@@ -576,8 +628,6 @@ class SafeSqlDriver(SqlDriver):
         "ts_parse",
         "ts_rank",
         "ts_rank_cd",
-        "ts_rewrite",
-        "ts_stat",
         "ts_token_type",
         "tsvector_to_array",
         "websearch_to_tsquery",
@@ -888,11 +938,10 @@ class SafeSqlDriver(SqlDriver):
                 raise ValueError("Untrusted function schema is not allowed")
             if parts[-1] not in cls.ALLOWED_FUNCTIONS:
                 raise ValueError("Function is not allowed")
+            cls._validate_children(_hypothetical_index_expressions(node))
 
-        if isinstance(node, A_Expr):
-            operator_parts = node.name
-            if isinstance(operator_parts, tuple) and len(operator_parts) > 1 and operator_parts[0].sval != "pg_catalog":
-                raise ValueError("Untrusted operator schema is not allowed")
+        if any(len(parts) > 1 and parts[:-1] != ("pg_catalog",) for parts in _operator_names(node)):
+            raise ValueError("Untrusted operator schema is not allowed")
 
         if isinstance(node, TypeName):
             type_parts = node.names
@@ -1067,12 +1116,17 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
     names: set[str] = set()
     operators: set[str] = set()
     types: set[str] = set()
+    # PostgreSQL reads x.name and (x).name as name(x) when there is no such column.
+    row_fields: set[str] = set()
+    value_fields: set[str] = set()
 
     def visit(value: Any) -> None:
         if isinstance(value, FuncCall) and isinstance(value.funcname, tuple) and len(value.funcname) == 1:
             names.add(value.funcname[0].sval)
-        if isinstance(value, A_Expr) and isinstance(value.name, tuple) and len(value.name) == 1:
-            operators.add(value.name[0].sval)
+        if isinstance(value, ColumnRef):
+            row_fields.update(_field_names(value.fields)[1:][-1:])
+        if isinstance(value, A_Indirection):
+            value_fields.update(_field_names(value.indirection))
         if isinstance(value, TypeName):
             type_parts = value.names
             parts = [part.sval for part in type_parts] if isinstance(type_parts, tuple) else []
@@ -1080,6 +1134,8 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                 raise SQLValidationError("Error validating query: untrusted type resolution")
             types.add(parts[-1])
         if isinstance(value, Node):
+            operators.update(parts[0] for parts in _operator_names(value) if len(parts) == 1)
+            visit(_hypothetical_index_expressions(value))
             for attribute in value.__slots__:  # pyright: ignore[reportAttributeAccessIssue]
                 if not attribute.startswith("_"):
                     visit(getattr(value, attribute, None))
@@ -1088,31 +1144,59 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                 visit(item)
 
     visit(statements)
-    if not names and not operators and not types:
+    if not any((names, operators, types, row_fields, value_fields)):
         return
     await cursor.execute(
         """
         SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_proc AS p
             JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-            WHERE (
-                (n.nspname = 'public' AND p.proname = ANY(%s))
-                OR p.oid IN (
-                    SELECT o.oprcode FROM pg_catalog.pg_operator AS o
-                    JOIN pg_catalog.pg_namespace AS op_namespace ON op_namespace.oid = o.oprnamespace
-                    WHERE op_namespace.nspname = 'public' AND o.oprname = ANY(%s)
-                )
-            )
-              AND n.nspname <> 'pg_catalog'
+            WHERE n.nspname = 'public'
+              AND (
+                  p.proname = ANY(%(names)s::pg_catalog.text[])
+                  OR (
+                      p.pronargs >= 1 AND p.pronargs - p.pronargdefaults <= 1
+                      AND (
+                          p.proname = ANY(%(value_fields)s::pg_catalog.text[])
+                          OR (
+                              p.proname = ANY(%(row_fields)s::pg_catalog.text[])
+                              AND (  -- only a function that can take a row
+                                  p.provariadic <> 0
+                                  OR EXISTS (
+                                      SELECT 1 FROM pg_catalog.pg_type AS a
+                                      WHERE a.oid = p.proargtypes[0] AND a.typtype IN ('c', 'p', 'd')
+                                  )
+                                  OR EXISTS (
+                                      SELECT 1 FROM pg_catalog.pg_cast AS c
+                                      JOIN pg_catalog.pg_type AS s ON s.oid = c.castsource
+                                      WHERE c.castcontext = 'i' AND s.typtype = 'c'
+                                  )
+                              )
+                          )
+                      )
+                  )
+              )
               AND NOT EXISTS (
                   SELECT 1 FROM pg_catalog.pg_depend AS d
                   JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
                   WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
                     AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-                    AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY(%s)
+                    AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
               )
         ) OR EXISTS (
-            SELECT 1 FROM pg_catalog.unnest(%s::pg_catalog.text[]) AS requested(name)
+            SELECT 1 FROM pg_catalog.pg_operator AS o
+            JOIN pg_catalog.pg_namespace AS n ON n.oid = o.oprnamespace
+            WHERE n.nspname = 'public'
+              AND o.oprname = ANY(%(operators)s::pg_catalog.text[])
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_depend AS d
+                  JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
+                  WHERE d.classid = 'pg_catalog.pg_operator'::pg_catalog.regclass
+                    AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                    AND d.objid = o.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
+              )
+        ) OR EXISTS (
+            SELECT 1 FROM pg_catalog.unnest(%(types)s::pg_catalog.text[]) AS requested(name)
             WHERE NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_type AS t
                 JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
@@ -1120,7 +1204,14 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
             )
         ) AS untrusted
         """,
-        (sorted(names), sorted(operators), sorted(SafeSqlDriver.ALLOWED_EXTENSIONS), sorted(types)),
+        {
+            "names": sorted(names),
+            "row_fields": sorted(row_fields),
+            "value_fields": sorted(value_fields),
+            "operators": sorted(operators),
+            "types": sorted(types),
+            "extensions": sorted(SafeSqlDriver.ALLOWED_EXTENSIONS),
+        },
     )
     if (await cursor.fetchone())["untrusted"]:
         raise SQLValidationError("Error validating query: untrusted function resolution")
