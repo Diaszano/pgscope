@@ -299,6 +299,8 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 19. A leitura de recurso sai com `ttlMs: 0`, e não 60 s: o cliente não deve reaproveitar a resposta.
 20. URI de recurso com `object_type` vazio dá `INVALID_ARGUMENT`, e não `INVALID_OBJECT_TYPE`. URI desconhecida dá `Resource not found`, sem repetir a URI.
 21. O autocompletar omite `total` quando é zero e `hasMore` quando é falso: o SDK não envia esses valores.
+22. Em uma URI de recurso, só letras sem acento, dígitos e `-._~,` podem aparecer sem codificação. Os outros caracteres precisam de `%XX`: `sys$log` vira `sys%24log`, e `não` vira `n%C3%A3o`. Sem isso, ou com uma sequência `%` inválida, a resposta é `Resource not found`. O Python aceitava esses nomes sem codificar.
+23. Segmento de URI com byte zero ou UTF-8 inválido dá `INVALID_ARGUMENT`.
 
 CI: `golangci-lint`, `govulncheck`, testes com `-race` e integração por versão do PostgreSQL. Os nomes de verificação exigidos hoje (`pr-checks`, `quality`, `Integration (PG 16/17/18)`) são mantidos, e a versão 15 entra como verificação adicional.
 

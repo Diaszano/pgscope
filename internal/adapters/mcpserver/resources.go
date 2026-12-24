@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -96,6 +97,9 @@ func resourceSegments(uri string, names []string) ([]string, error) {
 		}
 		if value == "" {
 			return nil, fault.New(codeInvalidArgument, "The resource URI is missing its "+name+".", false)
+		}
+		if !utf8.ValidString(value) || strings.Contains(value, "\x00") { // PostgreSQL would refuse it as an error of the server
+			return nil, fault.New(codeInvalidArgument, "The resource URI has an invalid "+name+".", false)
 		}
 		if name == "object_type" && !slices.Contains(resourceTypes(), catalog.ObjectType(value)) {
 			return nil, fault.New(codeInvalidObjectType, "Unsupported object type; use one of: table, view, sequence.", false)

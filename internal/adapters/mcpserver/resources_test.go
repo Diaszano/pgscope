@@ -191,6 +191,8 @@ func TestResourceInvalidURI(t *testing.T) {
 		{"pgscope://app//table", "resource_objects", "INVALID_ARGUMENT", "The resource URI is missing its schema."},
 		{"pgscope://app/public/", "resource_objects", "INVALID_ARGUMENT", "The resource URI is missing its object_type."},
 		{"pgscope://app/s3cret/table/", "resource_object_details", "INVALID_ARGUMENT", "The resource URI is missing its name."},
+		{"pgscope://app/s3cret%00/table", "resource_objects", "INVALID_ARGUMENT", "The resource URI has an invalid schema."},
+		{"pgscope://app/public/table/s3cret%FF", "resource_object_details", "INVALID_ARGUMENT", "The resource URI has an invalid name."},
 	} {
 		t.Run(c.uri, func(t *testing.T) {
 			stub := fullCatalog(0)
@@ -342,8 +344,8 @@ func TestCompletionOfEachArgument(t *testing.T) {
 		{"name", "", objects("extension"), []string{}, nil},
 		{"other", "", objects("table"), []string{}, nil},
 	} {
-		stub := fullCatalog(2)
-		client, logs := connectResources(t, &stubLister{list: threeDatabases}, stub)
+		stub, lister := fullCatalog(2), &stubLister{list: threeDatabases}
+		client, logs := connectResources(t, lister, stub)
 		got := completeArgument(t, client, c.name, c.value, c.given)
 		if !slices.Equal(got.Values, c.want) || got.Values == nil || got.Total != len(c.want) || got.HasMore {
 			t.Errorf("%s %q %v = %+v, want %q", c.name, c.value, c.given, got, c.want)
@@ -351,9 +353,29 @@ func TestCompletionOfEachArgument(t *testing.T) {
 		if !slices.Equal(stub.calls, c.calls) || (len(stub.names) == 1 && !slices.Equal(stub.names[0], []string{"app"})) {
 			t.Errorf("%s %q %v: calls = %q %q", c.name, c.value, c.given, stub.names, stub.calls)
 		}
+		if slices.Contains(lister.recorded(), true) {
+			t.Errorf("%s %q forced a discovery", c.name, c.value)
+		}
 		if logs.String() != "" {
 			t.Errorf("logs = %s", logs)
 		}
+	}
+}
+
+func TestCompletionIgnoresTheCaseOfAccents(t *testing.T) {
+	stub := &stubCatalog{schemas: []app.Outcome[[]catalog.Schema]{{Data: []catalog.Schema{{Name: "ÁGUA"}, {Name: "agua"}}}}}
+	client, _ := connectResources(t, &stubLister{}, stub)
+	if got := completeArgument(t, client, "schema", "ág", map[string]string{"database": "app"}); !slices.Equal(got.Values, []string{"ÁGUA"}) {
+		t.Errorf("completion = %+v", got)
+	}
+}
+
+// Only the errors of resources/read are replaced.
+func TestCompletionWithoutRefKeepsItsError(t *testing.T) {
+	client, _ := connectResources(t, &stubLister{}, fullCatalog(0))
+	_, err := client.Complete(t.Context(), &mcp.CompleteParams{Argument: mcp.CompleteParamsArgument{Name: "schema"}})
+	if err == nil || !strings.Contains(err.Error(), "ref") {
+		t.Errorf("error = %v", err)
 	}
 }
 
