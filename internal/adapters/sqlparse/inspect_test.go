@@ -61,6 +61,7 @@ func TestWrittenNames(t *testing.T) {
 		{"SELECT hypopg_create_index('CREATE INDEX ON t (f(a)) INCLUDE ((h(c))) WHERE g(b)')", functions, [][]string{{"f"}, {"g"}, {"h"}}},
 		{"SELECT hypopg_create_index('CREATE INDEX ON t (f(a)); CREATE INDEX ON t (g(a))')", functions, [][]string{{"f"}, {"g"}}},
 		{"SELECT * FROM ROWS FROM (generate_series(1,2), pg_read_file('x'))", functions, [][]string{{"generate_series"}, {"pg_read_file"}}},
+		{"SELECT 1 FROM t TABLESAMPLE public.evil(1), u TABLESAMPLE system(1)", samplingMethods, [][]string{{"public", "evil"}, {"system"}}},
 		{"SELECT 'x'::public.d, 'y'::text", types, [][]string{{"public", "d"}, {"text"}}},
 	}
 	for _, c := range cases {
@@ -76,9 +77,10 @@ func TestWrittenNames(t *testing.T) {
 	}
 }
 
-func functions(f access.Facts) [][]string { return f.Functions }
-func operators(f access.Facts) [][]string { return f.Operators }
-func types(f access.Facts) [][]string     { return f.Types }
+func functions(f access.Facts) [][]string       { return f.Functions }
+func operators(f access.Facts) [][]string       { return f.Operators }
+func samplingMethods(f access.Facts) [][]string { return f.SamplingMethods }
+func types(f access.Facts) [][]string           { return f.Types }
 
 func TestFields(t *testing.T) {
 	cases := []struct {
@@ -126,8 +128,9 @@ func TestNodesAndFlags(t *testing.T) {
 	if want := []string{"SelectStmt", "VariableShowStmt"}; !slices.Equal(facts.Statements, want) {
 		t.Errorf("statements = %v, want %v", facts.Statements, want)
 	}
-	if !inspect(t, "EXPLAIN (FORMAT JSON, ANALYZE false) SELECT 1").ExplainAnalyze {
-		t.Error("ANALYZE false is not reported")
+	options := inspect(t, "EXPLAIN (FORMAT JSON, ANALYZE false) SELECT 1").ExplainOptions
+	if want := []string{"format", "analyze"}; !slices.Equal(options, want) {
+		t.Errorf("explain options = %v, want %v", options, want)
 	}
 	for sql, want := range map[string]bool{
 		"SELECT a LIKE 'x%'": false, "SELECT a LIKE ''": false, "SELECT a NOT ILIKE b": true, "SELECT a LIKE 1": true, "SELECT a LIKE NULL": true,

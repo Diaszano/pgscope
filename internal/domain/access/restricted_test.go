@@ -35,7 +35,11 @@ func TestCheckRestrictedRefuses(t *testing.T) {
 		"type in public":            func(f *access.Facts) { f.Types = [][]string{{"public", "d"}} },
 		"type without name":         func(f *access.Facts) { f.Types = [][]string{{}} },
 		"like not constant":         func(f *access.Facts) { f.LikeNotConstant = true },
-		"explain analyze":           func(f *access.Facts) { f.ExplainAnalyze = true },
+		"explain analyze":           func(f *access.Facts) { f.ExplainOptions = []string{"format", "analyze"} },
+		"unknown explain option":    func(f *access.Facts) { f.ExplainOptions = []string{"evil"} },
+		"unknown sampling method":   func(f *access.Facts) { f.SamplingMethods = [][]string{{"evil"}} },
+		"sampling method in public": func(f *access.Facts) { f.SamplingMethods = [][]string{{"public", "system"}} },
+		"sampling without name":     func(f *access.Facts) { f.SamplingMethods = [][]string{{}} },
 	}
 	want := fault.Error{Code: "SQL_VALIDATION_FAILED", Message: "The SQL statement is not allowed."}
 	for name, change := range cases {
@@ -55,8 +59,12 @@ func TestCheckRestrictedAccepts(t *testing.T) {
 		"qualified function": func(f *access.Facts) { f.Functions = [][]string{{"pg_catalog", "lower"}} },
 		"qualified operator": func(f *access.Facts) { f.Operators = [][]string{{"pg_catalog", "="}} },
 		"explain":            func(f *access.Facts) { f.Statements = []string{"ExplainStmt"} },
-		"show":               func(f *access.Facts) { f.Statements = []string{"VariableShowStmt"} },
-		"two selects":        func(f *access.Facts) { f.Statements = []string{"SelectStmt", "SelectStmt"} },
+		"explain options": func(f *access.Facts) {
+			f.ExplainOptions = []string{"format", "verbose", "costs", "settings", "generic_plan", "buffers", "summary", "memory"}
+		},
+		"sampling methods": func(f *access.Facts) { f.SamplingMethods = [][]string{{"system"}, {"pg_catalog", "bernoulli"}} },
+		"show":             func(f *access.Facts) { f.Statements = []string{"VariableShowStmt"} },
+		"two selects":      func(f *access.Facts) { f.Statements = []string{"SelectStmt", "SelectStmt"} },
 	}
 	for name, change := range cases {
 		f := selectOne()

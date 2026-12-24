@@ -16,5 +16,6 @@ type Facts struct {
 	Functions, Operators, Types [][]string // name parts as written, qualified or not
 	Names                       Names
 	LikeNotConstant             bool
-	ExplainAnalyze              bool
+	ExplainOptions              []string   // as the parser names them
+	SamplingMethods             [][]string // of TABLESAMPLE; not in Names because only built-in ones are allowed
 }

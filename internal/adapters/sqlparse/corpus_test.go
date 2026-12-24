@@ -209,6 +209,10 @@ ORDER BY  name`,
 	// test_restricted_accepts_checked_index_definitions
 	"SELECT hypopg_create_index('CREATE INDEX ON public.items USING gin (name gin_trgm_ops) INCLUDE (id)')",
 	"SELECT hypopg_create_index('CREATE INDEX ON items (lower(name), id DESC) WHERE id > 10')",
+	// not in the Python corpus
+	"EXPLAIN (FORMAT JSON, VERBOSE, COSTS off) SELECT 1",
+	"SELECT * FROM t TABLESAMPLE system (1)",
+	"SELECT * FROM t TABLESAMPLE pg_catalog.bernoulli (1)",
 }
 
 var rejected = []string{
@@ -344,6 +348,12 @@ SELECT * FROM users;`,
 	"SELECT * FROM t WHERE a ILIKE lower('X')",
 	"EXPLAIN DELETE FROM t",
 	"EXPLAIN (ANALYZE false) SELECT 1",
+	"EXPLAIN (FORMAT JSON, ANALYZE false) SELECT 1",
+	"EXPLAIN (evil 'x') SELECT 1",
+	`EXPLAIN ("Evil") SELECT 1`,
+	"SELECT * FROM t TABLESAMPLE evil(1)",
+	"SELECT * FROM t TABLESAMPLE public.evil(1)",
+	"SELECT * FROM t TABLESAMPLE public.system(1)",
 	"SELECT (SELECT 1 FROM t FOR UPDATE)",
 	"SELECT 1; SELECT pg_sleep(1)",
 	"SELECT 1 ORDER BY pg_sleep(1)",

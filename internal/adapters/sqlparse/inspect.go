@@ -45,6 +45,9 @@ type visitor struct {
 }
 
 // visit records message and everything below it, parents first.
+//
+// The C library writes an empty Node for a type it cannot serialize, which this walk would skip. No
+// statement reaches that in v18.1.0; check it again when upgrading the library.
 func (v *visitor) visit(message protoreflect.Message) {
 	switch name := string(message.Descriptor().Name()); name {
 	case "RawStmt", "Node": // wrappers, not nodes of the statement
@@ -93,10 +96,11 @@ func (v *visitor) record(node any) {
 	case *pg.RangeFunction:
 		v.fromFunctions[n.GetAlias().GetAliasname()] = true
 	case *pg.ExplainStmt:
-		// ANALYZE false is refused too, so that its value needs no reading.
-		if slices.ContainsFunc(n.GetOptions(), func(o *pg.Node) bool { return o.GetDefElem().GetDefname() == "analyze" }) {
-			v.facts.ExplainAnalyze = true
+		for _, option := range n.GetOptions() {
+			v.facts.ExplainOptions = append(v.facts.ExplainOptions, option.GetDefElem().GetDefname())
 		}
+	case *pg.RangeTableSample:
+		v.facts.SamplingMethods = append(v.facts.SamplingMethods, texts(n.GetMethod()))
 	case *pg.A_Expr:
 		v.recordExpression(n)
 	case *pg.SubLink:

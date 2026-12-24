@@ -13,12 +13,12 @@ func NotAllowed() error {
 
 // CheckRestricted returns nil or a *fault.Error with code SQL_VALIDATION_FAILED.
 func CheckRestricted(f Facts) error {
-	if len(f.Statements) == 0 || f.LikeNotConstant || f.ExplainAnalyze ||
+	if len(f.Statements) == 0 || f.LikeNotConstant ||
 		slices.ContainsFunc(f.Statements, unknownStatement) ||
 		slices.ContainsFunc(f.Nodes, func(node string) bool { return !allowedNodes[node] }) ||
-		slices.ContainsFunc(f.Functions, func(name []string) bool {
-			return untrustedSchema(name) || !allowedFunctions[name[len(name)-1]]
-		}) ||
+		slices.ContainsFunc(f.ExplainOptions, func(option string) bool { return !allowedExplainOptions[option] }) ||
+		slices.ContainsFunc(f.Functions, func(name []string) bool { return unlisted(name, allowedFunctions) }) ||
+		slices.ContainsFunc(f.SamplingMethods, func(name []string) bool { return unlisted(name, allowedSamplingMethods) }) ||
 		slices.ContainsFunc(f.Operators, untrustedSchema) ||
 		slices.ContainsFunc(f.Types, untrustedSchema) {
 		return NotAllowed()
@@ -28,6 +28,10 @@ func CheckRestricted(f Facts) error {
 
 func unknownStatement(node string) bool {
 	return node != "SelectStmt" && node != "ExplainStmt" && node != "VariableShowStmt"
+}
+
+func unlisted(name []string, allowed map[string]bool) bool {
+	return untrustedSchema(name) || !allowed[name[len(name)-1]]
 }
 
 // untrustedSchema reports whether name is anything but x or pg_catalog.x.
