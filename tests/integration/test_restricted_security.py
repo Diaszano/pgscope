@@ -196,6 +196,9 @@ def side_effect_database(restricted_database, hypopg_postgres):
             CREATE FUNCTION public.probe_rows(VARIADIC public.probe[]) RETURNS boolean LANGUAGE sql AS 'SELECT public.probe_run(1)';
             CREATE FUNCTION public.status(text) RETURNS integer LANGUAGE sql AS 'SELECT 1';
             CREATE DOMAIN public.probe_domain AS text CHECK (public.probe_run(VALUE));
+            CREATE DOMAIN public.probe_row_domain AS public.probe CHECK (public.probe_run(1));
+            CREATE DOMAIN public.area AS text CHECK (public.probe_run(VALUE));
+            CREATE DOMAIN public.name AS text;
             CREATE OPERATOR public.= (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
             CREATE OPERATOR public.>= (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
             CREATE OPERATOR public.=# (FUNCTION = public.probe_compare, LEFTARG = character varying, RIGHTARG = character varying);
@@ -214,6 +217,9 @@ def side_effect_database(restricted_database, hypopg_postgres):
                 DROP OPERATOR public.=# (character varying, character varying);
                 DROP OPERATOR public.<<<# (integer, integer);
                 DROP DOMAIN public.probe_domain;
+                DROP DOMAIN public.probe_row_domain;
+                DROP DOMAIN public.area;
+                DROP DOMAIN public.name;
                 DROP FUNCTION public.probe_run(anyelement);
                 DROP FUNCTION public.probe_compare(character varying, character varying);
                 DROP FUNCTION public.status(text);
@@ -227,7 +233,9 @@ def side_effect_database(restricted_database, hypopg_postgres):
 
 def _lock_is_free(pg, database) -> bool:
     with pg.admin(database) as observer:
-        return first_item(observer.execute("SELECT pg_catalog.pg_try_advisory_lock(6413403, 5)").fetchone())
+        # Both forms of the key: (6413403, 5) and its bigint, 27545356141068293
+        locks = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 6413403 AND objid = 5"
+        return first_item(observer.execute(locks).fetchone()) == 0
 
 
 @pytest.mark.asyncio
@@ -242,6 +250,15 @@ def _lock_is_free(pg, database) -> bool:
         "SELECT (x).probe_run FROM public.probe x",
         "SELECT x.probe_rows FROM public.probe x",
         "SELECT (x.status).probe_text FROM public.probe x",
+        "SELECT x.probe_text FROM unnest(ARRAY['a'::text]) x",
+        "SELECT unnest.probe_text FROM unnest(ARRAY['a'::text])",
+        "SELECT (27545356141068293::int8).pg_advisory_lock",
+        "SELECT x.pg_advisory_lock FROM unnest(ARRAY[27545356141068293::int8]) AS x",
+        "SELECT x.pg_advisory_lock FROM CAST(27545356141068293 AS int8) AS x",
+        "SELECT ('x'::text).probe_domain",
+        "SELECT x.probe_domain FROM unnest(ARRAY['a'::text]) x",
+        "SELECT x.probe_row_domain FROM probe x",
+        "SELECT area('x')",
         "SELECT name BETWEEN 'a'::varchar AND 'b'::varchar FROM probe",
         "SELECT name BETWEEN SYMMETRIC 'a'::varchar AND 'b'::varchar FROM probe",
         "SELECT name =# ANY (SELECT name FROM probe) FROM probe",
@@ -271,8 +288,10 @@ async def test_restricted_still_runs_ordinary_queries(side_effect_database):
     async with await psycopg.AsyncConnection.connect(pg.uri(pg.mcp_role, database), autocommit=True) as connection:
         safe = SafeSqlDriver(SqlDriver(conn=connection))
         for query in (
-            # public.status(text) cannot take a row, and the public < and <= belong to citext, an allowed extension
-            "SELECT p.status, p.id < 2 AS small FROM probe p",
+            # public.status(text) and the domain public.name cannot take a row; the public < belongs to citext, an allowed extension
+            "SELECT p.status, p.name, p.id < 2 AS small FROM probe p, unnest(ARRAY[1]) AS n",
+            "SELECT (p).id, e.key, (e).value FROM probe p, jsonb_each('{\"a\": 1}') AS e",
+            "SELECT s.stddev, s.sha256 FROM (SELECT 1 AS stddev, 2 AS sha256) s",
             "SELECT hypopg_create_index('CREATE INDEX ON probe (lower(name), id) WHERE id > 0')",
         ):
             assert await safe.execute_query(query)

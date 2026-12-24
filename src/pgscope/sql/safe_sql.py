@@ -134,7 +134,8 @@ def _hypothetical_index_expressions(node: Any) -> list[Any]:
         if not isinstance(index, IndexStmt):
             raise SQLValidationError("Only CREATE INDEX is allowed in an index definition")
         expressions.append(index.whereClause)
-        expressions.extend(element.expr for element in index.indexParams or () if isinstance(element, IndexElem))
+        elements = (*(index.indexParams or ()), *(index.indexIncludingParams or ()))
+        expressions.extend(element.expr for element in elements if isinstance(element, IndexElem))
     return expressions
 
 
@@ -1116,17 +1117,23 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
     names: set[str] = set()
     operators: set[str] = set()
     types: set[str] = set()
-    # PostgreSQL reads x.name and (x).name as name(x) when there is no such column.
-    row_fields: set[str] = set()
+    # PostgreSQL reads x.name and (x).name as name(x) when there is no such column. In x.name, x is a row,
+    # unless it stands for a function in FROM, which may return a plain value.
+    qualified_names: set[tuple[str, str]] = set()
     value_fields: set[str] = set()
+    function_aliases: set[str | None] = set()
 
     def visit(value: Any) -> None:
         if isinstance(value, FuncCall) and isinstance(value.funcname, tuple) and len(value.funcname) == 1:
             names.add(value.funcname[0].sval)
         if isinstance(value, ColumnRef):
-            row_fields.update(_field_names(value.fields)[1:][-1:])
+            column_path = _field_names(value.fields)
+            if len(column_path) > 1:
+                qualified_names.add((column_path[-2], column_path[-1]))
         if isinstance(value, A_Indirection):
             value_fields.update(_field_names(value.indirection))
+        if isinstance(value, RangeFunction):
+            function_aliases.add(value.alias.aliasname if isinstance(value.alias, Alias) else None)
         if isinstance(value, TypeName):
             type_parts = value.names
             parts = [part.sval for part in type_parts] if isinstance(type_parts, tuple) else []
@@ -1144,6 +1151,9 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                 visit(item)
 
     visit(statements)
+    # Without an alias, the function gets a name that PostgreSQL picks, so any qualifier may be it.
+    value_fields |= {name for qualifier, name in qualified_names if None in function_aliases or qualifier in function_aliases}
+    row_fields = {name for _, name in qualified_names} - value_fields
     if not any((names, operators, types, row_fields, value_fields)):
         return
     await cursor.execute(
@@ -1151,9 +1161,9 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
         SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_proc AS p
             JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'public'
+            WHERE n.nspname IN ('pg_catalog', 'public')
               AND (
-                  p.proname = ANY(%(names)s::pg_catalog.text[])
+                  (n.nspname = 'public' AND p.proname = ANY(%(names)s::pg_catalog.text[]))
                   OR (
                       p.pronargs >= 1 AND p.pronargs - p.pronargdefaults <= 1
                       AND (
@@ -1176,12 +1186,34 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
                       )
                   )
               )
-              AND NOT EXISTS (
-                  SELECT 1 FROM pg_catalog.pg_depend AS d
-                  JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
-                  WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                    AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
-                    AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
+              AND NOT (  -- what an explicit call may use: the allowlist, and conversions to a built-in type
+                  n.nspname = 'pg_catalog'
+                  AND (
+                      p.proname = ANY(%(allowed)s::pg_catalog.text[])
+                      OR EXISTS (
+                          SELECT 1 FROM pg_catalog.pg_type AS t
+                          WHERE t.typnamespace = n.oid AND t.typname = p.proname AND t.typtype IN ('b', 'r', 'm')
+                      )
+                  )
+              )
+              AND NOT (
+                  (p.proname = ANY(%(allowed)s::pg_catalog.text[]) OR p.proname = ANY(%(names)s::pg_catalog.text[]))
+                  AND EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_depend AS d
+                      JOIN pg_catalog.pg_extension AS e ON e.oid = d.refobjid
+                      WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                        AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                        AND d.objid = p.oid AND d.deptype = 'e' AND e.extname = ANY(%(extensions)s::pg_catalog.text[])
+                  )
+              )
+        ) OR EXISTS (  -- name(x) also converts x to a type; a domain runs its CHECK
+            SELECT 1 FROM pg_catalog.pg_type AS t
+            JOIN pg_catalog.pg_namespace AS n ON n.oid = t.typnamespace
+            WHERE n.nspname = 'public' AND t.typtype = 'd'
+              AND (
+                  t.typname = ANY(%(names)s::pg_catalog.text[])
+                  OR t.typname = ANY(%(value_fields)s::pg_catalog.text[])
+                  OR (t.typname = ANY(%(row_fields)s::pg_catalog.text[]) AND t.typcategory = 'C')
               )
         ) OR EXISTS (
             SELECT 1 FROM pg_catalog.pg_operator AS o
@@ -1208,6 +1240,7 @@ async def validate_restricted_function_resolution(cursor: Any, query: str) -> No
             "names": sorted(names),
             "row_fields": sorted(row_fields),
             "value_fields": sorted(value_fields),
+            "allowed": sorted(SafeSqlDriver.ALLOWED_FUNCTIONS),
             "operators": sorted(operators),
             "types": sorted(types),
             "extensions": sorted(SafeSqlDriver.ALLOWED_EXTENSIONS),
