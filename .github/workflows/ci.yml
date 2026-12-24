@@ -42,7 +42,9 @@ jobs:
         uses: Diaszano/workflows/actions/setup@v2
         with:
           install: go mod download
-          cache-paths: ~/go/pkg/mod
+          cache-paths: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
           cache-key-files: go.sum
 
       # The same task runs locally: fmt-check, lint, vuln, test and build of mise.toml
@@ -74,7 +76,9 @@ jobs:
         with:
           tools: go
           install: go mod download
-          cache-paths: ~/go/pkg/mod
+          cache-paths: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
           cache-key-files: go.sum
 
       - name: Build PostgreSQL container image with HypoPG
