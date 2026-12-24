@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,8 +76,14 @@ func newLogger() (*slog.Logger, *syncBuffer) {
 func connect(t *testing.T, lister DatabaseLister, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, *syncBuffer, error) {
 	t.Helper()
 	logger, logs := newLogger()
+	client, err := connectTo(t, New("1.2.3", lister, logger), opts)
+	return client, logs, err
+}
+
+func connectTo(t *testing.T, s *mcp.Server, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, error) {
+	t.Helper()
 	serverSide, clientSide := mcp.NewInMemoryTransports()
-	server, err := New("1.2.3", lister, logger).Connect(t.Context(), serverSide, nil)
+	server, err := s.Connect(t.Context(), serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +92,7 @@ func connect(t *testing.T, lister DatabaseLister, opts *mcp.ClientSessionOptions
 	if err == nil {
 		t.Cleanup(func() { _ = client.Close() })
 	}
-	return client, logs, err
+	return client, err
 }
 
 func mustConnect(t *testing.T, lister DatabaseLister) (*mcp.ClientSession, *syncBuffer) {
@@ -204,7 +212,7 @@ func TestRefreshReachesTheCatalog(t *testing.T) {
 }
 
 func TestPublicErrorShape(t *testing.T) {
-	client, _ := mustConnect(t, &stubLister{list: func(context.Context) ([]app.DatabaseInfo, error) {
+	client, logs := mustConnect(t, &stubLister{list: func(context.Context) ([]app.DatabaseInfo, error) {
 		return nil, fmt.Errorf("listing: %w", fault.New("DATABASE_UNAVAILABLE", "m", true))
 	}})
 	res := callListDatabases(t, client, nil)
@@ -215,32 +223,43 @@ func TestPublicErrorShape(t *testing.T) {
 		t.Errorf("text = %q", got)
 	}
 	assertJSON(t, toJSON(t, res.StructuredContent), `{"error":{"code":"DATABASE_UNAVAILABLE","message":"m","retryable":true}}`)
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_databases", ErrorType: "*fault.Error", Code: "DATABASE_UNAVAILABLE"})
 }
 
 func TestUnknownErrorIsHidden(t *testing.T) {
 	client, logs := mustConnect(t, &stubLister{list: func(context.Context) ([]app.DatabaseInfo, error) {
-		return nil, errors.New("password=s3cret")
+		return nil, fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", errors.New("password=s3cret")))
 	}})
 	res := callListDatabases(t, client, nil)
 	assertInternalError(t, res)
 	if strings.Contains(toJSON(t, res), "s3cret") || strings.Contains(logs.String(), "s3cret") {
 		t.Errorf("the secret leaked: result %s, logs %s", toJSON(t, res), logs)
 	}
-	assertLogged(t, logs, "ERROR", "list_databases", "*errors.errorString")
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_databases", ErrorType: "*errors.errorString"})
 }
 
-func assertLogged(t *testing.T, logs *syncBuffer, level, operation, errorType string) {
+type logRecord struct {
+	Level     string `json:"level"`
+	Operation string `json:"operation"`
+	ErrorType string `json:"error_type"`
+	Code      string `json:"code"`
+	Status    int    `json:"status"`
+	Reason    string `json:"reason"`
+}
+
+func onlyRecord(t *testing.T, logs *syncBuffer) logRecord {
 	t.Helper()
-	var record struct {
-		Level     string `json:"level"`
-		Operation string `json:"operation"`
-		ErrorType string `json:"error_type"`
-	}
+	var record logRecord
 	if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
 		t.Fatalf("want exactly one log record, got %q: %v", logs, err)
 	}
-	if record.Level != level || record.Operation != operation || record.ErrorType != errorType {
-		t.Errorf("log record = %+v", record)
+	return record
+}
+
+func assertLogged(t *testing.T, logs *syncBuffer, want logRecord) {
+	t.Helper()
+	if got := onlyRecord(t, logs); got != want {
+		t.Errorf("log record = %+v, want %+v", got, want)
 	}
 }
 
@@ -266,7 +285,7 @@ func TestPanicBecomesAnError(t *testing.T) {
 			if strings.Contains(logs.String(), "s3cret") || strings.Contains(logs.String(), "goroutine") {
 				t.Errorf("the panic leaked: %s", logs)
 			}
-			assertLogged(t, logs, "ERROR", "list_databases", c.errorType)
+			assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_databases", ErrorType: c.errorType})
 			if next := callListDatabases(t, client, nil); next.IsError {
 				t.Error("the call after the panic failed")
 			}
@@ -276,18 +295,130 @@ func TestPanicBecomesAnError(t *testing.T) {
 
 func TestPanicOutsideAToolBecomesAProtocolError(t *testing.T) {
 	logger, logs := newLogger()
-	handler := recoverPanics(logger)(func(context.Context, string, mcp.Request) (mcp.Result, error) { panic("s3cret") })
+	handler := containFailures(nil, logger)(func(context.Context, string, mcp.Request) (mcp.Result, error) { panic("s3cret") })
 	res, err := handler(t.Context(), "tools/list", &mcp.ListToolsRequest{})
 	if res != nil || err == nil || !strings.Contains(err.Error(), "The operation failed.") || strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("got %v, %v", res, err)
 	}
-	assertLogged(t, logs, "ERROR", "tools/list", "string")
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "tools/list", ErrorType: "string"})
 }
 
-func TestCancellationIsNotLoggedAsAnError(t *testing.T) {
+func TestCancellationLevelDependsOnTheRequest(t *testing.T) {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, c := range []struct {
+		name, level string
+		ctx         context.Context
+	}{
+		{"client left", "DEBUG", gone},
+		{"client still there", "ERROR", t.Context()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logger, logs := newLogger()
+			errorResult(c.ctx, fmt.Errorf("listing: %w", context.Canceled), "list_databases", logger)
+			assertLogged(t, logs, logRecord{Level: c.level, Operation: "list_databases", ErrorType: "*errors.errorString"})
+		})
+	}
+}
+
+func TestJoinedErrorIsLoggedByItsFirstCause(t *testing.T) {
 	logger, logs := newLogger()
-	errorResult(fmt.Errorf("listing: %w", context.Canceled), "list_databases", logger)
-	assertLogged(t, logs, "DEBUG", "list_databases", "*fmt.wrapError")
+	errorResult(t.Context(), errors.Join(fmt.Errorf("a: %w", &net.ParseError{}), errors.New("b")), "op", logger)
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "op", ErrorType: "*net.ParseError"})
+}
+
+type failingJSON struct{ V string }
+
+func (failingJSON) MarshalJSON() ([]byte, error) { return nil, errors.New("password=s3cret") }
+
+func throwaway[Out any](s *mcp.Server, schema any, out Out, err error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "throwaway", OutputSchema: schema},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, Out, error) {
+			return nil, out, err
+		})
+}
+
+// The tools here use the SDK directly, so the boundary must hold without the help of addTool.
+func TestFailuresAroundAHandlerAreContained(t *testing.T) {
+	type float struct{ V float64 }
+	for _, c := range []struct {
+		name string
+		add  func(*mcp.Server)
+		args map[string]any
+	}{
+		{"output fails its schema", func(s *mcp.Server) {
+			schema := json.RawMessage(`{"type":"object","properties":{"v":{"type":"integer"}}}`)
+			throwaway(s, schema, map[string]any{"v": "password=s3cret"}, nil)
+		}, nil},
+		{"output fails to marshal", func(s *mcp.Server) { throwaway(s, nil, failingJSON{}, nil) }, nil},
+		{"NaN", func(s *mcp.Server) { throwaway(s, nil, float{math.NaN()}, nil) }, nil},
+		{"plain error", func(s *mcp.Server) { throwaway(s, nil, float{}, errors.New("password=s3cret")) }, nil},
+		{"invalid argument of a tool registered without addTool", func(s *mcp.Server) { throwaway(s, nil, float{}, nil) }, map[string]any{"x": "s3cret"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logger, logs := newLogger()
+			s := New("1.2.3", &stubLister{}, logger)
+			c.add(s)
+			client, err := connectTo(t, s, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "throwaway", Arguments: c.args})
+			if err != nil {
+				t.Fatalf("protocol error instead of a tool error: %v", err)
+			}
+			assertInternalError(t, res)
+			if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
+				t.Errorf("the secret leaked: result %s, logs %s", toJSON(t, res), logs)
+			}
+			if got := onlyRecord(t, logs); got.Level != "ERROR" || got.Operation != "throwaway" || got.ErrorType == "" {
+				t.Errorf("log record = %+v", got)
+			}
+		})
+	}
+}
+
+func TestReturnedFaultKeepsItsCode(t *testing.T) {
+	logger, logs := newLogger()
+	s := New("1.2.3", &stubLister{}, logger)
+	throwaway(s, nil, struct{}{}, error(fault.New("QUERY_TIMEOUT", "m", true)))
+	client, err := connectTo(t, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "throwaway"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || text(t, res) != "Error: m" {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+	assertJSON(t, toJSON(t, res.StructuredContent), `{"error":{"code":"QUERY_TIMEOUT","message":"m","retryable":true}}`)
+	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "throwaway", ErrorType: "*fault.Error", Code: "QUERY_TIMEOUT"})
+}
+
+func TestInvalidArgument(t *testing.T) {
+	lister := &stubLister{}
+	client, logs := mustConnect(t, lister)
+	res := callListDatabases(t, client, map[string]any{"refresh": "s3cret"})
+	message, ok := strings.CutPrefix(text(t, res), "Error: ")
+	if !res.IsError || !ok || !strings.Contains(message, "refresh") || !strings.Contains(message, "boolean") {
+		t.Errorf("result does not explain the mistake: %s", toJSON(t, res))
+	}
+	assertJSON(t, toJSON(t, res.StructuredContent),
+		`{"error":{"code":"INVALID_ARGUMENT","message":`+toJSON(t, message)+`,"retryable":false}}`)
+	if strings.Contains(logs.String(), "s3cret") {
+		t.Errorf("the argument was logged: %s", logs)
+	}
+	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "list_databases", ErrorType: "*fault.Error", Code: "INVALID_ARGUMENT"})
+	if n := len(lister.recorded()); n != 0 {
+		t.Errorf("List was called %d times", n)
+	}
+}
+
+func TestCapabilities(t *testing.T) {
+	client, _ := mustConnect(t, &stubLister{})
+	assertJSON(t, toJSON(t, client.InitializeResult().Capabilities), `{"tools":{}}`)
 }
 
 func TestToolListIsCacheable(t *testing.T) {

@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -31,22 +30,21 @@ type databaseEntry struct {
 	CatalogStale    bool           `json:"catalog_stale"`
 }
 
-func addListDatabases(s *mcp.Server, databases DatabaseLister, logger *slog.Logger) {
-	const name = "list_databases"
-	mcp.AddTool(s, &mcp.Tool{
-		Name: name,
+func addListDatabases(t toolSet, databases DatabaseLister) {
+	addTool(t, &mcp.Tool{
+		Name: "list_databases",
 		Description: "List the databases this server can use, with the default, connection state and whether the catalog is stale. " +
 			"Never opens connections. Pass refresh=true to re-query the catalog.",
 		Annotations: &mcp.ToolAnnotations{Title: "List Databases", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listDatabasesInput) (*mcp.CallToolResult, listDatabasesOutput, error) {
+	}, func(ctx context.Context, in listDatabasesInput) (listDatabasesOutput, error) {
 		infos, err := databases.List(ctx, in.Refresh)
 		if err != nil {
-			return errorResult(err, name, logger), listDatabasesOutput{}, nil
+			return listDatabasesOutput{}, err
 		}
 		out := listDatabasesOutput{Databases: make([]databaseEntry, len(infos))}
 		for i, info := range infos {
 			out.Databases[i] = databaseEntry(info)
 		}
-		return nil, out, nil
+		return out, nil
 	})
 }

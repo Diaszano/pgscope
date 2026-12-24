@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +27,7 @@ type HTTPOptions struct {
 
 // Handler serves s at /mcp. With a token, a request is refused in this order, whatever
 // its path and method: 401 for the token, 421 for the Host, 403 for the Origin.
+// Without one, a Host or an Origin that is not loopback is refused with 403.
 func Handler(s *mcp.Server, o HTTPOptions, logger *slog.Logger) http.Handler {
 	authenticated := o.Token != ""
 	mux := http.NewServeMux()
@@ -37,13 +40,12 @@ func Handler(s *mcp.Server, o HTTPOptions, logger *slog.Logger) http.Handler {
 		DisableLocalhostProtection: authenticated,
 	}))
 	if !authenticated {
-		return checkOrigin(mux, isLoopbackOrigin, logger)
+		return checkHost(checkOrigin(mux, isLoopbackOrigin, logger), isLoopbackHost, http.StatusForbidden, logger)
 	}
-	listed := func(origin string) bool { return slices.Contains(o.Origins, origin) }
 	return auth.RequireBearerToken(verifier(o.Token), &auth.RequireBearerTokenOptions{
 		Scopes:                 []string{tokenScope},
 		AllowMissingExpiration: true, // the configured token does not expire
-	})(checkHost(checkOrigin(mux, listed, logger), o.Hosts, logger))
+	})(checkHost(checkOrigin(mux, listed(o.Origins), logger), listed(o.Hosts), http.StatusMisdirectedRequest, logger))
 }
 
 func verifier(token string) auth.TokenVerifier {
@@ -57,10 +59,17 @@ func verifier(token string) auth.TokenVerifier {
 	}
 }
 
-func checkHost(next http.Handler, hosts []string, logger *slog.Logger) http.Handler {
+// listed compares without case, as hosts and schemes are defined, but does not add default ports.
+func listed(values []string) func(string) bool {
+	return func(got string) bool {
+		return slices.ContainsFunc(values, func(v string) bool { return strings.EqualFold(v, got) })
+	}
+}
+
+func checkHost(next http.Handler, allowed func(string) bool, status int, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !slices.Contains(hosts, r.Host) {
-			refuse(w, logger, http.StatusMisdirectedRequest, "Host not allowed")
+		if !allowed(r.Host) {
+			refuse(w, logger, status, "Host not allowed")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -88,12 +97,21 @@ func refuse(w http.ResponseWriter, logger *slog.Logger, status int, reason strin
 
 func isLoopbackOrigin(origin string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && isLoopback(u.Hostname())
+}
+
+func isLoopbackHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil { // no port
+		host = strings.Trim(hostport, "[]")
 	}
-	if u.Hostname() == "localhost" {
+	return isLoopback(host)
+}
+
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
-	addr, err := netip.ParseAddr(u.Hostname())
+	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.IsLoopback()
 }

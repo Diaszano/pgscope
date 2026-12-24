@@ -112,6 +112,8 @@ func TestHTTPWithToken(t *testing.T) {
 		{"host not listed on an unknown path", request{path: "/other", host: "evil.example", header: auth(bearer, "")}, 421},
 		{"origin not listed", request{host: host, header: auth(bearer, "https://evil.example")}, 403},
 		{"origin with another scheme", request{host: host, header: auth(bearer, "http://client.example.test")}, 403},
+		{"host in another case", request{host: "MCP.Example.Test", header: auth(bearer, "")}, 200},
+		{"origin in another case", request{host: host, header: auth(bearer, "HTTPS://Client.Example.Test")}, 200},
 		{"null origin", request{host: host, header: auth(bearer, "null")}, 403},
 		{"loopback origin not listed", request{host: host, header: auth(bearer, "http://localhost:3000")}, 403},
 		{"origin not listed on GET", request{method: http.MethodGet, host: host, header: auth(bearer, "https://evil.example")}, 403},
@@ -200,7 +202,13 @@ func TestHTTPWithoutToken(t *testing.T) {
 		{"http://localhost.evil.example", "", 403},
 		{"http://localhost@evil.example", "", 403},
 		{"null", "", 403},
+		{"ftp://localhost", "", 403},
+		{"HTTP://LocalHost:3000", "", 200},
 		{"", "evil.example", 403},
+		{"", "localhost.evil.example", 403},
+		{"", "192.0.2.1:8000", 403},
+		{"", "LocalHost:9999", 200},
+		{"", "[::1]", 200},
 	} {
 		t.Run(c.origin+" "+c.host, func(t *testing.T) {
 			lister := &stubLister{}
@@ -216,14 +224,87 @@ func TestHTTPWithoutToken(t *testing.T) {
 	}
 }
 
+func TestHTTPRefusals(t *testing.T) {
+	const bearer = "Bearer " + testToken
+	for _, c := range []struct {
+		name    string
+		options HTTPOptions
+		host    string
+		origins []string
+		path    string
+		status  int
+		reason  string
+	}{
+		{"host with token", withToken(), "evil.example", nil, "/mcp", 421, "Host not allowed"},
+		{"origin with token", withToken(), "mcp.example.test", []string{"https://evil.example"}, "/mcp", 403, "Origin not allowed"},
+		{"second origin", withToken(), "mcp.example.test", []string{"https://client.example.test", "https://evil.example"}, "/mcp", 403, "Origin not allowed"},
+		{"host without token", HTTPOptions{}, "evil.example", nil, "/mcp", 403, "Host not allowed"},
+		{"host without token on an unknown path", HTTPOptions{}, "evil.example", nil, "/other", 403, "Host not allowed"},
+		{"origin without token", HTTPOptions{}, "", []string{"https://evil.example"}, "/mcp", 403, "Origin not allowed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lister := &stubLister{}
+			server, logs := startHTTP(t, lister, c.options)
+			req := request{path: c.path, host: c.host, header: map[string]string{"Authorization": bearer}}.build(t, t.Context(), server)
+			for _, origin := range c.origins {
+				req.Header.Add("Origin", origin)
+			}
+			resp, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != c.status || string(body) != c.reason+"\n" {
+				t.Errorf("got %d %q, want %d %q", resp.StatusCode, body, c.status, c.reason)
+			}
+			assertLogged(t, logs, logRecord{Level: "WARN", Status: c.status, Reason: c.reason})
+			if len(lister.recorded()) != 0 {
+				t.Error("List was called")
+			}
+		})
+	}
+}
+
+// Nothing can be subscribed to, so the stream must end by itself instead of holding a connection.
+func TestHTTPListenEndsAtOnce(t *testing.T) {
+	server, _ := startHTTP(t, &stubLister{}, HTTPOptions{})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := server.Client().Do(request{
+		body: `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{` +
+			`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`,
+		header: map[string]string{"Mcp-Method": "subscriptions/listen", "Mcp-Name": ""},
+	}.build(t, ctx, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("the stream stayed open: %v, body %s", err, body)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"result"`) {
+		t.Errorf("got %d %s", resp.StatusCode, body)
+	}
+}
+
 func TestHTTPClientDisconnectCancelsList(t *testing.T) {
-	started, cancelled := make(chan struct{}), make(chan struct{})
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	server, logs := startHTTP(t, &stubLister{list: func(ctx context.Context) ([]app.DatabaseInfo, error) {
 		close(started)
-		<-ctx.Done()
-		close(cancelled)
+		select {
+		case <-ctx.Done():
+			close(cancelled)
+		case <-release:
+		}
 		return nil, ctx.Err()
 	}}, HTTPOptions{})
+	// Runs before the server closes, which would otherwise wait forever for a List that was not cancelled.
+	t.Cleanup(func() { close(release) })
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
 	go func() {
@@ -237,11 +318,9 @@ func TestHTTPClientDisconnectCancelsList(t *testing.T) {
 	}
 	select {
 	case <-cancelled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("the context of List was not cancelled")
 	}
 	server.Close() // waits for the handler, so its log records are complete
-	if strings.Contains(logs.String(), `"ERROR"`) {
-		t.Errorf("a client leaving was logged as an error: %s", logs)
-	}
+	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "list_databases", ErrorType: "*errors.errorString"})
 }
