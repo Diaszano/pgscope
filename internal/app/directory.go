@@ -118,7 +118,8 @@ func (d *Directory) List(ctx context.Context, refresh bool) ([]DatabaseInfo, err
 
 // Authorize resolves the requested database (empty means the default) and
 // returns every name it may use now. An unknown name forces one refresh, which
-// List already limits to once every 5 seconds.
+// List already limits to once every 5 seconds. A refusal after discovery also
+// returns the eligible names.
 func (d *Directory) Authorize(ctx context.Context, requested string) (name string, eligible []string, err error) {
 	name = requested
 	if name == "" {
@@ -135,7 +136,7 @@ func (d *Directory) Authorize(ctx context.Context, requested string) (name strin
 		if err != nil {
 			return "", nil, err
 		}
-		eligible = eligible[:0]
+		eligible = make([]string, 0, len(infos))
 		for _, in := range infos {
 			eligible = append(eligible, *in.Name)
 		}
@@ -143,7 +144,7 @@ func (d *Directory) Authorize(ctx context.Context, requested string) (name strin
 			return name, eligible, nil
 		}
 	}
-	return "", nil, errDatabaseNotAvailable()
+	return "", eligible, errDatabaseNotAvailable()
 }
 
 // errDatabaseNotAvailable never carries the requested name: it may be a connection string.
