@@ -369,29 +369,130 @@ func TestMissingObjectIsLoggedAtDebug(t *testing.T) {
 	assertLogged(t, logs, logRecord{Level: "DEBUG", Operation: "get_object_details", ErrorType: "*fault.Error", Code: "OBJECT_NOT_FOUND"})
 }
 
-// panicking is a connector, a pool and a catalog reader that panics.
-type panicking struct {
+// fakeDatabase is a discoverer, a connector, a pool and a catalog reader with the given behaviour.
+type fakeDatabase struct {
 	app.CatalogReader
-	value any
+	discover func() ([]string, error)
+	schemas  func() ([]catalog.Schema, error)
 }
 
-func (p panicking) Open(context.Context, string) (app.Pool, error) { return p, nil }
-func (panicking) Close()                                           {}
-func (panicking) WithSession(ctx context.Context, _ app.SessionOptions, fn func(context.Context, app.Session) error) error {
+func (f fakeDatabase) Discover(context.Context) ([]string, error)     { return f.discover() }
+func (f fakeDatabase) Open(context.Context, string) (app.Pool, error) { return f, nil }
+func (fakeDatabase) Close()                                           {}
+func (fakeDatabase) WithSession(ctx context.Context, _ app.SessionOptions, fn func(context.Context, app.Session) error) error {
 	return fn(ctx, nil)
 }
 
-func (p panicking) Schemas(context.Context, app.Session) ([]catalog.Schema, error) { panic(p.value) }
+func (f fakeDatabase) Schemas(context.Context, app.Session) ([]catalog.Schema, error) {
+	return f.schemas()
+}
+
+// connectDatabase serves f through the real use cases. "a" is the default database.
+func connectDatabase(t *testing.T, f fakeDatabase) (*mcp.ClientSession, *syncBuffer) {
+	t.Helper()
+	directory := app.NewDirectory(app.DirectoryConfig{AutoDiscover: f.discover != nil, Default: "a", TTL: time.Minute}, f, time.Now)
+	pools := app.NewPools(app.PoolsConfig{MaxPools: 1, Idle: time.Minute}, directory, f, time.Now)
+	t.Cleanup(func() { pools.Close(context.Background()) })
+	return connectCatalog(t, app.NewCatalog(pools, f))
+}
 
 func TestPanicInADatabaseCallIsHiddenAndLoggedByItsCause(t *testing.T) {
-	p := panicking{value: fmt.Errorf("outer: %w", &net.ParseError{Type: "password=s3cret"})}
-	pools := app.NewPools(app.PoolsConfig{MaxPools: 1, Idle: time.Minute}, app.NewDirectory(app.DirectoryConfig{Default: "a"}, nil, time.Now), p, time.Now)
-	t.Cleanup(func() { pools.Close(context.Background()) })
-	client, logs := connectCatalog(t, app.NewCatalog(pools, p))
-	res := callTool(t, client, "list_schemas", nil)
-	assertAnswer(t, res, true, `{"results":[{"database":"a","ok":false,"error":{"code":"INTERNAL_ERROR","message":"The operation failed.","retryable":false}}]}`)
-	if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
-		t.Errorf("the secret leaked: result %s, logs %s", toJSON(t, res), logs)
+	f := fault.New("OBJECT_NOT_FOUND", "s3cret", false)
+	for _, c := range []struct {
+		name, errorType string
+		value           error
+	}{
+		{"ordinary error", "*net.ParseError", fmt.Errorf("outer: %w", &net.ParseError{Type: "password=s3cret"})},
+		{"fault", "app.panicError", f},
+		{"joined fault", "app.panicError", errors.Join(errors.New("s3cret"), f)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client, logs := connectDatabase(t, fakeDatabase{schemas: func() ([]catalog.Schema, error) { panic(c.value) }})
+			res := callTool(t, client, "list_schemas", nil)
+			assertAnswer(t, res, true, `{"results":[{"database":"a","ok":false,"error":{"code":"INTERNAL_ERROR","message":"The operation failed.","retryable":false}}]}`)
+			if strings.Contains(toJSON(t, res)+logs.String(), "s3cret") {
+				t.Errorf("the secret leaked: result %s, logs %s", toJSON(t, res), logs)
+			}
+			assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_schemas", ErrorType: c.errorType, Database: "a"})
+		})
 	}
-	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_schemas", ErrorType: "*net.ParseError"})
+}
+
+func TestOnlyAnAuthorizedDatabaseIsNamedInTheLog(t *testing.T) {
+	found := func() ([]string, error) { return []string{"a", "slow"}, nil }
+	for _, c := range []struct {
+		name, database, code, logged string
+		discover                     func() ([]string, error)
+	}{
+		{"slow", "slow", "QUERY_TIMEOUT", "slow", found},
+		{"refused", refusedName, "DATABASE_NOT_ALLOWED", "", found},
+		{"discovery failed", refusedName, "DATABASE_UNAVAILABLE", "", func() ([]string, error) { return nil, errors.New("down") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client, logs := connectDatabase(t, fakeDatabase{discover: c.discover, schemas: func() ([]catalog.Schema, error) {
+				return nil, fault.New("QUERY_TIMEOUT", "m", true)
+			}})
+			if res := callTool(t, client, "list_schemas", map[string]any{"database": c.database}); !res.IsError {
+				t.Errorf("result = %s", toJSON(t, res))
+			}
+			assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "list_schemas", ErrorType: "*fault.Error", Code: c.code, Database: c.logged})
+			if strings.Contains(logs.String(), "s3cret") {
+				t.Errorf("the name was logged: %s", logs)
+			}
+		})
+	}
+}
+
+// waitingCatalog answers only when the context of the call ends.
+type waitingCatalog struct{ started, cancelled, release chan struct{} }
+
+func (w waitingCatalog) wait(ctx context.Context) error {
+	close(w.started)
+	select {
+	case <-ctx.Done():
+		close(w.cancelled)
+	case <-w.release:
+	}
+	return ctx.Err()
+}
+
+func (w waitingCatalog) Schemas(ctx context.Context, _ []string) ([]app.Outcome[[]catalog.Schema], error) {
+	return nil, w.wait(ctx)
+}
+
+func (w waitingCatalog) Objects(ctx context.Context, _ []string, _ string, _ catalog.ObjectType) ([]app.Outcome[[]catalog.Object], error) {
+	return nil, w.wait(ctx)
+}
+
+func (w waitingCatalog) Details(ctx context.Context, _ []string, _, _ string, _ catalog.ObjectType) ([]app.Outcome[catalog.Details], error) {
+	return nil, w.wait(ctx)
+}
+
+func TestCancelledCallCancelsTheCatalog(t *testing.T) {
+	for tool, args := range map[string]map[string]any{
+		"list_schemas":       {},
+		"list_objects":       {"schema_name": "s"},
+		"get_object_details": {"schema_name": "s", "object_name": "o"},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			w := waitingCatalog{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			client, _ := connectCatalog(t, w)
+			// Runs before the server closes, which would otherwise wait forever for a call that was not cancelled.
+			t.Cleanup(func() { close(w.release) })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				<-w.started
+				cancel()
+			}()
+			if _, err := client.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args}); !errors.Is(err, context.Canceled) {
+				t.Errorf("error = %v", err)
+			}
+			select {
+			case <-w.cancelled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the context of the catalog was not cancelled")
+			}
+		})
+	}
 }

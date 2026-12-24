@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/app"
+	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
 // across runs fn in each database and gives it the name of the one it got.
@@ -29,7 +30,7 @@ func wantData(t *testing.T, got []app.Outcome[string], err error, databases ...s
 	t.Helper()
 	want := make([]app.Outcome[string], len(databases))
 	for i, name := range databases {
-		want[i] = app.Outcome[string]{Database: name, Data: name}
+		want[i] = app.Outcome[string]{Database: name, Authorized: true, Data: name}
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %+v, %v; want %+v", got, err, want)
@@ -75,7 +76,7 @@ func TestAcrossIsolatesFailures(t *testing.T) {
 			t.Fatalf("got %#v", got[2].Err)
 		}
 		for i, name := range []string{"closed", "failed", "panicked"} {
-			if got[i].Database != name || got[i].Data != "" || strings.Contains(fmt.Sprintf("%+v", got[i]), "s3cret") {
+			if got[i].Database != name || !got[i].Authorized || got[i].Data != "" || strings.Contains(fmt.Sprintf("%+v", got[i]), "s3cret") {
 				t.Fatalf("got %+v", got[i])
 			}
 		}
@@ -169,6 +170,21 @@ func TestAcrossCancelled(t *testing.T) {
 	})
 }
 
+func TestAcrossPanicWithAFaultStaysAPanic(t *testing.T) {
+	testPools(t, 1, func(t *testing.T, h *poolsHarness) {
+		f := fault.New("OBJECT_NOT_FOUND", "m", false)
+		for _, value := range []error{f, errors.Join(errors.New("other"), f)} {
+			got, err := h.across(t.Context(), nil, func(context.Context, string) (string, error) { panic(value) })
+			if err != nil || len(got) != 1 || got[0].Err == nil {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if _, ok := errors.AsType[*fault.Error](got[0].Err); ok {
+				t.Errorf("a panic with %T is a public error", value)
+			}
+		}
+	})
+}
+
 func TestAcrossUnknownDatabase(t *testing.T) {
 	testPools(t, 2, func(t *testing.T, h *poolsHarness) {
 		got, err := h.across(t.Context(), []string{"main", "missing", "dev"}, echo)
@@ -176,6 +192,9 @@ func TestAcrossUnknownDatabase(t *testing.T) {
 			t.Fatalf("got %+v, %v", got, err)
 		}
 		notAllowed(t, got[1].Err)
+		if got[1].Authorized {
+			t.Error("the refused name is authorized")
+		}
 		wantData(t, []app.Outcome[string]{got[0], got[2]}, nil, "main", "dev")
 		h.wantCalls("missing", 0)
 	})

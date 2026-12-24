@@ -2,16 +2,20 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
 // Outcome is the result of one database.
 type Outcome[T any] struct {
-	Database string // the resolved name; empty when the URI does not name the database
-	Data     T      // the zero value when Err is not nil
-	Err      error
+	Database   string // the resolved name; empty when the URI does not name the database
+	Authorized bool   // whether the name was accepted when the call began; any other name may be a secret
+	Data       T      // the zero value when Err is not nil
+	Err        error
 }
 
 // Across runs fn in one session per database, at most MaxPools at a time, and returns the outcomes in
@@ -33,7 +37,7 @@ func Across[T any](ctx context.Context, p *Pools, databases []string, o SessionO
 			continue
 		}
 		seen[name] = true
-		outcomes = append(outcomes, Outcome[T]{Database: name, Err: errs[i]})
+		outcomes = append(outcomes, Outcome[T]{Database: name, Authorized: errs[i] == nil, Err: errs[i]})
 		if errs[i] != nil {
 			continue
 		}
@@ -56,8 +60,12 @@ type panicError struct{ value any }
 func (e panicError) Error() string { return fmt.Sprintf("panic in database call: %T", e.value) }
 
 // Unwrap returns the value when it is an error, so that a log can name the type of its cause.
+// It hides a fault.Error, which would make the panic a public error.
 func (e panicError) Unwrap() error {
 	err, _ := e.value.(error)
+	if _, ok := errors.AsType[*fault.Error](err); ok {
+		return nil
+	}
 	return err
 }
 

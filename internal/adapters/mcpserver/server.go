@@ -142,7 +142,7 @@ func errorResult(ctx context.Context, err error, operation string, logger *slog.
 
 // reportFailure logs a failure and returns its public form. Only a fault.Error
 // reaches the client; any other error is logged by type and hidden.
-func reportFailure(ctx context.Context, err error, operation string, logger *slog.Logger) *fault.Error {
+func reportFailure(ctx context.Context, err error, operation string, logger *slog.Logger, attrs ...any) *fault.Error {
 	f, ok := errors.AsType[*fault.Error](err)
 	if !ok {
 		f = internalFault()
@@ -153,7 +153,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug
 	}
-	logFailure(logger, level, operation, err)
+	logFailure(logger, level, operation, err, attrs...)
 	return f
 }
 
@@ -170,8 +170,8 @@ func publicError(f *fault.Error) *mcp.CallToolResult {
 }
 
 // logFailure logs the type of an error or panic value, never the value: it may hold a password.
-func logFailure(logger *slog.Logger, level slog.Level, operation string, v any) {
-	attrs := []any{"operation", operation}
+func logFailure(logger *slog.Logger, level slog.Level, operation string, v any, attrs ...any) {
+	attrs = append([]any{"operation", operation}, attrs...)
 	if err, ok := v.(error); ok {
 		if f, ok := errors.AsType[*fault.Error](err); ok {
 			v, attrs = f, append(attrs, "code", f.Code)

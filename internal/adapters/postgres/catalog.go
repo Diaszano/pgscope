@@ -83,8 +83,6 @@ FROM pg_catalog.pg_extension AS e
 WHERE e.extname = $1::text`
 )
 
-var errUnreadable = errSQL("The result has a value that cannot be read.")
-
 // text reads a text column; nullable ones use optional.
 func text(v any) (string, error) {
 	s, ok := v.(string)

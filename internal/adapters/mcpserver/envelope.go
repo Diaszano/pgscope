@@ -66,7 +66,11 @@ func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(conte
 			}
 			if o.Err != nil {
 				failed++
-				detail := detailOf(reportFailure(ctx, o.Err, tool.Name, t.logger))
+				var attrs []any
+				if o.Authorized && o.Database != "" { // any other name may be a connection string
+					attrs = []any{"database", o.Database}
+				}
+				detail := detailOf(reportFailure(ctx, o.Err, tool.Name, t.logger, attrs...))
 				r.Error = &detail
 				continue
 			}

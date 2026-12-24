@@ -219,6 +219,7 @@ Prazos **[Proposta]**:
 - No modo `restricted`, o limite de 30 s por comando continua valendo.
 - O prazo do banco começa quando ele recebe a vaga.
 - A espera por uma vaga ocupada por **outra** chamada tem limite próprio de 30 s. Esperar uma conexão do pool já aberto tem outro limite de 30 s, e abrir o pool, um de 10 s: no pior caso, o erro chega depois de cerca de 70 s. A espera pelos bancos da mesma chamada não conta.
+- Esse limite de cerca de 70 s é por banco e não inclui a descoberta, que pode somar até 10 s cada vez que roda. Uma chamada com muitos bancos não tem limite total, e o cliente pode cancelá-la.
 - Cada `SELECT` limitado usa uma vaga de `DATABASE_QUERY_MAX_CONCURRENCY`, por banco.
 
 Uma sessão nunca é usada por duas goroutines ao mesmo tempo.
@@ -305,7 +306,7 @@ Cada etapa é um ou mais PRs em `main-go`, com testes e utilizável sozinha.
 1. **Esqueleto:** remove o Python, cria módulo, CI, configuração, transportes, autenticação HTTP e `list_databases`.
 2. **Conexões e validação de SQL:** pools, descoberta, sessões, política de acesso e o corpus de segurança.
 3. **Execução em vários bancos e catálogo:** `list_schemas`, `list_objects`, `get_object_details`, recursos, autocompletar.
-4. **`execute_sql`:** limites, paginação, `fetch_query_page` e confirmação.
+4. **`execute_sql`:** limites, paginação, `fetch_query_page` e confirmação. O limite de tamanho da resposta também precisa cobrir as ferramentas de catálogo e agir enquanto os resultados são reunidos, não só no fim: o resultado de cada banco fica na memória até o último terminar (medido: 924 MB para 20 bancos com 20.000 views cada).
 5. **Saúde, consultas caras e `explain_query`:** inclui HypoPG e a troca de parâmetros por valores, com o caminho próprio do PostgreSQL 15.
 6. **Análise de índices:** as duas ferramentas e os prompts.
 7. **Distribuição e troca:** binários, imagem, Homebrew, README nos dois idiomas, guia de migração e a troca da seção 4.

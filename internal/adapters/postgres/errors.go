@@ -23,6 +23,8 @@ func errQueryTimeout() *fault.Error {
 
 func errSQL(message string) *fault.Error { return fault.New("SQL_ERROR", message, false) }
 
+var errUnreadable = errSQL("The result has a value that cannot be read.")
+
 // connectError is the public error of a failure to connect: the context error of the caller, or a fixed one.
 func connectError(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {

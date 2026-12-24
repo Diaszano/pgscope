@@ -228,6 +228,7 @@ type logRecord struct {
 	Code      string `json:"code"`
 	Status    int    `json:"status"`
 	Reason    string `json:"reason"`
+	Database  string `json:"database"`
 }
 
 func onlyRecord(t *testing.T, logs *syncBuffer) logRecord {

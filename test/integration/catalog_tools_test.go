@@ -241,7 +241,7 @@ func TestToolTimesOutOnlyInTheSlowDatabase(t *testing.T) {
 	s := startPostgres(t)
 	slow, good := newDatabase(t, s, ""), newDatabase(t, s, "")
 	lockExtensions(t, s, slow)
-	onBothTransports(t, discoverAll(s), func(t *testing.T, _ *process, session *mcp.ClientSession) {
+	onBothTransports(t, discoverAll(s), func(t *testing.T, p *process, session *mcp.ClientSession) {
 		t.Parallel()
 		start := time.Now()
 		a := call(t, session, 45*time.Second, "list_objects", map[string]any{
@@ -250,6 +250,9 @@ func TestToolTimesOutOnlyInTheSlowDatabase(t *testing.T) {
 		assertSummary(t, a, slow+"=QUERY_TIMEOUT", good+"=ok")
 		if took := time.Since(start); took < 29*time.Second || took > 35*time.Second {
 			t.Errorf("took %v, want about 30 s", took)
+		}
+		if logs := p.stderr.String(); !strings.Contains(logs, "database="+slow) || strings.Contains(logs, "database="+good) {
+			t.Errorf("stderr must name only the slow database:\n%s", logs)
 		}
 	})
 }

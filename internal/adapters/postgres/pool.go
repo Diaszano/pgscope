@@ -196,7 +196,7 @@ func (s session) Query(ctx context.Context, sql string, args ...any) (app.Result
 	for rows.Next() {
 		values, err := rows.Values()
 		if err != nil && ctx.Err() == nil && !s.conn.Conn().IsClosed() {
-			return app.Result{}, errSQL("The result has a value that cannot be read.")
+			return app.Result{}, errUnreadable
 		}
 		if err != nil {
 			return app.Result{}, publicError(ctx, err)
