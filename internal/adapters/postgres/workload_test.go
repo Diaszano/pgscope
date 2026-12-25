@@ -9,16 +9,24 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
-// statsSession answers the schema of the extension, or no row when it is empty, and records the Select.
+// statsSession answers the schema of the extension, or no row when it is empty, whether the library is
+// preloaded, and records the Select.
 type statsSession struct {
 	app.Session
-	schema string
-	sql    string
-	args   []any
-	bounds app.Bounds
+	schema   string
+	unloaded bool
+	sql      string
+	args     []any
+	bounds   app.Bounds
 }
 
-func (s *statsSession) Query(_ context.Context, _ string, args ...any) (app.Result, error) {
+func (s *statsSession) Query(_ context.Context, sql string, args ...any) (app.Result, error) {
+	if sql == preloadedSQL {
+		if s.unloaded {
+			return app.Result{Columns: []string{"?column?"}}, nil
+		}
+		return app.Result{Columns: []string{"?column?"}, Rows: [][]any{{int32(1)}}}, nil
+	}
 	if len(args) != 1 || args[0] != "pg_stat_statements" {
 		panic("unexpected extension")
 	}
@@ -62,13 +70,15 @@ func TestTopQueriesByResources(t *testing.T) {
 	}
 }
 
-func TestTopQueriesWithoutTheExtension(t *testing.T) {
-	s := &statsSession{}
-	_, err := (Workload{}).TopQueries(t.Context(), s, "resources", 5, app.Bounds{Bytes: 77})
-	fe, ok := err.(*fault.Error) //nolint:errorlint // public errors wrap nothing
-	if !ok || fe.Code != "EXTENSION_NOT_INSTALLED" || fe.Retryable || s.sql != "" || fe.Message != "The pg_stat_statements extension is not installed "+
-		"in this database. Install it with CREATE EXTENSION pg_stat_statements; the server also needs shared_preload_libraries = 'pg_stat_statements'." {
-		t.Errorf("got %#v, ran %q", err, s.sql)
+// Created but not preloaded, the view would fail with an error that looks like an outage.
+func TestTopQueriesWithoutTheExtensionOrItsLibrary(t *testing.T) {
+	for _, s := range []*statsSession{{}, {schema: "public", unloaded: true}} {
+		_, err := (Workload{}).TopQueries(t.Context(), s, "resources", 5, app.Bounds{Bytes: 77})
+		fe, ok := err.(*fault.Error) //nolint:errorlint // public errors wrap nothing
+		if !ok || fe.Code != "EXTENSION_NOT_INSTALLED" || fe.Retryable || s.sql != "" || fe.Message != "The pg_stat_statements extension is not installed "+
+			"in this database. Install it with CREATE EXTENSION pg_stat_statements; the server also needs shared_preload_libraries = 'pg_stat_statements'." {
+			t.Errorf("%+v: got %#v, ran %q", s, err, s.sql)
+		}
 	}
 }
 

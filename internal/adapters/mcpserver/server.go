@@ -182,7 +182,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
 	clientMistake := slices.Contains([]string{
 		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
-		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable,
+		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable, "EXTENSION_NOT_INSTALLED",
 	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug

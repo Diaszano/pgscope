@@ -18,6 +18,10 @@ FROM pg_catalog.pg_extension AS e
 JOIN pg_catalog.pg_namespace AS n ON n.oid = e.extnamespace
 WHERE e.extname = $1::text`
 
+	// Without the preload, the view fails with SQLSTATE 55000, which reads as an outage. Only the preloaded
+	// library defines its settings, and pg_settings does not show the placeholder that a SET of the name leaves.
+	preloadedSQL = `SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.max'`
+
 	currentDatabase = `
 WHERE dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())`
 
@@ -64,6 +68,13 @@ func (Workload) TopQueries(ctx context.Context, s app.Session, sortBy string, li
 	schema, err := extensionSchema(ctx, s, "pg_stat_statements")
 	if err != nil {
 		return app.Page{}, err
+	}
+	loaded, err := s.Query(ctx, preloadedSQL)
+	if err != nil {
+		return app.Page{}, err
+	}
+	if len(loaded.Rows) == 0 {
+		return app.Page{}, app.ErrExtensionNotInstalled("pg_stat_statements")
 	}
 	if sortBy == "resources" {
 		return s.Select(ctx, fmt.Sprintf(resourcesSQL, schema), nil, b)

@@ -17,8 +17,8 @@ type Workload interface {
 
 type topQueriesInput struct {
 	target
-	SortBy string `json:"sort_by,omitempty" jsonschema:"Ranking criteria: 'total_time' for total execution time or 'mean_time' for mean execution time per call, or 'resources' for resource-intensive queries"`
-	Limit  *int   `json:"limit,omitempty" jsonschema:"Number of queries to return when ranking based on mean_time or total_time"`
+	SortBy *string `json:"sort_by,omitempty" jsonschema:"Ranking criteria: 'total_time' for total execution time or 'mean_time' for mean execution time per call, or 'resources' for resource-intensive queries"`
+	Limit  *int    `json:"limit,omitempty" jsonschema:"Number of queries to return when ranking based on mean_time or total_time"`
 }
 
 type topQueriesData struct {
@@ -42,9 +42,9 @@ func addTopQueriesTool(t toolSet, w Workload) {
 		if err != nil {
 			return nil, err
 		}
-		sortBy, limit := in.SortBy, 10
-		if sortBy == "" {
-			sortBy = "resources"
+		sortBy, limit := "resources", 10
+		if in.SortBy != nil {
+			sortBy = *in.SortBy
 		}
 		if in.Limit != nil {
 			limit = *in.Limit

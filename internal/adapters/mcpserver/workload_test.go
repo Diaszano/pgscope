@@ -25,14 +25,14 @@ func (s *stubWorkload) TopQueries(_ context.Context, databases []string, sortBy 
 	return s.outcomes, s.err
 }
 
-func connectWorkload(t *testing.T, w Workload) *mcp.ClientSession {
+func connectWorkload(t *testing.T, w Workload) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
-	logger, _ := newLogger()
+	logger, logs := newLogger()
 	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, nil, w, true, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client
+	return client, logs
 }
 
 func TestTopQueriesAnswer(t *testing.T) {
@@ -42,7 +42,7 @@ func TestTopQueriesAnswer(t *testing.T) {
 		{Database: "c", Data: app.Page{Columns: []string{"query"}}},
 		{Database: "d", Authorized: true, Err: app.ErrExtensionNotInstalled("pg_stat_statements")},
 	}}
-	client := connectWorkload(t, stub)
+	client, logs := connectWorkload(t, stub)
 	res := callTool(t, client, "get_top_queries", map[string]any{"databases": []string{"a", "b"}, "sort_by": "total_time", "limit": 3})
 	const want = `{"results":[` +
 		`{"database":"a","ok":true,"data":{"queries":[{"query":"SELECT 1","calls":12345678901234567890}]}},` +
@@ -57,20 +57,28 @@ func TestTopQueriesAnswer(t *testing.T) {
 	if len(stub.calls) != 1 || stub.calls[0] != "[a b] total_time 3" {
 		t.Errorf("calls = %v", stub.calls)
 	}
+	// A missing extension is expected, as other refusals are: nothing is wrong with the server.
+	if l := logs.String(); !strings.Contains(l, `"level":"DEBUG"`) || !strings.Contains(l, `"code":"EXTENSION_NOT_INSTALLED"`) || strings.Contains(l, `"level":"ERROR"`) {
+		t.Errorf("logs = %s", l)
+	}
 }
 
 func TestTopQueriesDefaultsAndErrors(t *testing.T) {
 	stub := &stubWorkload{outcomes: []app.Outcome[app.Page]{{Data: app.Page{Columns: []string{"query"}}}}}
-	client := connectWorkload(t, stub)
+	client, _ := connectWorkload(t, stub)
 	if res := callTool(t, client, "get_top_queries", nil); res.IsError {
 		t.Errorf("result = %s", toJSON(t, res))
 	}
 	if len(stub.calls) != 1 || stub.calls[0] != "[] resources 10" {
 		t.Errorf("calls = %v", stub.calls)
 	}
+	// Only an omitted sort_by gets the default: an empty one reaches the check, which refuses it.
+	if res := callTool(t, client, "get_top_queries", map[string]any{"sort_by": ""}); res.IsError || stub.calls[1] != "[]  10" {
+		t.Errorf("result = %s, calls = %v", toJSON(t, res), stub.calls)
+	}
 	stub.err = fault.New("INVALID_ARGUMENT", "limit must be at least 1.", false)
 	res := callTool(t, client, "get_top_queries", map[string]any{"limit": 0})
-	if !res.IsError || !strings.Contains(toJSON(t, res.StructuredContent), `"code":"INVALID_ARGUMENT"`) || stub.calls[1] != "[] resources 0" {
+	if !res.IsError || !strings.Contains(toJSON(t, res.StructuredContent), `"code":"INVALID_ARGUMENT"`) || stub.calls[2] != "[] resources 0" {
 		t.Errorf("result = %s, calls = %v", toJSON(t, res), stub.calls)
 	}
 }

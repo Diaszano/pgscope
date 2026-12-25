@@ -102,6 +102,38 @@ func docker(args ...string) (string, error) {
 }
 
 func createPostgres() (*testServer, error) {
+	s, err := runPostgres(func(id string) { shared.containerID = id }, "-c", "shared_preload_libraries=pg_stat_statements")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := prepare(ctx, s); err != nil {
+		return nil, fmt.Errorf("prepare: %w", err)
+	}
+	return s, nil
+}
+
+// startPlainPostgres starts a server of its own, without the libraries the shared one preloads, and without
+// the roles and databases of prepare. It is removed when the test ends.
+func startPlainPostgres(t *testing.T) *testServer {
+	t.Helper()
+	s, err := runPostgres(func(id string) {
+		t.Cleanup(func() {
+			if _, err := docker("rm", "-f", id); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// runPostgres starts a container with the settings in args and waits until it accepts connections. started
+// gets the container as soon as it exists, so that it is removed whatever happens next.
+func runPostgres(started func(id string), args ...string) (*testServer, error) {
 	image := os.Getenv("MULTIDB_PG_IMAGE")
 	if image == "" {
 		image = "postgres-hypopg:16"
@@ -113,12 +145,14 @@ func createPostgres() (*testServer, error) {
 	// The server stops by itself after 15 minutes, so a panic or a go test
 	// timeout, which skip TestMain's cleanup, cannot leave it running.
 	// Without autovacuum: it makes new connections rebuild a cache from the catalog, and they would wait for lockExtensions.
-	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD="+s.adminPassword,
-		image, "timeout", "900", "docker-entrypoint.sh", "postgres", "-c", "autovacuum=off", "-c", "shared_preload_libraries=pg_stat_statements")
+	id, err := docker(append([]string{
+		"run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=" + s.adminPassword,
+		image, "timeout", "900", "docker-entrypoint.sh", "postgres", "-c", "autovacuum=off",
+	}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("docker run: %w", err)
 	}
-	shared.containerID = id
+	started(id)
 	mapped, err := docker("port", id, "5432/tcp")
 	if err != nil {
 		return nil, fmt.Errorf("docker port: %w", err)
@@ -131,9 +165,6 @@ func createPostgres() (*testServer, error) {
 	defer cancel()
 	if err := waitReady(ctx, s); err != nil {
 		return nil, fmt.Errorf("postgres did not become ready in 60s: %w", err)
-	}
-	if err := prepare(ctx, s); err != nil {
-		return nil, fmt.Errorf("prepare: %w", err)
 	}
 	return s, nil
 }

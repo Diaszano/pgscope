@@ -40,6 +40,9 @@ func topQueries(t *testing.T, session *mcp.ClientSession, args map[string]any) (
 	return raw, out.Results
 }
 
+const notInstalled = "The pg_stat_statements extension is not installed in this database. Install it with CREATE EXTENSION pg_stat_statements; " +
+	"the server also needs shared_preload_libraries = 'pg_stat_statements'."
+
 type topQueriesResult struct {
 	OK   bool
 	Data struct {
@@ -106,7 +109,7 @@ func TestTopQueriesOfEachOrdering(t *testing.T) {
 func TestTopQueriesRefusesBadArguments(t *testing.T) {
 	s := startPostgres(t)
 	session := startServer(t, []string{"DATABASE_URI=" + s.mcpURI("app_development", "sslmode=disable")}).connect(t)
-	for _, args := range []map[string]any{{"sort_by": "calls"}, {"sort_by": "total_time", "limit": 0}} {
+	for _, args := range []map[string]any{{"sort_by": "calls"}, {"sort_by": ""}, {"sort_by": "total_time", "limit": 0}} {
 		result := callTool(t, session, readyLimit, "get_top_queries", args)
 		if raw := structured(t, result); !result.IsError || !strings.Contains(raw, `"code":"INVALID_ARGUMENT"`) {
 			t.Errorf("%v: %s", args, raw)
@@ -123,11 +126,23 @@ func TestTopQueriesOfTwoDatabasesOneWithoutTheExtension(t *testing.T) {
 	runWorkload(t, s, with)
 	session := startServer(t, discoverAll(s)).connect(t)
 	raw, got := topQueries(t, session, map[string]any{"databases": []string{with, without}, "sort_by": "total_time"})
-	const message = "The pg_stat_statements extension is not installed in this database. Install it with CREATE EXTENSION pg_stat_statements; " +
-		"the server also needs shared_preload_libraries = 'pg_stat_statements'."
 	if len(got) != 2 || !got[0].OK || len(got[0].Data.Queries) == 0 || got[1].OK ||
-		got[1].Error.Code != "EXTENSION_NOT_INSTALLED" || got[1].Error.Message != message {
+		got[1].Error.Code != "EXTENSION_NOT_INSTALLED" || got[1].Error.Message != notInstalled {
 		t.Errorf("%.900s", raw)
+	}
+}
+
+// Without the preload, the extension exists but its view fails: the answer must say how to fix it, not to retry.
+func TestTopQueriesWithoutThePreloadedLibrary(t *testing.T) {
+	s := startPlainPostgres(t)
+	// A placeholder setting of the name must not pass for the loaded library.
+	execute(t, adminConn(t, s, "postgres"), "CREATE EXTENSION pg_stat_statements; ALTER DATABASE postgres SET pg_stat_statements.max = 5000")
+	session := startServer(t, []string{"DATABASE_URI=" + s.uri("postgres", s.adminPassword, "postgres", "sslmode=disable")}).connect(t)
+	for _, sortBy := range []string{"resources", "mean_time"} {
+		raw, got := topQueries(t, session, map[string]any{"sort_by": sortBy})
+		if len(got) != 1 || got[0].OK || got[0].Error.Code != "EXTENSION_NOT_INSTALLED" || got[0].Error.Message != notInstalled {
+			t.Errorf("%s: %.600s", sortBy, raw)
+		}
 	}
 }
 
