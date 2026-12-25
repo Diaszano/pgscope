@@ -8,8 +8,10 @@ import (
 )
 
 // columnStatsSQL is the query of _get_column_statistics of the Python version, by pg_attribute, which unlike
-// information_schema.columns has the columns of materialized views; the type is that of information_schema
-// for every other column. The arrays of pg_stats are anyarray, which only their text turns into text[].
+// information_schema.columns has the columns of materialized views. The type is format_type of the base type: the
+// data_type of information_schema, except for arrays (integer[], not ARRAY), enums and other types of users (their
+// name, not USER-DEFINED) and a domain over a domain (the inner domain). The arrays of pg_stats are anyarray, which
+// only their text turns into text[].
 const columnStatsSQL = `SELECT pg_catalog.format_type(COALESCE(NULLIF(y.typbasetype, 0), a.atttypid), NULL),
        s.most_common_vals::text::text[], s.most_common_freqs::float8[], s.histogram_bounds::text::text[]
 FROM pg_catalog.pg_class AS t
@@ -37,8 +39,20 @@ func (s session) Describe(ctx context.Context, sql string) ([]string, error) {
 	return names, nil
 }
 
-// ColumnStats implements app.Session.
-func (s session) ColumnStats(ctx context.Context, table, column string) (*plan.ColumnStats, error) {
+// ColumnStats implements app.Session. A table in a schema without USAGE is not found: to_regclass refuses it,
+// and the savepoint keeps the transaction going.
+func (s session) ColumnStats(ctx context.Context, table, column string) (stats *plan.ColumnStats, err error) {
+	err = s.Savepoint(ctx, func() error {
+		stats, err = s.columnStats(ctx, table, column)
+		return err
+	})
+	if denied(err) {
+		return nil, nil
+	}
+	return stats, err
+}
+
+func (s session) columnStats(ctx context.Context, table, column string) (*plan.ColumnStats, error) {
 	rows, err := s.conn.Query(ctx, columnStatsSQL, table, unquote(column))
 	if err != nil {
 		return nil, publicError(ctx, err)

@@ -12,10 +12,11 @@ import (
 type Indexes struct{}
 
 const (
-	// The filters of _get_query_stats_direct. %s is the quoted schema of the extension.
+	// The filters of _get_query_stats_direct, without the statements of other roles that the role may not read, whose
+	// text is <insufficient privilege> and queryid NULL. %s is the quoted schema of the extension.
 	statementsSQL = `SELECT query, total_exec_time::float8
 FROM %s.pg_stat_statements` + currentDatabase + `
-  AND calls >= $1 AND total_exec_time / calls >= $2
+  AND queryid IS NOT NULL AND calls >= $1 AND total_exec_time / calls >= $2
 ORDER BY total_exec_time DESC
 LIMIT $3`
 
@@ -50,7 +51,9 @@ LEFT JOIN pg_catalog.pg_stats AS s ON s.schemaname = n.nspname AND s.tablename =
 WHERE r.oid = pg_catalog.to_regclass($1::text) AND a.attname = ANY($2::text[])
   AND pg_catalog.has_column_privilege(r.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')`
 
-	// One row per key column, in the order of indkey; INCLUDE columns come after indnkeyatts.
+	// One row per key column, in the order of indkey; INCLUDE columns come after indnkeyatts. An invalid index is
+	// not used by the planner, and one with a column the role cannot read is left out whole, which neither names
+	// the column nor passes the rest for another index.
 	existingSQL = `SELECT c.relname::text, am.amname::text, ` + sqlName + `
 FROM pg_catalog.pg_index AS i
 JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
@@ -58,7 +61,9 @@ JOIN pg_catalog.pg_am AS am ON am.oid = c.relam
 CROSS JOIN LATERAL pg_catalog.unnest(i.indkey) WITH ORDINALITY AS k(num, pos)
 JOIN pg_catalog.pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = k.num
 WHERE i.indrelid = pg_catalog.to_regclass($1::text) AND i.indpred IS NULL AND i.indexprs IS NULL
-  AND k.pos <= i.indnkeyatts
+  AND i.indisvalid AND i.indislive AND k.pos <= i.indnkeyatts
+  AND NOT EXISTS (SELECT FROM pg_catalog.unnest(i.indkey[0:i.indnkeyatts - 1]) AS u(num)
+                  WHERE NOT pg_catalog.has_column_privilege(i.indrelid, u.num, 'SELECT, INSERT, UPDATE, REFERENCES'))
 ORDER BY c.relname, k.pos`
 )
 
@@ -102,7 +107,14 @@ func (Indexes) Analyzed(ctx context.Context, s app.Session) (bool, error) {
 }
 
 func (Indexes) Table(ctx context.Context, s app.Session, table string, columns []string) (*indexing.Table, error) {
-	res, err := s.Query(ctx, relationSQL, table)
+	var res app.Result
+	err := s.Savepoint(ctx, func() (err error) {
+		res, err = s.Query(ctx, relationSQL, table)
+		return err
+	})
+	if denied(err) { // a schema without USAGE, which to_regclass refuses instead of finding nothing
+		return nil, nil
+	}
 	if err != nil || len(res.Rows) == 0 {
 		return nil, err
 	}

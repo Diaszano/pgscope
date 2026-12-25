@@ -15,7 +15,8 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
-// indexCatalogSetup has every kind of relation and index the analysis meets. never is never analyzed.
+// indexCatalogSetup has every kind of relation and index the analysis meets. other."Orders" is never analyzed,
+// hidden is a schema without USAGE, and the role reads only the column a of cp.
 const indexCatalogSetup = `CREATE DOMAIN longtext AS text;
 CREATE TABLE "Orders" (id integer PRIMARY KEY, "userId" integer, code varchar(50), title varchar(200), body text,
   note longtext, total numeric);
@@ -27,6 +28,12 @@ CREATE INDEX ON "Orders" (lower(body));
 CREATE SCHEMA other;
 CREATE TABLE other."Orders" (id integer, "userId" integer);
 CREATE INDEX ON other."Orders" ("userId", id);
+CREATE SCHEMA hidden;
+CREATE TABLE hidden.t (a integer);
+CREATE TABLE cp (a integer, secret integer);
+CREATE INDEX ON cp (a);
+CREATE INDEX ON cp (secret);
+CREATE INDEX ON cp (a, secret);
 CREATE VIEW v AS SELECT * FROM "Orders";
 CREATE MATERIALIZED VIEW mv AS SELECT id, code FROM "Orders";
 CREATE TABLE pt (k integer, v text) PARTITION BY RANGE (k);
@@ -34,17 +41,32 @@ CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (1000);
 INSERT INTO pt SELECT i, 'v' FROM generate_series(0, 999) AS i;
 ANALYZE "Orders"; ANALYZE mv; ANALYZE pt;
 GRANT USAGE ON SCHEMA other TO ` + mcpRole + `;
-GRANT SELECT ON ALL TABLES IN SCHEMA public, other TO ` + mcpRole
+GRANT SELECT ON ALL TABLES IN SCHEMA public, other TO ` + mcpRole + `;
+REVOKE SELECT ON cp FROM ` + mcpRole + `;
+GRANT SELECT (a) ON cp TO ` + mcpRole
 
 func TestIndexCatalogOfEachRelation(t *testing.T) {
 	s := startPostgres(t)
-	p := openPool(t, s, newDatabase(t, s, indexCatalogSetup))
+	db := newDatabase(t, s, indexCatalogSetup)
+	// A unique index that fails to build CONCURRENTLY stays behind, invalid.
+	if _, err := adminConn(t, s, db).Exec(t.Context(), `CREATE UNIQUE INDEX CONCURRENTLY ON "Orders" (code)`); err == nil {
+		t.Fatal("the invalid index was built")
+	}
+	p := openPool(t, s, db)
 	r := postgres.Indexes{}
 	got := map[string]*indexing.Table{}
-	var stats *plan.ColumnStats
+	var stats, hiddenStats *plan.ColumnStats
 	var analyzed bool
 	err := session(t, p, func(ctx context.Context, s app.Session) (err error) {
+		// First, so that the rest runs in the same transaction after the refusal.
+		if got["hidden.t"], err = r.Table(ctx, s, "hidden.t", []string{"a"}); err != nil {
+			return err
+		}
+		if hiddenStats, err = s.ColumnStats(ctx, "hidden.t", "a"); err != nil {
+			return err
+		}
 		for name, columns := range map[string][]string{
+			"cp":                {"a", "secret"},
 			`"Orders"`:          {`"userId"`, "code", "title", "body", "note", "total", "missing"},
 			`other."Orders"`:    {`"userId"`},
 			`"public"."Orders"`: {"id"},
@@ -84,7 +106,7 @@ func TestIndexCatalogOfEachRelation(t *testing.T) {
 	if !reflect.DeepEqual(orders.Columns, wantColumns) {
 		t.Errorf("columns %+v", orders.Columns)
 	}
-	// Without the partial and the expression indexes, and without the INCLUDE column; by index name.
+	// Without the partial, the expression and the invalid indexes, and without the INCLUDE column; by index name.
 	wantExisting := []indexing.Existing{
 		{Method: "hash", Columns: []string{"code"}},
 		{Method: "btree", Columns: []string{"id"}},
@@ -102,8 +124,12 @@ func TestIndexCatalogOfEachRelation(t *testing.T) {
 		!reflect.DeepEqual(other.Existing, []indexing.Existing{{Method: "btree", Columns: []string{`"userId"`, "id"}}}) {
 		t.Errorf("other.Orders: %+v", other)
 	}
-	if got["v"] != nil || got["none"] != nil {
-		t.Errorf("view %+v, missing %+v", got["v"], got["none"])
+	if got["v"] != nil || got["none"] != nil || got["hidden.t"] != nil || hiddenStats != nil {
+		t.Errorf("view %+v, missing %+v, without USAGE %+v %+v", got["v"], got["none"], got["hidden.t"], hiddenStats)
+	}
+	// An index with a column the role cannot read is not shown, nor is the column.
+	if cp := got["cp"]; cp == nil || len(cp.Columns) != 1 || !reflect.DeepEqual(cp.Existing, []indexing.Existing{{Method: "btree", Columns: []string{"a"}}}) {
+		t.Errorf("cp: %+v", cp)
 	}
 	if mv := got["mv"]; mv == nil || mv.Rows != 1000 || !mv.Columns["code"].Measured {
 		t.Errorf("materialized view: %+v", mv)
@@ -174,4 +200,35 @@ func TestIndexStatementsWithoutThePreloadedLibrary(t *testing.T) {
 		return err
 	})
 	wantCode(t, err, "EXTENSION_NOT_INSTALLED")
+}
+
+// A role without pg_read_all_stats sees the statements of the others as <insufficient privilege>, which are no workload.
+func TestIndexStatementsOfOtherRolesAreLeftOut(t *testing.T) {
+	s := startPostgres(t)
+	role, password := "it_nostats_"+randomHex()[:8], randomHex()
+	admin := adminConn(t, s, "postgres")
+	execute(t, admin, "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'")
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP ROLE "+role) }) // after the database is gone
+	db := newDatabase(t, s, "CREATE EXTENSION pg_stat_statements")
+	for range 50 {
+		execute(t, adminConn(t, s, db), "SELECT pg_sleep(0.006), 'admin'")
+	}
+	p, err := newConnector(t, s.uri(role, password, db, "sslmode=disable"), 1, slog.New(slog.DiscardHandler)).Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	var got []app.Statement
+	err = session(t, p, func(ctx context.Context, s app.Session) (err error) {
+		for range 50 {
+			if _, err = s.Query(ctx, "SELECT pg_sleep(0.006)"); err != nil {
+				return err
+			}
+		}
+		got, err = postgres.Indexes{}.Statements(ctx, s)
+		return err
+	})
+	if err != nil || len(got) != 1 || !strings.Contains(got[0].SQL, "pg_sleep") || strings.Contains(got[0].SQL, "admin") {
+		t.Errorf("%+v, %v", got, err)
+	}
 }

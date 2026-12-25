@@ -14,8 +14,18 @@ import (
 type catalogSession struct {
 	statsSession
 	answers map[string][][]any
+	refuse  string // a part of the statement that the database refuses with 42501
 	ran     []string
 	args    [][]any
+	rolled  int // savepoints rolled back
+}
+
+func (s *catalogSession) Savepoint(_ context.Context, fn func() error) error {
+	err := fn()
+	if err != nil {
+		s.rolled++
+	}
+	return err
 }
 
 func (s *catalogSession) Query(ctx context.Context, sql string, args ...any) (app.Result, error) {
@@ -23,6 +33,9 @@ func (s *catalogSession) Query(ctx context.Context, sql string, args ...any) (ap
 		return s.statsSession.Query(ctx, sql, args...)
 	}
 	s.ran, s.args = append(s.ran, sql), append(s.args, args)
+	if s.refuse != "" && inOrder(sql, s.refuse) {
+		return app.Result{}, rejected("42501")
+	}
 	for prefix, rows := range s.answers {
 		if inOrder(sql, prefix) {
 			return app.Result{Rows: rows}, nil
@@ -41,7 +54,7 @@ func TestStatementsOfTheCurrentDatabase(t *testing.T) {
 		t.Fatalf("%v, %v", got, err)
 	}
 	// The constants of the Python version, as parameters; the filter by database comes before the ordering.
-	if !inOrder(s.ran[0], `FROM "my ""stats""".pg_stat_statements`, dbidFilter, "calls >= $1", "total_exec_time / calls >= $2",
+	if !inOrder(s.ran[0], `FROM "my ""stats""".pg_stat_statements`, dbidFilter, "queryid IS NOT NULL", "calls >= $1", "total_exec_time / calls >= $2",
 		"ORDER BY total_exec_time DESC", "LIMIT $3") || !reflect.DeepEqual(s.args[0], []any{50, 5.0, 100}) {
 		t.Errorf("%s %v", s.ran[0], s.args[0])
 	}
@@ -93,5 +106,18 @@ func TestTableThatIsNotOne(t *testing.T) {
 	s := &catalogSession{}
 	if got, err := (Indexes{}).Table(t.Context(), s, "v", []string{"a"}); got != nil || err != nil || len(s.ran) != 1 {
 		t.Errorf("%v, %v, ran %q", got, err, s.ran)
+	}
+}
+
+// A qualified name in a schema the role may not use makes to_regclass fail instead of finding nothing.
+func TestTableInASchemaWithoutUsage(t *testing.T) {
+	s := &catalogSession{refuse: "pg_total_relation_size"}
+	if got, err := (Indexes{}).Table(t.Context(), s, "hidden.t", []string{"a"}); got != nil || err != nil || s.rolled != 1 {
+		t.Errorf("%v, %v, %d rolled back", got, err, s.rolled)
+	}
+	// Any other refusal is an error.
+	s = &catalogSession{refuse: "pg_stats", answers: map[string][][]any{"pg_total_relation_size": {{int64(0), float64(0)}}}}
+	if _, err := (Indexes{}).Table(t.Context(), s, "t", []string{"a"}); !denied(err) {
+		t.Errorf("got %v", err)
 	}
 }
