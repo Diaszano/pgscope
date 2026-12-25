@@ -41,7 +41,7 @@ func connectConfirming(t *testing.T, required bool, opts *mcp.ClientOptions) (*m
 	t.Helper()
 	stub := &stubExecutor{scripts: true, outcomes: []app.Outcome[app.Execution]{{Database: "a"}}}
 	logger, _ := newLogger()
-	s := New("1.2.3", &stubLister{}, nil, stub, false, Confirmation{Destructive: dropsTables, Required: required}, logger)
+	s := New("1.2.3", &stubLister{}, nil, stub, nil, false, Confirmation{Destructive: dropsTables, Required: required}, logger)
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	server, err := s.Connect(t.Context(), serverSide, nil)
 	if err != nil {
@@ -164,6 +164,14 @@ func callRound(t *testing.T, client *mcp.ClientSession, args map[string]any, ans
 	return res
 }
 
+// tampered changes the first character: every bit of it is decoded, unlike the spare bits of the last one.
+func tampered(state string) string {
+	if state[0] == 'A' {
+		return "B" + state[1:]
+	}
+	return "A" + state[1:]
+}
+
 func TestAnswerIsBoundToTheStatement(t *testing.T) {
 	_, opts := answering("decline", nil) // declares the capability; the rounds below answer by hand
 	opts.MultiRoundTrip = &mcp.MultiRoundTripOptions{Disabled: true}
@@ -191,7 +199,7 @@ func TestAnswerIsBoundToTheStatement(t *testing.T) {
 		{"other database", map[string]any{"sql": "DROP TABLE orders", "database": "b"}, yes, state},
 		{"extra argument", map[string]any{"sql": "DROP TABLE orders", "database": "a", "pagination": "none"}, yes, state},
 		{"forged", drop, yes, "forged"},
-		{"tampered", drop, yes, state[:len(state)-1] + string(state[len(state)-1]^1)},
+		{"tampered", drop, yes, tampered(state)},
 		{"string answer", drop, mcp.InputResponseMap{"confirm": &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": "yes"}}}, state},
 	} {
 		wantError(t, callRound(t, client, c.args, c.answers, c.state), "CONFIRMATION_DECLINED")

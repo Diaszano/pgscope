@@ -91,12 +91,12 @@ func must[T any](v T, err error) T {
 
 // addRawDatabaseTool is addDatabaseTool for data that the SDK must not decode: the check of the output
 // would decode each object into a map, which loses the order of its keys. data is the schema of T.
-func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error), convert func(A) T,
-	data *jsonschema.Schema,
+func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error),
+	convert func(A) (T, bool), data *jsonschema.Schema,
 ) {
 	tool.OutputSchema = must(jsonschema.For[envelope[T]](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[T](): data}}))
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, any, error) {
-		out, failed, err := answer(ctx, t, tool.Name, in, handler, whole(convert))
+		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
 		if q, ok := errors.AsType[*question](err); ok {
 			return q.result, nil, nil
 		}

@@ -26,7 +26,7 @@ const (
 
 // New returns the MCP server with every tool and resource registered. readOnly describes execute_sql as
 // the restricted mode does; confirm says when to ask the user before a statement runs.
-func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, readOnly bool, confirm Confirmation,
+func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, workload Workload, readOnly bool, confirm Confirmation,
 	logger *slog.Logger,
 ) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
@@ -43,6 +43,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, executor Exe
 	addCatalogTools(t, catalog)
 	addExecuteTool(t, executor, readOnly, newConfirmer(confirm, time.Now))
 	addFetchPageTool(t, executor)
+	addTopQueriesTool(t, workload)
 	addResources(s, databases, catalog, logger)
 	return s
 }
@@ -181,7 +182,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
 	clientMistake := slices.Contains([]string{
 		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
-		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable,
+		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable, "EXTENSION_NOT_INSTALLED",
 	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug

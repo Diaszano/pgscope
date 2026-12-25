@@ -133,7 +133,7 @@ func addExecuteTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 			}
 		}
 		return e.Execute(ctx, r)
-	}, toExecution, dataSchema(false))
+	}, whole(toExecution), dataSchema(false))
 }
 
 // addFetchPageTool registers fetch_query_page, which answers without the envelope: the cursor knows its database.
