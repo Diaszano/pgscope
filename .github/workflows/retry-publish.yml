@@ -28,14 +28,18 @@ jobs:
       - name: Checkout target tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
 
       - name: Validate tag reference
         id: validate
         run: |
           set -euo pipefail
-          python3 scripts/ci/validate_release_ref.py --tag "$TAG"
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid release tag format: expected strict vX.Y.Z." >&2
+            exit 1
+          fi
 
           TAG_SHA=$(git rev-parse "refs/tags/${TAG}^{commit}")
           COMMIT_SHA=$(git rev-parse HEAD)
@@ -72,3 +76,23 @@ jobs:
       # No layer cache: a retry after a failed scan must pick up the fixed system packages
       cache: false
       timeout-minutes: 30
+
+  binaries:
+    name: Binaries
+    needs: validate-ref
+    permissions:
+      contents: write
+    uses: ./.github/workflows/binaries.yml
+    with:
+      tag: ${{ inputs.tag }}
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  verify-install:
+    name: Verify Install
+    needs: [republish-image, binaries]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-install.yml
+    with:
+      tag: ${{ inputs.tag }}

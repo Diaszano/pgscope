@@ -13,45 +13,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # semantic-release commits "chore(release): X [skip ci]" with pyproject.toml, uv.lock and
-  # CHANGELOG.md straight to main, tags vX and creates the GitHub Release
+  # semantic-release commits "chore(release): X [skip ci]" with CHANGELOG.md straight to main,
+  # tags vX and creates the GitHub Release
   release:
     uses: Diaszano/workflows/.github/workflows/release.yml@v2
     with:
-      install: uv sync --locked --group dev
+      install: go mod download
       verify: mise run ci
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
-  publish-dist:
-    name: Attach Distributions to Release
-    needs: release
-    if: needs.release.outputs.released == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout release commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: v${{ needs.release.outputs.version }}
-
-      - name: Setup project
-        uses: Diaszano/workflows/actions/setup@v2
-        with:
-          tools: python uv
-
-      - name: Build wheel and sdist
-        run: bash scripts/release/build.sh
-
-      - name: Upload distributions to the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v${{ needs.release.outputs.version }}
-        run: gh release upload "${RELEASE_TAG}" dist/*.whl dist/*.tar.gz --clobber
-
-  # Builds both platforms, pushes only sha-<commit>, scans it with Trivy and only then creates
-  # the release tags; all of it lives in the shared workflow
   publish-image:
     name: Publish GHCR Image
     needs: release
@@ -92,3 +63,15 @@ jobs:
       tag: v${{ needs.release.outputs.version }}
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  # Installs the release in every supported way once everything is published. A failure warns;
+  # it undoes nothing.
+  verify-install:
+    name: Verify Install
+    needs: [release, publish-image, binaries]
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-install.yml
+    with:
+      tag: v${{ needs.release.outputs.version }}

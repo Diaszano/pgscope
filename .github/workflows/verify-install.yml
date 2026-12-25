@@ -1,0 +1,57 @@
+name: Verify Install
+
+# Installs a published release from the tarball, mise, go install, Homebrew (macOS) and the
+# GHCR image (Linux), and checks --version. It only reads what is already published.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published release tag to verify (e.g. v0.13.0)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to verify (e.g. v0.13.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-latest]
+    steps:
+      - name: Checkout release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: Setup mise and Go
+        uses: Diaszano/workflows/actions/setup@v2
+        with:
+          tools: go
+
+      - name: Install and run every way
+        env:
+          # mise reads GitHub releases with it, to avoid the anonymous rate limit
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "${TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid release tag: ${TAG}"
+            exit 1
+          fi
+          if ! bash scripts/release/verify_install.sh "${TAG#v}"; then
+            echo "::error::pgscope ${TAG} does not install in every way; nothing was undone"
+            exit 1
+          fi
