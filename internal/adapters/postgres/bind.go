@@ -7,15 +7,19 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
-// columnStatsSQL is the query of _get_column_statistics of the Python version. The arrays of pg_stats are anyarray,
-// which only their text turns into text[].
-const columnStatsSQL = `SELECT c.data_type::text, s.most_common_vals::text::text[], s.most_common_freqs::float8[],
-       s.histogram_bounds::text::text[]
+// columnStatsSQL is the query of _get_column_statistics of the Python version, by pg_attribute, which unlike
+// information_schema.columns has the columns of materialized views; the type is that of information_schema
+// for every other column. The arrays of pg_stats are anyarray, which only their text turns into text[].
+const columnStatsSQL = `SELECT pg_catalog.format_type(COALESCE(NULLIF(y.typbasetype, 0), a.atttypid), NULL),
+       s.most_common_vals::text::text[], s.most_common_freqs::float8[], s.histogram_bounds::text::text[]
 FROM pg_catalog.pg_class AS t
 JOIN pg_catalog.pg_namespace AS n ON n.oid = t.relnamespace
-JOIN information_schema.columns AS c ON c.table_schema::text = n.nspname::text AND c.table_name::text = t.relname::text
-LEFT JOIN pg_catalog.pg_stats AS s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname::text = c.column_name::text
-WHERE t.oid = pg_catalog.to_regclass($1::text) AND c.column_name::text = $2::text`
+JOIN pg_catalog.pg_attribute AS a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+JOIN pg_catalog.pg_type AS y ON y.oid = a.atttypid
+LEFT JOIN pg_catalog.pg_stats AS s ON s.schemaname = n.nspname AND s.tablename = t.relname AND s.attname = a.attname
+     AND s.inherited = (t.relkind = 'p')
+WHERE t.oid = pg_catalog.to_regclass($1::text) AND t.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attname = $2::text
+  AND pg_catalog.has_column_privilege(t.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')`
 
 // Describe implements app.Session. The server parses and plans the statement to name its parameters; nothing runs.
 func (s session) Describe(ctx context.Context, sql string) ([]string, error) {

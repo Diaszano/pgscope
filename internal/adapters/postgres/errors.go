@@ -53,7 +53,9 @@ func publicError(ctx context.Context, err error) error {
 
 // rejected is the public error of a statement the database refused with sqlstate.
 func rejected(sqlstate string) *fault.Error {
-	return errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", sqlstate))
+	f := errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", sqlstate))
+	f.SQLState = sqlstate
+	return f
 }
 
 // logFailure says why a connection failed without the text of the driver, which may carry secrets.

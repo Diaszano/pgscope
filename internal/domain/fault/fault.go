@@ -6,6 +6,7 @@ type Error struct {
 	Code      string
 	Message   string
 	Retryable bool
+	SQLState  string // of a statement the database refused; never in a response
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }

@@ -36,7 +36,7 @@ func TestPublicError(t *testing.T) {
 	timeout := fault.Error{Code: "QUERY_TIMEOUT", Message: "The query exceeded its time limit.", Retryable: true}
 	unavailable := fault.Error{Code: "DATABASE_UNAVAILABLE", Message: "The database is temporarily unavailable.", Retryable: true}
 	rejected := func(state string) fault.Error {
-		return fault.Error{Code: "SQL_ERROR", Message: "The database rejected the statement (SQLSTATE " + state + ").", Retryable: false}
+		return fault.Error{Code: "SQL_ERROR", Message: "The database rejected the statement (SQLSTATE " + state + ").", SQLState: state}
 	}
 	cases := map[string]struct {
 		err  error
