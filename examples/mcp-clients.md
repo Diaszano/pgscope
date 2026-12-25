@@ -6,6 +6,8 @@ This guide provides tested, secure configuration snippets for connecting various
 
 > **Security Note:** All connection strings below use environment variable expansion (`${DATABASE_URI}`). Never hardcode plaintext database passwords in client configuration files.
 
+> **Install:** `pgscope` below is the binary from any of the [install methods](../README.md#installation) (Homebrew, mise, a release tarball or `go install`, which needs the full path, such as `/Users/you/go/bin/pgscope`). The clients must speak MCP protocol revision `2026-07-28`.
+
 ---
 
 ## 1. Claude Desktop (`claude_desktop_config.json`)
@@ -14,8 +16,7 @@ This guide provides tested, secure configuration snippets for connecting various
 {
   "mcpServers": {
     "postgres": {
-      "command": "uvx",
-      "args": ["pgscope"],
+      "command": "pgscope",
       "env": {
         "DATABASE_URI": "postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}",
         "DATABASE_AUTO_DISCOVER": "true",
@@ -34,8 +35,7 @@ This guide provides tested, secure configuration snippets for connecting various
 {
   "mcpServers": {
     "postgres": {
-      "command": "uv",
-      "args": ["run", "--package", "pgscope", "pgscope"],
+      "command": "pgscope",
       "env": {
         "DATABASE_URI": "postgresql://${DB_USER}:${DB_PASSWORD}@127.0.0.1:5432/app_development",
         "DATABASE_QUERY_GUARDRAILS_ENABLED": "true"

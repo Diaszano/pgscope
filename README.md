@@ -39,7 +39,7 @@ Features include:
 - **🧠 Schema Intelligence** - context-aware SQL generation based on detailed understanding of the database schema.
 - **🛡️ Safe SQL Execution** - configurable access control, including support for read-only mode and safe SQL parsing, making it usable for both development and production.
 
-pgscope supports both the [Standard Input/Output (stdio)](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio) and [Server-Sent Events (SSE)](https://modelcontextprotocol.io/docs/concepts/transports#server-sent-events-sse) transports, for flexibility in different environments.
+pgscope supports both the [Standard Input/Output (stdio)](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio) and [Streamable HTTP](#streamable-http-transport) transports, for flexibility in different environments. It is a single binary, written in Go.
 
 For the original project and its background, see [crystaldba/postgres-mcp](https://github.com/crystaldba/postgres-mcp).
 
@@ -48,50 +48,41 @@ For the original project and its background, see [crystaldba/postgres-mcp](https
 ### Prerequisites
 
 Before getting started, ensure you have:
-1. Access credentials for your database.
-2. Docker *or* Python 3.14 or higher.
-
-#### Access Credentials
- You can confirm your access credentials are valid by using `psql` or a GUI tool such as [pgAdmin](https://www.pgadmin.org/).
-
-
-#### Docker or Python
-
-The choice to use Docker or Python is yours.
-We generally recommend Docker because Python users can encounter more environment-specific issues.
-However, it often makes sense to use whichever method you are most familiar with.
+1. Access credentials for your database. You can confirm they are valid by using `psql` or a GUI tool such as [pgAdmin](https://www.pgadmin.org/).
+2. A machine that runs one of the install methods below. The binaries run on macOS 13 or newer and on Linux, on amd64 and arm64. Windows users can use the Docker image.
+3. An MCP client that speaks protocol revision `2026-07-28`; see [older MCP clients](#older-mcp-clients).
 
 
 ### Installation
 
-Choose one of the following methods to install this fork. The PyPI package named `pgscope` is upstream; these Python commands install from Diaszano's repository. A GHCR image for this fork could not be verified, so build the Docker image locally.
+> [!IMPORTANT]
+> The Go version is published starting with release **0.13.0**. Until that release exists, the Homebrew, Docker, binary and mise commands below install the Python version 0.12.3, and `go install ...@latest` fails. To try the Go version before 0.13.0, run `GOPRIVATE=github.com/Diaszano/pgscope go install github.com/Diaszano/pgscope/cmd/pgscope@main-go` (`GOPRIVATE` fetches straight from GitHub: the Go checksum database has no entry for the Python tag 0.12.3, and the build stops without it) or [build from source](#pgscope-development).
 
-#### Option 1: Using Docker
+| Method | Command or source |
+|--------|-------------------|
+| Homebrew (macOS and Linux) | `brew install --cask diaszano/tap/pgscope` |
+| Docker | `docker pull ghcr.io/diaszano/pgscope:latest` |
+| Binary | `pgscope_<version>_<darwin\|linux>_<amd64\|arm64>.tar.gz` from [Releases](https://github.com/Diaszano/pgscope/releases) |
+| mise | `mise use -g github:Diaszano/pgscope` |
+| Go | `go install github.com/Diaszano/pgscope/cmd/pgscope@latest` |
 
-Clone this repository and build its Docker image:
+Check the installation with `pgscope --version`, or `docker run --rm ghcr.io/diaszano/pgscope:latest --version`.
 
-```bash
-git clone https://github.com/Diaszano/pgscope.git
-cd pgscope
-docker build -t pgscope:latest .
-```
-
-
-#### Option 2: Using Python
-
-With `pipx`, install directly from this fork:
+**Binary.** Each tarball holds only the `pgscope` executable, and has a `.sha256` file next to it. For example, for Linux on amd64 (from release 0.13.0):
 
 ```bash
-pipx install 'git+https://github.com/Diaszano/pgscope.git'
+VERSION=0.13.0
+FILE=pgscope_${VERSION}_linux_amd64.tar.gz
+curl -fsSLO "https://github.com/Diaszano/pgscope/releases/download/v${VERSION}/${FILE}"
+curl -fsSLO "https://github.com/Diaszano/pgscope/releases/download/v${VERSION}/${FILE}.sha256"
+sha256sum -c "${FILE}.sha256"   # on macOS: shasum -a 256 -c "${FILE}.sha256"
+tar -xzf "${FILE}"
+sudo install pgscope /usr/local/bin/
 ```
 
-Or install it with `uv`:
+The Linux binaries are static and resolve host names with Go's own resolver: `/etc/hosts` and DNS, without NSS or mDNS. The macOS binaries are not signed or notarized, as before: Gatekeeper may block them outside a terminal.
 
-```bash
-uv tool install git+https://github.com/Diaszano/pgscope.git
-```
-
-If you need to install `uv`, see the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/).
+**Go.** `go install` compiles the PostgreSQL parser, which is C code: it needs a C compiler (Xcode Command Line Tools on macOS, `gcc` on Linux) and `CGO_ENABLED=1`, the default when a compiler is found. Without one, the build stops with an error that names `pgscope_requires_cgo_set_CGO_ENABLED_1_and_install_a_C_compiler`. The binary goes to `$(go env GOPATH)/bin`, or to `GOBIN` when it is set.
 
 
 ### Configure Your AI Assistant
@@ -110,58 +101,7 @@ You can also use `Settings` menu item in Claude Desktop to locate the configurat
 
 You will now edit the `mcpServers` section of the configuration file.
 
-##### If you are using Docker
-
-```json
-{
-  "mcpServers": {
-    "postgres": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-e",
-        "DATABASE_URI",
-        "-e",
-        "DATABASE_DOCKER_REMAP_LOCALHOST",
-        "pgscope:latest",
-        "--access-mode=unrestricted"
-      ],
-      "env": {
-        "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname",
-        "DATABASE_DOCKER_REMAP_LOCALHOST": "true"
-      }
-    }
-  }
-}
-```
-
-Docker hostname remapping is disabled by default. Set `DATABASE_DOCKER_REMAP_LOCALHOST=true` in the container environment to remap a `localhost` database host. The entrypoint uses `host.docker.internal` on MacOS/Windows or `172.17.0.1` on Linux when reachable.
-
-##### If you are using `uvx`
-
-```json
-{
-  "mcpServers": {
-    "postgres": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/Diaszano/pgscope.git",
-        "pgscope",
-        "--access-mode=unrestricted"
-      ],
-      "env": {
-        "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
-      }
-    }
-  }
-}
-```
-
-
-##### If you are using `pipx`
+##### If you installed the binary (Homebrew, mise or a release tarball)
 
 ```json
 {
@@ -179,17 +119,18 @@ Docker hostname remapping is disabled by default. Set `DATABASE_DOCKER_REMAP_LOC
 }
 ```
 
+If the client does not find `pgscope` on its `PATH`, put the full path in `command`; `command -v pgscope` prints it.
 
-##### If you are using `uv`
+##### If you installed with `go install`
+
+The same configuration, with the full path of the binary, because clients usually do not have `$(go env GOPATH)/bin` on their `PATH`:
 
 ```json
 {
   "mcpServers": {
     "postgres": {
-      "command": "uv",
+      "command": "/Users/you/go/bin/pgscope",
       "args": [
-        "run",
-        "pgscope",
         "--access-mode=unrestricted"
       ],
       "env": {
@@ -199,6 +140,37 @@ Docker hostname remapping is disabled by default. Set `DATABASE_DOCKER_REMAP_LOC
   }
 }
 ```
+
+##### If you are using Docker
+
+```json
+{
+  "mcpServers": {
+    "postgres": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "DATABASE_URI",
+        "-e",
+        "DATABASE_DOCKER_REMAP_LOCALHOST",
+        "ghcr.io/diaszano/pgscope:latest",
+        "--access-mode=unrestricted"
+      ],
+      "env": {
+        "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname",
+        "DATABASE_DOCKER_REMAP_LOCALHOST": "true"
+      }
+    }
+  }
+}
+```
+
+Inside a container, `localhost` is the container itself. With `DATABASE_DOCKER_REMAP_LOCALHOST=true`, pgscope replaces the host `localhost` of a `postgres://` or `postgresql://` URI with `host.docker.internal` when that name resolves (Docker Desktop, or `--add-host=host.docker.internal:host-gateway` on Linux), and with `172.17.0.1` otherwise, without checking that the address answers. User, password, port and parameters stay as written. The variable is off by default, accepts only `true` or `false`, and also works outside Docker.
+
+The image runs `/usr/local/bin/pgscope` as user 65532 on a distroless base, without a shell.
 
 
 ##### Connection URI
@@ -226,48 +198,48 @@ Many MCP clients have similar configuration files to Claude Desktop, and you can
 - If you are using Goose run `goose configure`, then select `Add Extension`.
 - If you are using Qodo Gen, open the Chat panel, click `Connect more tools`, click `+ Add new MCP`, then add the new configuration.
 
-## SSE Transport
+#### Older MCP Clients
 
-pgscope supports the [SSE transport](https://modelcontextprotocol.io/docs/concepts/transports#server-sent-events-sse), which allows multiple MCP clients to share one server, possibly a remote server.
-To use the SSE transport, you need to start the server with the `--transport=sse` option.
+pgscope speaks only MCP protocol revision `2026-07-28`, over stdio and HTTP. A client that starts with the older `initialize` handshake gets an error that lists the supported revision, and no tool runs. Until your client supports `2026-07-28`, keep the Python version 0.12.x: the image `ghcr.io/diaszano/pgscope:0.12.3`, or the 0.12.3 tarballs from [its release](https://github.com/Diaszano/pgscope/releases/tag/v0.12.3).
+
+## Streamable HTTP Transport
+
+pgscope supports the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http), which allows multiple MCP clients to share one server, possibly a remote server.
+Start the server with `--transport=streamable-http`. It listens on `localhost:8000` (`--streamable-http-host`, `--streamable-http-port`) and serves MCP at `/mcp`. The server keeps no session: each request stands alone.
 
 For a local client, run the server on the same host:
 
 ```bash
 DATABASE_URI='postgresql://username:password@localhost:5432/dbname' \
-  uvx --from git+https://github.com/Diaszano/pgscope.git pgscope --access-mode=restricted --transport=sse
+  pgscope --access-mode=restricted --transport=streamable-http
 ```
 
-Then update your MCP client configuration to call the the MCP server.
-For example, in Cursor's `mcp.json` or Cline's `cline_mcp_settings.json` you can put:
+Then point your MCP client at the server. For example, in Cursor's `mcp.json`:
 
 ```json
 {
     "mcpServers": {
         "postgres": {
-            "type": "sse",
-            "url": "http://localhost:8000/sse"
+            "url": "http://localhost:8000/mcp"
         }
     }
 }
 ```
 
-For Windsurf, the format in `mcp_config.json` is slightly different:
+**In Docker**, the server must listen on the container's own interfaces, which is a non-loopback bind and therefore requires the [authentication variables](#authenticated-http-deployment). Publish the port only to the host's loopback, or to your proxy:
 
-```json
-{
-    "mcpServers": {
-        "postgres": {
-            "type": "sse",
-            "serverUrl": "http://localhost:8000/sse"
-        }
-    }
-}
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 \
+  -e DATABASE_URI -e MCP_HTTP_AUTH_TOKEN -e MCP_HTTP_ALLOWED_HOSTS -e MCP_HTTP_ALLOWED_ORIGINS \
+  ghcr.io/diaszano/pgscope:latest \
+  --access-mode=restricted --transport=streamable-http --streamable-http-host=0.0.0.0
 ```
+
+With `MCP_HTTP_ALLOWED_HOSTS='localhost:8000'`, a client on the host connects to `http://localhost:8000/mcp` and sends `Authorization: Bearer <secret>`. Unlike the old entrypoint script, the image adds no host option by itself.
 
 ## Authenticated HTTP deployment
 
-**Migration:** SSE and Streamable HTTP still bind to `localhost` by default. Non-loopback binds, including `0.0.0.0`, `::`, private IPs and hostnames other than `localhost`, now fail before database connections or HTTP startup unless all three variables below are valid. Stdio ignores HTTP settings and requires no HTTP credentials. `DATABASE_URI`, access modes and tool parameters are unchanged.
+Streamable HTTP binds to `localhost` by default. Non-loopback binds, including `0.0.0.0`, `::`, private IPs and hostnames other than `localhost`, fail before database connections or HTTP startup unless all three variables below are valid. Stdio ignores HTTP settings and requires no HTTP credentials.
 
 | Variable | Required value for authenticated HTTP |
 | --- | --- |
@@ -281,14 +253,30 @@ Configure the secret through your service's secret store or environment, then ru
 export MCP_HTTP_ALLOWED_HOSTS='mcp.example.com'
 export MCP_HTTP_ALLOWED_ORIGINS='https://client.example.com'
 # MCP_HTTP_AUTH_TOKEN and DATABASE_URI are supplied securely by the service environment.
-uvx --from git+https://github.com/Diaszano/pgscope.git pgscope --access-mode=restricted --transport=streamable-http
+pgscope --access-mode=restricted --transport=streamable-http
 ```
 
-Use `/mcp` for Streamable HTTP or `--transport=sse` with `/sse` and `/messages/` for SSE. Clients must send `Authorization: Bearer <secret>` on every HTTP request, including SSE message POSTs. Anonymous or invalid-token requests receive 401. Authenticated requests with an unlisted Host receive 421, and those with an unlisted Origin receive 403. Native clients may omit Origin. The MCP SDK exposes the stable principal `configured-http-client`; all holders of this shared secret have the same database access. This is a pre-provisioned bearer credential, without an OAuth login or per-user authorization service. Rotate it by changing the secret and restarting the process.
+Clients must send `Authorization: Bearer <secret>` on every HTTP request to `/mcp`. Anonymous or invalid-token requests receive 401. Authenticated requests with an unlisted Host receive 421, and those with an unlisted Origin receive 403. Native clients may omit Origin. Every holder of the shared secret is the same principal, `configured-http-client`, with the same database access. This is a pre-provisioned bearer credential, without an OAuth login or per-user authorization service. Rotate it by changing the secret and restarting the process.
 
-The proxy must preserve Authorization, the public Host and any Origin header. Terminate TLS at the proxy, expose only its HTTPS listener, rate-limit connections and requests (including concurrent SSE streams), and prevent direct access to the backend with loopback binding or firewall rules. Do not log Authorization headers, secrets or database payloads at the proxy. A trusted-ingress declaration alone cannot enable public binding or bypass bearer verification. For a private container/backend bind, pass `--streamable-http-host=0.0.0.0` or `--sse-host=0.0.0.0` **with the same authentication variables** and restrict its network access to the ingress. Publishing a container port alone does not expose a process bound to the container's loopback interface.
+The proxy must preserve Authorization, the public Host and any Origin header. Terminate TLS at the proxy, expose only its HTTPS listener, rate-limit connections and requests, and prevent direct access to the backend with loopback binding or firewall rules. Do not log Authorization headers, secrets or database payloads at the proxy. For a private container or backend bind, pass `--streamable-http-host=0.0.0.0` **with the same authentication variables** and restrict its network access to the ingress. Publishing a container port alone does not expose a process bound to the container's loopback interface.
 
-The authentication, principal and Host/Origin path is exercised against MCP SDK 1.25.0 in the focused transport tests. TLS termination, proxy isolation and rate limits are deployment responsibilities; no proxy deployment is installed or verified by this repository.
+TLS termination, proxy isolation and rate limits are deployment responsibilities; no proxy deployment is installed or verified by this repository.
+
+## Migrating from 0.12
+
+Version 0.13.0 replaces the Python server with a Go binary. Tool names, arguments, `DATABASE_*` and `MCP_HTTP_*` variables keep their meaning, with these exceptions:
+
+- **Installation.** There is no Python package: `uvx`, `pipx` and `uv` no longer install or run pgscope. Use one of the [five install methods](#installation) and change the client's `command` to `pgscope` or to the Docker image.
+- **Protocol.** Only MCP revision `2026-07-28` is accepted. Clients that use the older handshake stay on [0.12.x](#older-mcp-clients).
+- **SSE removed.** `--transport=sse`, `--sse-host` and `--sse-port` stop the server at startup with a message that points to `streamable-http`, served at `/mcp`.
+- **Renamed variable.** `PGSCOPE_INCLUDE_LANGFUSE_TRACE` is now `PGSCOPE_INCLUDE_TRACE`; the old name is ignored. The trace comes in `_trace`, not `_langfuse_trace`.
+- **Responses.** Every tool that takes a database answers with a JSON envelope, in `structuredContent` and as text: `{"results": [{"database": "app", "ok": true, "data": {...}}]}`, or `"ok": false` with `"error": {"code", "message", "retryable"}` for that database. `list_databases` and `fetch_query_page` answer without the envelope. Numbers are numbers (costs, sizes in bytes), not formatted text, and the health check returns only the structured report.
+- **Several databases.** With `DATABASE_AUTO_DISCOVER=true`, tools also accept `databases`, a list of up to 100 names, instead of `database`.
+- **New error codes.** `EXTENSION_NOT_INSTALLED` (missing `pg_stat_statements` or `hypopg`; before, a success with an error text), `OBJECT_NOT_FOUND` (an object that does not exist or is not visible; before, empty lists) and `STATISTICS_MISSING` (a database never analyzed).
+- **Docker image.** The executable is `/usr/local/bin/pgscope`, run as user 65532, with no shell, `ping` or Python: overriding `--entrypoint` or running commands inside the container no longer works. `DATABASE_DOCKER_REMAP_LOCALHOST=true` now picks `host.docker.internal` when the name resolves and `172.17.0.1` otherwise, without checking that it answers; the old script used `ping` and left the host unchanged when neither answered.
+- **Binaries.** macOS 13 or newer. Linux binaries are static and resolve names without NSS or mDNS.
+
+The full list of intentional differences, with the reason for each, is in [section 11 of the design](docs/superpowers/specs/2026-12-23-pgscope-go-design.md#diferenças-intencionais-em-relação-ao-python) (in Portuguese).
 
 ## Multiple Databases (Optional)
 
@@ -299,7 +287,7 @@ Every tool accepts an optional `database` argument; when it is omitted the defau
 ### Legacy mode (default)
 
 ```bash
-DATABASE_URI='postgresql://user:password@localhost:5432/app_development' uvx --from git+https://github.com/Diaszano/pgscope.git pgscope
+DATABASE_URI='postgresql://user:password@localhost:5432/app_development' pgscope
 ```
 
 - One connection pool, to the database in the URI (a URI passed as a command-line argument still works).
@@ -317,7 +305,7 @@ DATABASE_DEFAULT_DATABASE=app_development
 DATABASE_ALLOWED_DATABASES=app_development,app_testing,analytics
 DATABASE_EXCLUDED_DATABASES=postgres
 
-uvx --from git+https://github.com/Diaszano/pgscope.git pgscope
+pgscope
 ```
 
 | Variable | Default | Meaning |
@@ -363,7 +351,7 @@ Pages return JSON in the text content, including `rows`, `returned_rows`, `total
 
 Continuation accepts only the cursor and optional page size, which must remain within the configured maximum. SQL, database, mode and logical budgets cannot change. Each page rechecks database authorization and gets a fresh timeout; no database connection or transaction is held between pages. The response reports `consistency="best_effort"`: pages do not share a snapshot. Concurrent inserts or deletes can make offset pagination duplicate or skip rows. Keyset pagination requires a verified unique, non-null ordering key that remains stable throughout the chain; it avoids offset shifts but still sees later writes, and inserts before its last key are not revisited.
 
-Cursors are opaque, bound to the authenticated HTTP credential through a SHA-256 digest (or the current stdio process/session), and stored only in the server process. Continuations have at-most-once consumption: a completed page consumes its token and issues a fresh one when needed. A failure before commit leaves the original cursor and expiry unchanged, so it can be retried while valid. If a response is lost after commit, replay fails with `CURSOR_INVALID`; restart the query if the next cursor was lost. Cursors expire after 300 seconds by default (`CURSOR_EXPIRED`) and may be evicted when capacity is reached. Restart, shutdown, eviction, a different server process or a different authenticated credential invalidates continuation (`CURSOR_INVALID`). Refreshing or rotating the bearer token also invalidates its cursors. Do not share cursors or assume portability across workers.
+Cursors are opaque, bound to the principal of the authenticated HTTP credential (or to the stdio process), and stored only in the server process. Continuations have at-most-once consumption: a completed page consumes its token and issues a fresh one when needed. A failure before commit leaves the original cursor and expiry unchanged, so it can be retried while valid. If a response is lost after commit, replay fails with `CURSOR_INVALID`; restart the query if the next cursor was lost. Cursors expire after 300 seconds by default (`CURSOR_EXPIRED`) and may be evicted when capacity is reached. Restart, shutdown, eviction, a different server process or a different authenticated credential invalidates continuation (`CURSOR_INVALID`). Refreshing or rotating the bearer token also invalidates its cursors. Do not share cursors or assume portability across workers.
 
 **What is discoverable.** A database is listed only if it is not a template, accepts connections, the role has `CONNECT` on it, and it passes the allow and deny lists.
 The database in `DATABASE_URI` is only the bootstrap connection: it is not special.
@@ -477,7 +465,7 @@ Ask:
 
 The [MCP standard](https://modelcontextprotocol.io/) defines various types of endpoints: Tools, Resources, Prompts, and others.
 
-pgscope provides functionality via [MCP tools](https://modelcontextprotocol.io/docs/concepts/tools) alone.
+pgscope provides its functionality mainly via [MCP tools](https://modelcontextprotocol.io/docs/concepts/tools).
 We chose this approach because the [MCP client ecosystem](https://modelcontextprotocol.io/clients) has widespread support for MCP tools.
 This contrasts with the approach of other Postgres MCP servers, including the [Reference Postgres MCP Server](https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres), which use [MCP resources](https://modelcontextprotocol.io/docs/concepts/resources) to expose schema information.
 
@@ -496,7 +484,7 @@ pgscope Tools (all except `list_databases` and `fetch_query_page` accept an opti
 | `get_top_queries` | Reports the slowest SQL queries based on total execution time using `pg_stat_statements` data. |
 | `analyze_workload_indexes` | Analyzes the database workload to identify resource-intensive queries, then recommends optimal indexes for them. |
 | `analyze_query_indexes` | Analyzes a list of specific SQL queries (up to 10) and recommends optimal indexes for them. |
-| `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, vacuum health, replication, blocked sessions (`locks`), long transactions and xmin holders (`transactions`), dead tuples (`bloat`), database counters (`database`), and checkpoint pressure (`checkpoint`). Besides the text report, the result carries structured content: an overall `status` (`ok`, `warning`, `critical` or `unavailable`) and one typed finding per check (`status`, `metrics`, affected `items`). |
+| `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, vacuum health, replication, blocked sessions (`locks`), long transactions and xmin holders (`transactions`), dead tuples (`bloat`), database counters (`database`), and checkpoint pressure (`checkpoint`). The result is a structured report: an overall `status` (`ok`, `warning`, `critical` or `unavailable`) and one typed finding per check (`status`, `metrics`, affected `items`). |
 
 
 ### Resources and Prompts
@@ -520,7 +508,7 @@ Limits:
 - Percent-encode special characters in names. A few unusual identifiers are refused: names starting with `/` or `\`, names shaped like `x:...`, and `..`.
 - The database name sits in the host position of the URI; a client that lowercases hosts cannot address a database with uppercase letters in its name.
 
-On protocol revision 2026-07-28 the server sends cache hints: lists of tools, prompts and resources may be reused for 5 minutes, and resource reads for 60 seconds within the same authorization context.
+The server sends cache hints: lists of tools, prompts and resources may be reused for 5 minutes; resource reads are not cached.
 
 ## Related Projects
 
@@ -575,8 +563,7 @@ Testing is critical to ensuring that pgscope is reliable and accurate.
 We are building out a suite of AI-generated adversarial workloads designed to challenge pgscope and ensure it performs under a broad variety of scenarios.
 
 *What Postgres versions are supported?*
-Our testing presently focuses on Postgres 15, 16, and 17.
-We plan to support Postgres versions 13 through 17.
+Every change is tested against Postgres 15, 16, 17 and 18.
 
 *Who created this project?*
 pgscope is maintained by [Diaszano](https://github.com/Diaszano). It is based on [postgres-mcp](https://github.com/crystaldba/postgres-mcp), created by [Crystal DBA](https://www.crystaldba.ai) and released under the MIT license. See [NOTICE.md](NOTICE.md).
@@ -620,7 +607,7 @@ Generating suggested indexes in pgscope proceeds in several stages:
     To do this, we parse the SQL and identify any columns used in filters, joins, grouping, or sorting.
 
     To generate all possible indexes we need to consider combinations of these columns, because Postgres supports [multicolumn indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html).
-    In the present implementation, we include only one permutation of each possible multicolumn index, which is selected at random.
+    In the present implementation, we include only one permutation of each possible multicolumn index: its columns follow the order in which they appear in the conditions.
     We make this simplification to reduce the search space because permutations often have equivalent performance.
     However, we hope to improve in this area.
 
@@ -659,7 +646,7 @@ Compared to [Dexter](https://github.com/ankane/dexter/), an automatic indexing t
 This allows us to generate better solutions at the cost of longer runtime.
 
 The response compares the query plans before and after the recommended indexes, which gives the LLM additional context when responding to the recommendations.
-To also receive the work done in each round of the search, set the environment variable `PGSCOPE_INCLUDE_LANGFUSE_TRACE=true`. It is off by default because the trace is long.
+To also receive the work done in each round of the search, in `_trace`, set the environment variable `PGSCOPE_INCLUDE_TRACE=true`. It is off by default because the trace is long.
 
 Queries that PostgreSQL cannot plan do not stop the analysis. They are listed in `skipped_queries`, each with the start of the query text and the reason.
 If none of the queries can be planned, the tool returns an error with the first reason.
@@ -692,15 +679,8 @@ We are working to fully validate these checks and may extend them in the future.
 
 ### Postgres Client Library
 
-pgscope uses [psycopg3](https://www.psycopg.org/) to connect to Postgres using asynchronous I/O.
-Under the hood, psycopg3 uses the [libpq](https://www.postgresql.org/docs/current/libpq.html) library to connect to Postgres, providing access to the full Postgres feature set and an underlying implementation fully supported by the Postgres community.
-
-Some other Python-based MCP servers use [asyncpg](https://github.com/MagicStack/asyncpg), which may simplify installation by eliminating the `libpq` dependency.
-Asyncpg is also probably [faster](https://fernandoarteaga.dev/blog/psycopg-vs-asyncpg/) than psycopg3, but we have not validated this ourselves.
-[Older benchmarks](https://gistpreview.github.io/?0ed296e93523831ea0918d42dd1258c2) report a larger performance gap, suggesting that the newer psycopg3 has closed the gap as it matures.
-
-Balancing these considerations, we selected `psycopg3` over `asyncpg`.
-We remain open to revising this decision in the future.
+pgscope uses [pgx](https://github.com/jackc/pgx), a pure Go driver and connection pool for PostgreSQL, so the binary needs no `libpq`.
+The only C code is the PostgreSQL parser, compiled into the binary.
 
 
 ### Connection Configuration
@@ -761,7 +741,7 @@ For example:
 ROLLBACK; DROP TABLE users;
 ```
 
-To prevent cases like this, we parse the SQL before execution using the [pglast](https://pglast.readthedocs.io/) library.
+To prevent cases like this, we parse the SQL before execution with PostgreSQL's own parser, through [pg_query_go](https://github.com/pganalyze/pg_query_go).
 We reject any SQL that contains `commit` or `rollback` statements.
 Helpfully, the popular Postgres stored procedure languages, including PL/pgSQL and PL/Python, do not allow for `COMMIT` or `ROLLBACK` statements.
 If you have unsafe stored procedure languages enabled on your database, then our read-only protections could be circumvented.
@@ -807,15 +787,11 @@ The index analysis tools (`analyze_workload_indexes`, `analyze_query_indexes`) s
 
 ## pgscope Development
 
-The instructions below are for developers who want to work on pgscope, or users who prefer to install pgscope from source.
+The instructions below are for developers who want to work on pgscope, or users who prefer to build pgscope from source.
 
 ### Local Development Setup
 
-1. **Install uv**:
-
-   ```bash
-   curl -sSL https://astral.sh/uv/install.sh | sh
-   ```
+1. **Install [mise](https://mise.jdx.dev/getting-started.html) and a C compiler** (Xcode Command Line Tools on macOS, `gcc` on Linux). mise installs the Go version and the tools pinned in `mise.toml`.
 
 2. **Clone the repository**:
 
@@ -824,15 +800,25 @@ The instructions below are for developers who want to work on pgscope, or users 
    cd pgscope
    ```
 
-3. **Install dependencies**:
+3. **Install the tools**:
 
    ```bash
-   uv sync --group dev
+   mise install
    ```
 
-4. **Run the server**:
+4. **Build and run the server**:
    ```bash
-   uv run pgscope "postgres://user:password@localhost:5432/dbname"
+   mise run build
+   ./dist/pgscope "postgres://user:password@localhost:5432/dbname"
    ```
+
+5. **Run the checks**: `mise run ci` runs formatting, lint, the vulnerability check, the tests and the build, as the `quality` CI job does. The integration tests need Docker and a PostgreSQL image with HypoPG:
+
+   ```bash
+   bash scripts/ci/build_hypopg_image.sh 18
+   MULTIDB_PG_IMAGE=postgres-hypopg:18 mise run test-integration
+   ```
+
+6. **Build the Docker image**: `docker build -t pgscope:dev .` The same `Dockerfile` exports the static Linux binaries; see `scripts/release/build_binary.sh`.
 
 Database health accepts `locks` to report up to 20 waiting and blocking process pairs in the selected database.

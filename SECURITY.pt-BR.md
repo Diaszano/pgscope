@@ -21,7 +21,7 @@ Os workflows de release estão configurados para as seguintes verificações de 
 - **Registry de Pacotes**: O workflow tem como alvo o GitHub Container Registry (`ghcr.io/diaszano/pgscope`); a visibilidade do pacote e os manifestos publicados continuam não verificados.
 - **Software Bill of Materials (SBOM)**: O Buildx está configurado para gerar um SBOM para cada imagem publicada.
 - **Procedência do Build**: O Buildx está configurado para gerar uma procedência que vincula a imagem às suas entradas de build.
-- **Dependências Fixadas**: Todas as dependências estão travadas em `uv.lock`. Os workflows deste repositório fixam as GitHub Actions de terceiros em SHAs de commit imutáveis de 40 caracteres. Os workflows compartilhados de `Diaszano/workflows` que eles chamam em `@v2` (release e publicação da imagem) referenciam as actions que usam por tag major.
+- **Dependências Fixadas**: Todas as dependências Go estão fixadas no `go.mod` e conferidas pelo `go.sum`. Os workflows deste repositório fixam as GitHub Actions de terceiros em SHAs de commit imutáveis de 40 caracteres. Os workflows compartilhados de `Diaszano/workflows` que eles chamam em `@v2` (release e publicação da imagem) referenciam as actions que usam por tag major.
 
 ---
 

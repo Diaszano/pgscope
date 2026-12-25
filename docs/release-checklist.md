@@ -2,58 +2,40 @@
 
 > **English** | [Português (Brasil)](release-checklist.pt-BR.md)
 
-Base Version: (evaluated dynamically from `pyproject.toml`)
-Primary Image Registry: `ghcr.io/diaszano/pgscope`
-Release Automation: semantic-release (reusable workflow of `Diaszano/workflows`) via GitHub Actions
+Version source: semantic-release, from Conventional Commits (`CHANGELOG.md` only)
+Primary image registry: `ghcr.io/diaszano/pgscope`
+Release automation: `.github/workflows/release.yml` (reusable workflow of `Diaszano/workflows`), on push to `main`
 
-## Pre-Release Verification Checklist
+## Before Merging to `main`
 
-Execute the following verification gates before tagging and publishing any release:
+The CI of the pull request covers these; run them locally when changing the areas they touch:
 
-- [ ] **Dependency Lock**: Run `uv lock --check` to ensure `uv.lock` is consistent with `pyproject.toml`.
-- [ ] **Lint and Formatting**: Run `just lint` (`uv run ruff check .` and `uv run ruff format --check .`).
-- [ ] **Static Type Analysis**: Run `just typecheck` (`uv run pyright`).
-- [ ] **Unit and Release Tests**: Run `uv run pytest -q tests/unit tests/release` (the CI job runs both suites).
-- [ ] **Integration Test Suite**: Run `just test-integration` across PostgreSQL 16 and 17 with HypoPG extension containers.
-- [ ] **Release Suite**: Run `uv run pytest -q tests/release` covering SemVer rules, conventions, security scans, and workflow gates.
-- [ ] **Performance Benchmarks**: Run `uv run --group dev pytest -q tests/performance --run-performance`.
-- [ ] **Smoke Tests**: Run `uv run pytest -q tests/release/test_smoke.py` when changing runtime packaging or container startup.
-- [ ] **Package Build**: Run `uv build` and inspect wheel contents under `dist/`.
-- [ ] **Container Build**: Verify multi-architecture container build for `linux/amd64` and `linux/arm64`.
+- [ ] **Format, lint, vulnerabilities, tests and build**: `mise run ci`.
+- [ ] **Integration**: `MULTIDB_PG_IMAGE=postgres-hypopg:<15|16|17|18> mise run test-integration`, with the image from `bash scripts/ci/build_hypopg_image.sh <version>`.
+- [ ] **Binaries** (when changing the `Dockerfile`, `build_binary.sh` or the Go version): `bash scripts/release/build_binary.sh <darwin|linux> <amd64|arm64> dist` for the four targets; check `file`, and `--version` where the machine can run it. The `distribution` CI job does the same.
+- [ ] **Image**: `docker buildx build --platform linux/amd64,linux/arm64 .`, and `docker run --rm <image> --version` on each platform.
+- [ ] **Cask** (when changing the file names): `python3 -I scripts/release/update_homebrew_tap.py --version <version> --dist-dir dist`, without `--push`, generates the cask with the four `sha256`.
+- [ ] **Workflows**: `actionlint` (part of `mise run lint`). No job with write permission may run on a pull request.
 
-## Automated CI/CD & Delivery Gates
+## What the Release Does
 
-1. **Pull Requests**:
-   - All PRs execute read-only checks across linting, typechecking, tests, package build, and HypoPG integration.
-   - PR metadata is validated against Conventional Commits.
-   - Privileged secrets and publish permissions are blocked on PR events.
+1. A push to `main` with a `feat`, `fix` or breaking commit makes semantic-release commit `chore(release): X.Y.Z [skip ci]` with `CHANGELOG.md`, as the release app, then create the `vX.Y.Z` tag and the GitHub Release. Before 1.0, breaking changes bump minor.
+2. `publish-image` builds `linux/amd64` and `linux/arm64`, scans them with Trivy (fail-closed on HIGH/CRITICAL) and publishes `X.Y.Z`, `vX.Y.Z`, `X.Y`, `0`, `latest` and `sha-<commit>`.
+3. `binaries` uploads the four tarballs and their `.sha256` to the release and updates `Casks/pgscope.rb` in `Diaszano/homebrew-tap`. It fails if `HOMEBREW_TAP_TOKEN` or a checksum is missing, or if the tap push fails.
+4. `verify-install` installs the release from the tarball, mise, `go install`, Homebrew and the image, and checks `--version`.
 
-2. **Main Branch & semantic-release**:
-   - Pushes to `main` evaluate commit history using Conventional Commits.
-   - When there is a `feat`, `fix` or breaking commit, semantic-release bumps `pyproject.toml`, `uv.lock` and `CHANGELOG.md` (pre-1.0 zero-version policy: breaking changes increment minor) and pushes the commit `chore(release): X.Y.Z [skip ci]` directly to `main` as the release app. There is no release pull request.
-   - It then creates the `vX.Y.Z` tag and GitHub Release, and the workflow attaches the wheel and sdist to it. The new flow has not produced a release yet, so remote release artifacts have not been verified for it.
+## After the Release
 
-3. **GHCR Multiarch Delivery**:
-   - Multiarch images (`linux/amd64,linux/arm64`) are built with Docker Buildx and staged using immutable commit SHAs.
-   - Container vulnerability scans run with Trivy (fail-closed on HIGH/CRITICAL CVEs).
-   - Buildx is configured to generate provenance and SBOM for each image build; registry publication has not been verified.
-   - Verified staging digests are promoted to `vX.Y.Z`, `X.Y`, `X`, and `latest` tags on `ghcr.io/diaszano/pgscope`.
+- [ ] `verify-install` is green on macOS and Linux. If not, see below; nothing was undone.
+- [ ] The GitHub Release has the four tarballs and four `.sha256` files.
+- [ ] `go install github.com/Diaszano/pgscope/cmd/pgscope@latest` resolves the new version (the Go proxy may take a few minutes).
 
-4. **Standalone Binaries & Homebrew**:
-   - After the release, `release.yml` calls `.github/workflows/binaries.yml`, which builds `darwin`/`linux` `amd64`/`arm64` tarballs with `sha256` files, uploads them to the release and updates `Casks/pgscope.rb` in `Diaszano/homebrew-tap`.
-   - The workflow fails if `HOMEBREW_TAP_TOKEN` is missing, a checksum is missing, or the tap push fails.
-
-## Production Rollback & Emergency Backout Procedure
+## Rollback & Emergency Backout
 
 If regressions, unexpected query rejections, or client incompatibilities emerge in production:
 
-1. **Disable Query Guardrails**:
-   Set `DATABASE_QUERY_GUARDRAILS_ENABLED=false` in the server environment. This immediately restores legacy statement behavior without breaking connection pools or dropping security warnings.
-2. **Disable Cursor Pagination**:
-   Set `DATABASE_PAGINATION_ENABLED=false` if clients have issues consuming continuation tokens.
-3. **In-Memory Store Isolation**:
-   The cursor cache is strictly in-process and memory-bounded with zero external storage dependencies (no external cache services or broker daemons required). Restarting the container or process cleanly flushes active cursor state without persistent corruption.
-4. **Binary / Container Rollback**:
-   Re-deploy a previously verified image by digest (`ghcr.io/diaszano/pgscope@sha256:<verified-release-digest>`; placeholder only) or a wheel from a verified GitHub Release. Do not assume a mutable tag or release artifact exists until verified.
-5. **Publish-Only Recovery**:
-   If release publication fails midway (e.g., GitHub Release exists but container promotion timed out), trigger `.github/workflows/retry-publish.yml` with the validated release tag to safely republish without bumping versions. If only the standalone binaries or the Homebrew cask failed, run `.github/workflows/binaries.yml` manually (`workflow_dispatch`) with the same tag.
+1. **Disable Query Guardrails**: set `DATABASE_QUERY_GUARDRAILS_ENABLED=false` in the server environment.
+2. **Disable Cursor Pagination**: set `DATABASE_PAGINATION_ENABLED=false` if clients have issues consuming continuation tokens. The cursor store is in-process only: restarting the process clears it.
+3. **Binary / Container Rollback**: redeploy a previously verified image by digest (`ghcr.io/diaszano/pgscope@sha256:<verified-release-digest>`; placeholder only), or a tarball from a previous release, checked with its `.sha256`. Clients that cannot speak MCP `2026-07-28` can stay on `0.12.3`.
+4. **Publish-Only Recovery**: if the image, the binaries or the cask failed after the tag, run `.github/workflows/retry-publish.yml` with the release tag. It republishes all three without a new version and runs `verify-install`.
+5. **Undoing a Release**: it cannot be fully undone; see [undoing a release](ci-cd.md#6-undoing-a-release).

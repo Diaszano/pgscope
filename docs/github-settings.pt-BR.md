@@ -1,48 +1,38 @@
-# Proposta de Configurações do Repositório no GitHub
+# Configurações do repositório no GitHub
 
 > [English](github-settings.md) | **Português (Brasil)**
 
-Esta é uma configuração proposta; ela não foi aplicada. As observações remotas abaixo foram coletadas em 2026-11-03 e estão resumidas em [prontidão do projeto](project-readiness.pt-BR.md).
+As configurações abaixo foram lidas em 2026-12-25. Mudá-las é decisão de quem mantém o projeto; nenhum workflow as altera.
 
-## Evidências remotas atuais
+## Configurações atuais
 
-- `main` é a branch padrão. Nenhuma regra de proteção de branch ou ruleset de repositório está configurada.
-- A conta autenticada é o único colaborador observado e tem acesso de admin. Não exija uma aprovação de revisão: o único mantenedor não pode aprovar o próprio pull request.
-- A última execução de CI na `main` falhou antes de produzir checks de jobs. Os checks visíveis nesse commit são do Dependabot, portanto o GitHub ainda não forneceu contextos de status de CI bem-sucedidos para seleção.
-- O workflow de CI declara estes nomes de jobs: `pr-checks`, `quality` (lint, tipos, testes unitários e de release, build do pacote), `Integration (PG 16)` e `Integration (PG 17)`. Quando existir uma execução de CI bem-sucedida, selecione os contextos exatamente como exibidos na página Checks dela; exija os dois jobs de integração estáveis. Não exija o `Integration (PG 18)`, que é experimental.
-- A visibilidade do pacote no GHCR, o acesso de Actions ao pacote e os manifests publicados não puderam ser verificados com as permissões de registry disponíveis. Nenhum artefato de release foi observado; isso não estabelece que não existam.
+- **Merges.** O repositório só permite squash.
+- **Regra `main`.** Vale para a branch padrão (`~DEFAULT_BRANCH`), exige histórico linear, squash e estas verificações: `pr-checks`, `quality`, `Integration (PG 16)`, `Integration (PG 17)` e `Integration (PG 18)`. Só o app de release passa por ela, para o semantic-release enviar o `chore(release): X.Y.Z [skip ci]`.
+- **Regra `release tags`.** Impede criar, mudar ou apagar tags `v*.*.*`, exceto pelo app de release.
+- **Aprovações.** Nenhuma é exigida: quem mantém o projeto sozinho não pode aprovar o próprio pull request. O `.github/CODEOWNERS` só encaminha revisões.
 
-## Configurações de repositório propostas
+## Verificações fora da regra
 
-### Pull requests e merges
+Estes jobs do CI rodam em todo pull request e push, mas não são exigidos, e só entram na regra com a aprovação de quem mantém o projeto:
 
-- Permita somente squash merge e defina a mensagem de squash padrão como o título e o corpo do pull request. Desabilite merge commits e rebase merge para que o commit de merge siga a convenção de título validada.
-- Exclua as branches de origem após o merge.
-- Mantenha o `.github/CODEOWNERS` como registro de propriedade e de roteamento de revisores. Não exija aprovação enquanto houver um único mantenedor. Reavalie a exigência de aprovação somente depois que outro mantenedor independente tiver acesso de escrita.
-- Exija a resolução de conversas e branches atualizadas para o merge. Bloqueie force pushes e a exclusão da `main`.
-- Exija os contextos de job de CI listados acima somente depois de confirmar seus nomes de check exatos a partir de uma execução bem-sucedida. As integrações com PostgreSQL 16 e 17 são obrigatórias; o PostgreSQL 18 continua experimental. **Não aplique este conjunto de checks ainda:** o passo do Pyright do `quality` atualmente falha com 292 erros, e o handoff de release depende desse job. Resolva os erros de tipo antes de habilitar este ruleset, para que ele não bloqueie merges e entregas permanentemente.
+- `Integration (PG 15)`: candidata a virar obrigatória depois da troca da `main` para a versão em Go.
+- `Distribution (darwin)` e `Distribution (linux)`: compilam os binários do release e a imagem.
+- `compare`: compara o servidor Go com o Python 0.12.3, só na `main-go`, e sai depois da troca.
 
-### App de release e compatibilidade com rulesets
+O `Verify Install` só roda depois de um release, ou à mão.
 
-O workflow de release faz push na `main`: o semantic-release faz o commit `chore(release): X.Y.Z [skip ci]` (com `pyproject.toml`, `uv.lock` e `CHANGELOG.md`), cria a tag e o GitHub Release. Ele age como o GitHub App de release (variável `RELEASE_APP_ID` e secret `RELEASE_APP_PRIVATE_KEY`), porque pushes feitos com o `GITHUB_TOKEN` não passam pelo ruleset da `main` nem disparam workflows.
+Os ids dos jobs são também os nomes das verificações: renomear `pr-checks`, `quality` ou os jobs `Integration` muda os nomes que a regra precisa exigir.
 
-- Instale o app de release neste repositório com permissão de escrita em contents e pull requests.
-- Adicione o app de release, e nada mais, à lista de bypass do ruleset da `main`. Não existe pull request de release e o auto-merge não é necessário.
-- `HOMEBREW_TAP_TOKEN` é um personal access token com permissão de escrita em contents de `Diaszano/homebrew-tap`.
-- Não habilite um bypass amplo para papéis humanos como substituto do fluxo de pull request.
+## App de release e segredos
 
-### Tags de release e GHCR
+- O app de release (variável `RELEASE_APP_ID` e segredo `RELEASE_APP_PRIVATE_KEY`) está instalado com escrita em contents e pull requests, e é o único que passa pelas duas regras.
+- `HOMEBREW_TAP_TOKEN` é um token de acesso pessoal com escrita no conteúdo do `Diaszano/homebrew-tap`.
+- Mantenha os padrões do Actions no repositório como só leitura. Só `release.yml`, `binaries.yml` e `retry-publish.yml` declaram `contents: write` ou `packages: write`, nos jobs que publicam; nenhum deles roda em pull request. Nenhuma permissão `id-token: write` é usada.
 
-- Adicione um ruleset de tags para `v*` que impeça atualizações e exclusões após a criação. A automação de release precisa de permissão para criar tags; confirme que o ruleset escolhido não impede o app de release de criá-las.
-- Verifique se `ghcr.io/diaszano/pgscope` existe, confirme a visibilidade pretendida e conceda ao repositório o acesso de Actions necessário para as escritas de pacote com o `GITHUB_TOKEN`. Registre as configurações de pacote resultantes; elas continuam não verificadas hoje.
-- Mantenha os padrões de Actions em todo o repositório como somente leitura. Os workflows declaram `contents: write` ou `packages: write` restritos por job, apenas onde o trabalho de release exige. Nenhuma permissão `id-token: write` é usada.
+## GHCR
 
-## Rollback
+A imagem `ghcr.io/diaszano/pgscope` é publicada pelo `release.yml` e pelo `retry-publish.yml` com o `GITHUB_TOKEN` (`packages: write`). As tags são `X.Y.Z`, `vX.Y.Z`, `X.Y`, `0`, `latest` e `sha-<commit>`.
 
-Faça o deploy de um digest previamente verificado, substituindo o placeholder explícito abaixo por um digest registrado a partir de um release real e confiável:
+## Desfazer
 
-```bash
-docker pull ghcr.io/diaszano/pgscope@sha256:<verified-release-digest>
-```
-
-Não reescreva tags de versão publicadas. Para uma correção, faça o merge de uma mudança `fix:` convencional e deixe o workflow de release publicar uma nova versão patch. Para uma entrega de imagem interrompida, use o [workflow retry-publish](ci-cd.pt-BR.md#4-procedimento-de-recuperação-de-release-parcial) documentado, que verifica as duas arquiteturas e preserva as tags de versão imutáveis.
+Veja [desfazer um release](ci-cd.pt-BR.md#6-desfazer-um-release). Não reescreva tags de versão publicadas.

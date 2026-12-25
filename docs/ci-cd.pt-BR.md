@@ -1,134 +1,96 @@
-# Guia de Arquitetura de CI/CD e Release Automatizado
+# Guia de arquitetura de CI/CD e release automatizado
 
 > [English](ci-cd.md) | **Português (Brasil)**
 
-Este documento descreve a arquitetura de integração e entrega contínuas automatizadas do servidor **pgscope**.
+Este documento descreve a integração e a entrega contínuas do servidor **pgscope** em Go.
 
-## 1. Visão Geral do Pipeline
-
-O projeto usa workflows do GitHub Actions para validação contínua e releases sem nenhuma intervenção manual:
+## 1. Visão geral do pipeline
 
 ```
-[Developer Branch]
+[Pull request ou push na main / main-go]
        │
-       ▼ (Pull Request)
-[.github/workflows/ci.yml]
-       ├── quality (mise run ci)
-       │     ├── Lint & Formatting (Ruff, actionlint)
-       │     ├── Type Checking (Pyright)
-       │     ├── Unit & Release Tests (pytest tests/unit tests/release)
-       │     └── Package Build (uv build)
-       ├── HypoPG Integration Gate (PG16 & PG17)
-       └── pr-checks (branch name, PR title & Conventional Commits)
+       ▼
+[.github/workflows/ci.yml]  (só leitura; sem login, sem push)
+       ├── pr-checks        nome da branch, título do PR e Conventional Commits (só em pull requests)
+       ├── quality          mise run ci: fmt-check, lint (golangci-lint, actionlint, conferência do
+       │                    go.mod e do Dockerfile), govulncheck, go test -race, go build
+       ├── Integration (PG 15/16/17/18)
+       │                    mise run test-integration contra PostgreSQL com HypoPG
+       ├── distribution     scripts/release/build_binary.sh para darwin e linux, amd64 e arm64,
+       │                    e a imagem das duas plataformas, conferindo o --version
+       └── compare          o servidor Go contra a imagem Python 0.12.3 (só na main-go; sai depois da troca)
        │
-       ▼ (Merge to main)
+       ▼ (push na main)
 [.github/workflows/release.yml]
-       │
-       ▼ (Reusable Diaszano/workflows release.yml, as the release app)
-[semantic-release Job]
-       ├── Run "mise run ci" again (lock, lint, types, unit & release tests, build)
-       ├── Commit "chore(release): X.Y.Z [skip ci]" to main (pyproject.toml, uv.lock, CHANGELOG.md)
-       └── Create tag vX.Y.Z & GitHub Release
-       │
-       ▼ (On New Release)
-[Attach Distributions]
-       └── Build wheel/sdist and upload them to the GitHub Release
-       │
-       ▼ (On New Release)
-[Standalone Binaries & Homebrew] (.github/workflows/binaries.yml, called by release.yml)
-       ├── Build darwin/linux amd64/arm64 tarballs + sha256 and upload to the GitHub Release
-       └── Update Casks/pgscope.rb in Diaszano/homebrew-tap
-       │
-       ▼ (On New Release)
-[Multiarch GHCR Staging & Delivery] (one job calling Diaszano/workflows docker.yml@v2)
-       ├── Docker Buildx & QEMU (linux/amd64, linux/arm64)
-       ├── Generate SLSA Provenance & SBOM (SPDX)
-       ├── Stage immutable image: ghcr.io/diaszano/pgscope:sha-<commit-sha>
-       ├── Fail-closed vulnerability scan (Trivy HIGH/CRITICAL exit 1)
-       └── Promote immutable digest to stable SemVer aliases:
-           - ghcr.io/diaszano/pgscope:vX.Y.Z
-           - ghcr.io/diaszano/pgscope:X.Y.Z
-           - ghcr.io/diaszano/pgscope:X.Y
-           - ghcr.io/diaszano/pgscope:X
-           - ghcr.io/diaszano/pgscope:latest
+       ├── release          Diaszano/workflows release.yml@v2, como o app de release:
+       │                    go mod download, mise run ci e então o semantic-release faz o commit
+       │                    "chore(release): X.Y.Z [skip ci]" com o CHANGELOG.md, cria a tag vX.Y.Z
+       │                    e o GitHub Release
+       ├── publish-image    Diaszano/workflows docker.yml@v2: linux/amd64 e linux/arm64,
+       │                    SBOM e proveniência, varredura Trivy (falha fechada) e as tags
+       │                    X.Y.Z, vX.Y.Z, X.Y, 0, latest e sha-<commit>
+       ├── binaries         .github/workflows/binaries.yml: tarballs e .sha256 de darwin
+       │                    (macos-latest) e linux (ubuntu-latest, Buildx), enviados ao
+       │                    release; depois o Casks/pgscope.rb no Diaszano/homebrew-tap
+       └── verify-install   .github/workflows/verify-install.yml, depois dos dois acima
 ```
 
-## 2. Gerenciamento de Dependências e Invariantes de Versionamento
+O `release.yml` só roda em push na `main` ou à mão, e o semantic-release só lança versões a partir da `main` (`.releaserc.json`). Só `release.yml`, `binaries.yml` (chamado pelos workflows de release) e `retry-publish.yml` têm `contents: write` ou `packages: write`.
 
-- **Verificação do Lock de Dependências**: `uv lock --check` garante que as dependências em `uv.lock` correspondam estritamente ao `pyproject.toml`.
-- **Especificação das Tags de Release**: Releases estáveis seguem estritamente o formato `vX.Y.Z`, em que X, Y e Z são inteiros não negativos. Tags de pré-release (`-rc`, `-alpha`, `-beta`) são proibidas na entrega estável.
-- **Origem da Versão**: o semantic-release deriva a próxima versão dos Conventional Commits (`feat` incrementa a minor, `fix` incrementa a patch) e a registra em `pyproject.toml` e `uv.lock` no commit `chore(release): X.Y.Z [skip ci]` que ele envia para a `main`. As regras estão em `.releaserc.json`.
-- **Política de Versão Zero**: Enquanto estiver na `0.x.y`, mudanças incompatíveis incrementam a minor (`0.3.0` -> `0.4.0`) em vez de saltar para `1.0.0`.
+## 2. Artefatos
 
-## 3. Download e Verificação de Imagens
+| Artefato | Nome | Gerado por |
+|----------|------|------------|
+| Binários | `pgscope_<versão>_<darwin\|linux>_<amd64\|arm64>.tar.gz`, com o executável `pgscope` na raiz, e `<arquivo>.sha256` no formato do `sha256sum` | `scripts/release/build_binary.sh <os> <arch> <dist>`, com `VERSION` do ambiente (padrão `0.0.0-dev`) |
+| Imagem | `ghcr.io/diaszano/pgscope` | `Dockerfile` |
+| Cask | `Casks/pgscope.rb` no `Diaszano/homebrew-tap` | `scripts/release/update_homebrew_tap.py` (só envia com `--push`) |
 
-Usuários e orquestradores devem fazer o deploy de imagens usando digests de conteúdo imutáveis:
+- Os binários de **macOS** são compilados no macOS com `MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 GOOS=darwin GOARCH=<arch>`: rodam no macOS 13 ou mais novo. Não são assinados nem notarizados.
+- Os binários de **Linux** vêm do estágio `binary` do `Dockerfile`, que compila as duas arquiteturas na plataforma da própria máquina, sem emulação, com ligação estática.
+- A **imagem** copia esse binário para `/usr/local/bin/pgscope` sobre `gcr.io/distroless/static-debian13:nonroot` (usuário 65532, sem shell).
+- A versão do Go fica no `mise.toml` e no `Dockerfile`; `mise run lint` falha quando elas diferem, e quando o `go.mod` tem `replace`, que o `go install` recusa.
+- O mise (`github:Diaszano/pgscope`) e o cask dependem dos nomes acima: não os mude.
 
-```bash
-# Replace the placeholder with the digest verified for your deployment:
-docker pull ghcr.io/diaszano/pgscope@sha256:<verified-digest>
+## 3. Versionamento
 
-# Run container
-docker run -it --rm \
-  ghcr.io/diaszano/pgscope@sha256:<verified-digest> \
-  postgres://mcp_agent:password@localhost:5432/mydb
-```
+- O semantic-release calcula a próxima versão pelos Conventional Commits (`feat` sobe a minor, `fix` sobe o patch) e a registra só no `CHANGELOG.md`; não há arquivo de versão. O `--version` vem de `-ldflags "-X main.version=..."` na compilação, ou da versão do módulo no `go install`.
+- Enquanto estiver em `0.x.y`, mudanças incompatíveis sobem a minor (`.releaserc.json`).
+- As tags de release são `vX.Y.Z` estritas.
 
-## 4. Procedimento de Recuperação de Release Parcial
+## 4. Verificação da instalação
 
-Em cenários raros em que o semantic-release cria a tag de um release e o publica no GitHub Releases, mas timeouts de rede ou do registry de contêineres interrompem o build ou a promoção da imagem:
+O `verify-install.yml` (chamado pelo release, ou rodado à mão com `tag`) executa `scripts/release/verify_install.sh <versão>` em `macos-latest` e `ubuntu-latest`. O script instala o release publicado de cada forma e compara o `--version`:
 
-1. **Não crie uma versão duplicada nem refaça a tag manualmente.**
-2. Acesse Actions -> workflow **Retry Publish** (`.github/workflows/retry-publish.yml`).
-3. Clique em **Run workflow**, informe a tag existente já verificada (por exemplo, `v0.3.0`) e envie.
-4. O workflow verifica o formato da tag, a versão correspondente no `pyproject.toml` e o commit da tag obtido no checkout, e então chama o mesmo workflow compartilhado de um release (`Diaszano/workflows/.github/workflows/docker.yml@v2`), que faz o checkout da tag, constrói a imagem de staging, escaneia as duas arquiteturas com o Trivy e repara os aliases seguros sem incrementar números de versão.
-5. A recuperação nunca altera uma tag de versão para um digest diferente. Ela avança aliases flutuantes somente quando a versão de imagem registrada neles não é mais nova que o release solicitado; metadados de versão ausentes ou impossíveis de interpretar interrompem a recuperação. A promoção normal de release e a recuperação compartilham o mesmo grupo de concorrência para evitar corridas entre aliases.
-6. Se apenas os binários standalone ou o cask do Homebrew falharam, execute manualmente o workflow **Build and Release Standalone Binaries** (`.github/workflows/binaries.yml`) com a mesma tag.
+- o tarball do release, conferido com o `.sha256`;
+- `mise exec github:Diaszano/pgscope@<versão>`, com diretórios do mise vazios;
+- `go install github.com/Diaszano/pgscope/cmd/pgscope@v<versão>`, com `GOBIN` próprio (mostra `v<versão>`);
+- `brew install --cask diaszano/tap/pgscope`, no macOS;
+- `docker run --rm ghcr.io/diaszano/pgscope:<versão> --version`, onde o Docker roda.
 
-Para um rollback, faça o redeploy de uma referência `repository@sha256:<verified-digest>` previamente verificada. Isso altera apenas a imagem em execução; não publica um release nem move aliases do registry.
+Ele só lê o que já foi publicado. Uma falha deixa a execução vermelha e não desfaz nada: acha o problema depois da publicação, não o evita. Na máquina local, o script não mexe num cask que já estava instalado e remove o cask ou a imagem que acrescentou.
 
-## 5. Verificação de Entrega de Ponta a Ponta e Handoff
+## 5. Recuperação de um release incompleto
 
-A revisão de prontidão do repositório de 2026-11-03 não encontrou nenhuma execução de CI bem-sucedida na `main` a partir da qual confirmar os contextos de job exibidos pelo GitHub. Os nomes propostos e as evidências remotas estão registrados em [Configurações do GitHub](github-settings.pt-BR.md). A publicação no GHCR e o acesso ao pacote também continuam não verificados.
+Se o semantic-release criou a tag e o GitHub Release, mas a imagem, os binários ou o cask falharam:
 
-Antes de fazer merge de qualquer mudança na `main` ou de criar tags de versões de produção, todo o conjunto de gates de verificação automatizada deve passar:
+1. **Não crie uma versão duplicada nem refaça a tag à mão.**
+2. Rode **Retry Publish** (`.github/workflows/retry-publish.yml`) com a tag existente (por exemplo, `v0.13.0`).
+3. Ele confere que a tag é um `vX.Y.Z` estrito e que o commit obtido é o da tag, e então refaz e publica a imagem (o mesmo `docker.yml` compartilhado, com nova varredura, sem mover uma tag de versão para outro digest), refaz os binários e o cask (`binaries.yml`) e roda o `verify-install.yml`.
 
-- **Higiene e Convenções do Repositório**:
-  - `uv run pytest -q tests/release/test_repository_conventions.py`
-  - `uv run pytest -q tests/release/test_dependabot_config.py`
-- **Qualidade de Código e Análise Estática**:
-  - `uv lock --check`
-  - `uv run ruff check .`
-  - `uv run ruff format --check .`
-  - `uv run pyright` (atualmente reporta diagnósticos existentes; veja [prontidão do projeto](project-readiness.pt-BR.md))
-- **Camadas de Teste**:
-  - `uv run pytest -q tests/unit`
-  - `uv run pytest -q tests/release`
-  - `uv run pytest -q tests/integration` (contêineres PostgreSQL 16 e 17 com HypoPG)
-- **Verificação do Build de Artefatos**:
-  - `uv build` (gerando wheel e sdist válidos)
-  - `docker buildx build --platform linux/amd64,linux/arm64 .`
-- **Invariantes de Segurança e Atestação**:
-  - SHAs de commit fixados (pinned) nas GitHub Actions em `.github/workflows/*.yml`; a base compartilhada `Diaszano/workflows` é seguida pela tag `v2` e fixa suas próprias actions por tag major
-  - Scanner de vulnerabilidades de contêiner Trivy em modo fail-closed
-  - Promoção de digest SHA256 imutável sem condições de corrida em tags flutuantes
+## 6. Desfazer um release
 
-## 6. Secrets de Release e Configurações do Repositório
+Um release não se desfaz por inteiro:
 
-| Secret | Usado por | Acesso necessário |
-|--------|-----------|-------------------|
-| `RELEASE_APP_PRIVATE_KEY` (com a variável `RELEASE_APP_ID`) | `release.yml` (semantic-release) e `mise-tools.yml` | Chave privada do GitHub App de release, instalado neste repositório com permissão de escrita em contents e pull requests |
-| `HOMEBREW_TAP_TOKEN` | `binaries.yml` (atualização do cask do Homebrew) | Personal access token com permissão de escrita em contents de `Diaszano/homebrew-tap` |
+- **Tag.** A regra `release tags` protege `v*.*.*`, e o proxy de módulos do Go guarda toda versão para sempre. Corrija com uma nova versão de patch e acrescente um `retract` no `go.mod` para a versão ruim.
+- **Homebrew.** Faça um commit no `Diaszano/homebrew-tap` voltando o `Casks/pgscope.rb` anterior.
+- **Imagem.** Aponte as tags móveis de volta: `docker buildx imagetools create -t ghcr.io/diaszano/pgscope:latest ghcr.io/diaszano/pgscope:<anterior>` (e o mesmo para `:0` e `:X.Y`). Implantações devem fixar `ghcr.io/diaszano/pgscope@sha256:<digest-verificado>`.
+- **GitHub Release.** Marque-o como pré-release ou apague-o; a tag fica.
 
-Um GitHub App é usado nos releases porque um push feito com o `GITHUB_TOKEN` não passa pelo ruleset da `main` nem dispara outros workflows.
+## 7. Segredos do release
 
-O commit de release é enviado direto para a `main`, então o app de release precisa estar na lista de bypass do ruleset da `main`. Não existe pull request de release e o auto-merge não participa.
+| Segredo | Usado por | Acesso necessário |
+|---------|-----------|-------------------|
+| `RELEASE_APP_PRIVATE_KEY` (com a variável `RELEASE_APP_ID`) | `release.yml` (semantic-release) e `mise-tools.yml` | Chave privada do GitHub App de release, instalado neste repositório com escrita em contents e pull requests |
+| `HOMEBREW_TAP_TOKEN` | `binaries.yml` (atualização do cask) | Token de acesso pessoal com escrita no conteúdo do `Diaszano/homebrew-tap` |
 
-## 7. Versões do Python
-
-| Papel | Versão | Definida em |
-|-------|--------|-------------|
-| Mínima suportada (piso) | 3.14 | `requires-python`, `target-version` do Ruff e `pythonVersion` do Pyright; testada pelo job de CI `quality` |
-| Construída, entregue e usada no desenvolvimento | 3.14 | `mise.toml` (`python_version`), os workflows de CI, o `Dockerfile` e os binários standalone |
-
-O `tests/release/test_python_versions.py` falha se esses valores divergirem. Para migrar para outra versão do Python, altere juntos o `python_version` em `mise.toml`, a linha `uv python install` do `binaries.yml` e as tags de imagem do `Dockerfile`.
+Usa-se um GitHub App porque um push feito com `GITHUB_TOKEN` não passa pela regra da `main` e não dispara outros workflows. As configurações do repositório estão em [configurações do GitHub](github-settings.pt-BR.md).
