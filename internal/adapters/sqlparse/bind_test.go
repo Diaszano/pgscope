@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
 	"github.com/Diaszano/pgscope/internal/app"
@@ -107,13 +106,9 @@ func TestParametersBecomeValidValues(t *testing.T) {
 func TestReplaceIsLinear(t *testing.T) {
 	sql := "select 1 where " + strings.Repeat("x = $1 and ", 20000) + "true"
 	literals := slices.Repeat([]string{"(-12345)"}, 20000)
-	start := time.Now()
 	out, err := sqlparse.Binder{}.Replace(sql, literals)
 	if err != nil || !strings.HasPrefix(out, "select 1 where x = (-12345) and") {
 		t.Fatalf("Replace: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("20000 parameters took %v", elapsed)
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)

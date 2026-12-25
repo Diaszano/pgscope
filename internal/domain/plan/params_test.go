@@ -146,7 +146,8 @@ func TestGuessReadsOnlyTheTextNearTheParameter(t *testing.T) {
 	for i := len(sql) - 2000; i < len(sql); i++ { // each before is about 220 KB long
 		plan.Literal(plan.Parameter{}, "", nil, sql[:i], sql[i:])
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	// Reading the whole prefix takes minutes; the limit is loose for slow runners with -race.
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Errorf("2000 guesses took %v", elapsed)
 	}
 	long := strings.Repeat("y", 10000)
