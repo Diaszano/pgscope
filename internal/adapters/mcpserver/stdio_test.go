@@ -291,3 +291,35 @@ func TestStdioGivesUpOnABlockedWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestStdioServesPrompts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input := stdioRequest(1, "prompts/list", "") +
+			stdioRequest(2, "prompts/get", `"name":"tune_query","arguments":{"sql":"SELECT 1","database":"app"},`) +
+			stdioRequest(3, "prompts/get", `"name":"tune_query","arguments":{},`)
+		var out bytes.Buffer
+		if r := serveInput(t.Context(), &stubLister{}, strings.NewReader(input), &out); r.err != nil {
+			t.Fatal(r.err)
+		}
+		answers := map[string]string{}
+		for line := range strings.Lines(out.String()) {
+			var m struct {
+				ID     json.RawMessage
+				Result json.RawMessage
+				Error  *struct{ Code int }
+			}
+			if err := json.Unmarshal([]byte(line), &m); err != nil {
+				t.Fatal(err)
+			}
+			answers[string(m.ID)] = string(m.Result)
+			if m.Error != nil {
+				answers[string(m.ID)] = fmt.Sprint(m.Error.Code)
+			}
+		}
+		if !strings.Contains(answers["1"], `"name":"diagnose_slow_database"`) || !strings.Contains(answers["1"], `"name":"tune_query"`) ||
+			!strings.Contains(answers["2"], `Tune this PostgreSQL query:\n\nSELECT 1`) || !strings.Contains(answers["2"], `Pass database=\"app\" to every tool call.`) ||
+			answers["3"] != "-32602" {
+			t.Errorf("answers %q", answers)
+		}
+	})
+}

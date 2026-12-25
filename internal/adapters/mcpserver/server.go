@@ -36,7 +36,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, health Healt
 		SetCacheable:              cacheLists,
 		CompletionHandler:         complete(databases, catalog, logger),
 		// The lists never change and nothing is logged to the client, so neither is advertised.
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Resources: &mcp.ResourceCapabilities{}},
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Resources: &mcp.ResourceCapabilities{}, Prompts: &mcp.PromptCapabilities{}},
 	})
 	t := toolSet{server: s, names: map[string]bool{}, logger: logger}
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
@@ -50,6 +50,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, health Healt
 	addTopQueriesTool(t, workload)
 	addIndexTools(t, indexes, includeTrace)
 	addResources(s, databases, catalog, logger)
+	addPrompts(s)
 	return s
 }
 
