@@ -1,0 +1,368 @@
+package sqlparse
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	pg "github.com/pganalyze/pg_query_go/v18"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/Diaszano/pgscope/internal/domain/fault"
+	"github.com/Diaszano/pgscope/internal/domain/plan"
+)
+
+// Binder implements app.Binder with the parser and the scanner, the way bind_params.py of the Python version does.
+type Binder struct{}
+
+func unparsed() error {
+	return fault.New("SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.", false)
+}
+
+func changed() error {
+	return fault.New("SQL_VALIDATION_FAILED", "The SQL statement changed when its parameters were replaced.", false)
+}
+
+var keywords = map[string]bool{"LIMIT": true, "OFFSET": true, "INTERVAL": true}
+
+// Parameters finds each $n of a single statement. like reports a LIKE or ILIKE anywhere in it.
+func (Binder) Parameters(sql string) (params []plan.Parameter, like bool, err error) {
+	tree, err := parse(sql)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return nil, false, unparsed()
+	}
+	tokens, err := pg.Scan(sql)
+	if err != nil {
+		return nil, false, unparsed()
+	}
+	statement := tree.GetStmts()[0].GetStmt()
+	c := collector{found: map[int32]plan.Parameter{}, cte: map[*pg.RangeVar]bool{}}
+	c.compare = statement.GetSelectStmt() != nil // as in the Python version, other statements are bound by their text
+	if c.compare {
+		cteReferences(statement.ProtoReflect(), map[string]bool{}, c.cte)
+	}
+	c.visit(statement.ProtoReflect())
+	previous := ""
+	for _, token := range tokens.GetTokens() {
+		if token.GetToken() == pg.Token_PARAM {
+			start, end := int(token.GetStart()), int(token.GetEnd())
+			number, err := strconv.ParseInt(sql[start+1:end], 10, 32)
+			if err != nil {
+				return nil, false, unparsed()
+			}
+			p := c.found[int32(number)]
+			p.Number, p.Start, p.End = int(number), start, end
+			if keywords[previous] {
+				p.Keyword = previous
+			}
+			params = append(params, p)
+		}
+		if t := token.GetToken(); t != pg.Token_SQL_COMMENT && t != pg.Token_C_COMMENT {
+			previous = t.String()
+		}
+	}
+	return params, c.like, nil
+}
+
+// Replace puts literals[i] in place of the i-th parameter, and refuses a text that is no longer the same statements.
+func (Binder) Replace(sql string, literals []string) (string, error) {
+	before, err := statementKinds(sql)
+	if err != nil {
+		return "", err
+	}
+	tokens, err := pg.Scan(sql)
+	if err != nil {
+		return "", unparsed()
+	}
+	var params []*pg.ScanToken
+	for _, token := range tokens.GetTokens() {
+		if token.GetToken() == pg.Token_PARAM {
+			params = append(params, token)
+		}
+	}
+	if len(params) != len(literals) {
+		return "", changed()
+	}
+	size := len(sql)
+	for i, p := range params {
+		size += len(literals[i]) - int(p.GetEnd()-p.GetStart())
+	}
+	if size > maxReplaced {
+		return "", unparsed()
+	}
+	var out strings.Builder
+	out.Grow(size)
+	spans := make([][2]int, len(params)) // where each literal lands in out
+	previous := 0
+	for i, p := range params {
+		out.WriteString(sql[previous:p.GetStart()])
+		spans[i] = [2]int{out.Len(), out.Len() + len(literals[i])}
+		out.WriteString(literals[i])
+		previous = int(p.GetEnd())
+	}
+	out.WriteString(sql[previous:])
+	after, err := statementKinds(out.String())
+	if err != nil {
+		return "", err
+	}
+	if !slices.Equal(before, after) || !constants(out.String(), spans) {
+		return "", changed()
+	}
+	return out.String(), nil
+}
+
+const maxReplaced = 4 << 20
+
+// constantShapes are the token sequences a literal may scan as: a string, a number, true, or a negative number in
+// parentheses. Anything else, such as U&'...' or a string joined to the text before it, means another meaning.
+var constantShapes = [][]pg.Token{
+	{pg.Token_SCONST},
+	{pg.Token_ICONST},
+	{pg.Token_FCONST},
+	{pg.Token_TRUE_P},
+	{pg.Token_ASCII_40, pg.Token_ASCII_45, pg.Token_ICONST, pg.Token_ASCII_41},
+	{pg.Token_ASCII_40, pg.Token_ASCII_45, pg.Token_FCONST, pg.Token_ASCII_41},
+}
+
+// constants reports whether each span of sql scans as exactly one constant, beginning and ending at its edges.
+func constants(sql string, spans [][2]int) bool {
+	tokens, err := pg.Scan(sql)
+	if err != nil {
+		return false
+	}
+	all, next := tokens.GetTokens(), 0
+	for _, span := range spans {
+		for next < len(all) && int(all[next].GetEnd()) <= span[0] {
+			next++
+		}
+		var shape []pg.Token
+		first := next
+		for ; next < len(all) && int(all[next].GetStart()) < span[1]; next++ {
+			shape = append(shape, all[next].GetToken())
+		}
+		if next == first || int(all[first].GetStart()) != span[0] || int(all[next-1].GetEnd()) != span[1] ||
+			!slices.ContainsFunc(constantShapes, func(s []pg.Token) bool { return slices.Equal(s, shape) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func parse(sql string) (*pg.ParseResult, error) {
+	if strings.Contains(sql, "\x00") { // the parser stops at a zero byte
+		return nil, unparsed()
+	}
+	tree, err := pg.Parse(sql, pg.ParseDefault)
+	if err != nil {
+		return nil, unparsed()
+	}
+	return tree, nil
+}
+
+func statementKinds(sql string) ([]string, error) {
+	tree, err := parse(sql)
+	if err != nil {
+		return nil, err
+	}
+	var kinds []string
+	for _, statement := range tree.GetStmts() {
+		kinds = append(kinds, fmt.Sprintf("%T", statement.GetStmt().GetNode()))
+	}
+	return kinds, nil
+}
+
+// each calls fn with every message right under m, and the field that holds it.
+func each(m protoreflect.Message, fn func(protoreflect.FieldDescriptor, protoreflect.Message)) {
+	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		switch {
+		case field.Message() == nil:
+		case field.IsList():
+			for i := range value.List().Len() {
+				fn(field, value.List().Get(i).Message())
+			}
+		default:
+			fn(field, value.Message())
+		}
+		return true
+	})
+}
+
+// cteReferences ports cte_references: it adds to refs each RangeVar that names a CTE in scope instead of a table.
+func cteReferences(m protoreflect.Message, visible map[string]bool, refs map[*pg.RangeVar]bool) {
+	if r, ok := m.Interface().(*pg.RangeVar); ok {
+		if r.GetSchemaname() == "" && visible[r.GetRelname()] {
+			refs[r] = true
+		}
+		return
+	}
+	var with *pg.WithClause
+	if field := m.Descriptor().Fields().ByName("with_clause"); field != nil && m.Has(field) {
+		with, _ = m.Get(field).Message().Interface().(*pg.WithClause)
+	}
+	if with != nil {
+		visible = maps.Clone(visible)
+		for _, node := range with.GetCtes() {
+			if with.GetRecursive() {
+				visible[node.GetCommonTableExpr().GetCtename()] = true
+			}
+		}
+		for _, node := range with.GetCtes() {
+			cte := node.GetCommonTableExpr()
+			cteReferences(cte.GetCtequery().ProtoReflect(), visible, refs)
+			visible[cte.GetCtename()] = true
+		}
+	}
+	each(m, func(field protoreflect.FieldDescriptor, child protoreflect.Message) {
+		if field.Name() != "with_clause" {
+			cteReferences(child, visible, refs)
+		}
+	})
+}
+
+// scope is what one SELECT brings into scope: tables as SQL names, sorted, and the alias of each.
+type scope struct {
+	tables  []string
+	aliases map[string]string
+}
+
+// collector ports ColumnCollector and TableAliasVisitor, for the parameters compared directly with a column.
+type collector struct {
+	compare bool
+	cte     map[*pg.RangeVar]bool
+	scopes  []scope
+	found   map[int32]plan.Parameter // the first comparison of each number
+	like    bool
+}
+
+func (c *collector) visit(m protoreflect.Message) {
+	switch n := m.Interface().(type) {
+	case *pg.SelectStmt:
+		if c.compare {
+			c.scopes = append(c.scopes, c.scope(n.GetFromClause()))
+			defer func() { c.scopes = c.scopes[:len(c.scopes)-1] }()
+		}
+	case *pg.A_Expr:
+		if k := n.GetKind(); k == pg.A_Expr_Kind_AEXPR_LIKE || k == pg.A_Expr_Kind_AEXPR_ILIKE {
+			c.like = true
+		}
+		c.record(n)
+	}
+	each(m, func(_ protoreflect.FieldDescriptor, child protoreflect.Message) { c.visit(child) })
+}
+
+// scope reads every RangeVar under the FROM clause, subqueries included, as the Python version did.
+func (c *collector) scope(from []*pg.Node) scope {
+	s := scope{aliases: map[string]string{}}
+	var walk func(protoreflect.Message)
+	walk = func(m protoreflect.Message) {
+		if r, ok := m.Interface().(*pg.RangeVar); ok && r.GetRelname() != "" && !c.cte[r] {
+			table := ident(r.GetSchemaname(), r.GetRelname())
+			s.tables = append(s.tables, table)
+			alias := r.GetAlias().GetAliasname()
+			if alias == "" {
+				alias = r.GetRelname()
+			}
+			s.aliases[alias] = table
+		}
+		each(m, func(_ protoreflect.FieldDescriptor, child protoreflect.Message) { walk(child) })
+	}
+	for _, node := range from {
+		walk(node.ProtoReflect())
+	}
+	slices.Sort(s.tables)
+	s.tables = slices.Compact(s.tables)
+	return s
+}
+
+var plainOperators = []string{"=", "<>", "<", ">", "<=", ">="}
+
+// record ports ColumnCollector.visit_A_Expr.
+func (c *collector) record(n *pg.A_Expr) {
+	if len(c.scopes) == 0 {
+		return
+	}
+	column, value := n.GetLexpr(), n.GetRexpr()
+	var comparison string
+	switch n.GetKind() {
+	case pg.A_Expr_Kind_AEXPR_OP:
+		name := texts(n.GetName())
+		if len(name) == 0 || !slices.Contains(plainOperators, name[len(name)-1]) {
+			return
+		}
+		comparison = name[len(name)-1]
+		if column.GetColumnRef() == nil {
+			column, value = value, column
+		}
+	case pg.A_Expr_Kind_AEXPR_BETWEEN, pg.A_Expr_Kind_AEXPR_NOT_BETWEEN,
+		pg.A_Expr_Kind_AEXPR_BETWEEN_SYM, pg.A_Expr_Kind_AEXPR_NOT_BETWEEN_SYM:
+		comparison = "between"
+	case pg.A_Expr_Kind_AEXPR_IN:
+		comparison = "="
+	case pg.A_Expr_Kind_AEXPR_LIKE, pg.A_Expr_Kind_AEXPR_ILIKE:
+		comparison = "like"
+	case pg.A_Expr_Kind_AEXPR_OP_ANY, pg.A_Expr_Kind_AEXPR_OP_ALL:
+		comparison = "any"
+	default:
+		return
+	}
+	ref := column.GetColumnRef()
+	if ref == nil {
+		return
+	}
+	var fields []string
+	for _, field := range ref.GetFields() {
+		if s := field.GetString_(); s != nil {
+			fields = append(fields, s.GetSval())
+		} else {
+			fields = append(fields, "*")
+		}
+	}
+	items := []*pg.Node{value}
+	if list := value.GetList(); list != nil {
+		items = list.GetItems()
+	}
+	for i, item := range items {
+		for item.GetTypeCast() != nil {
+			item = item.GetTypeCast().GetArg()
+		}
+		number := item.GetParamRef().GetNumber()
+		if _, seen := c.found[number]; item.GetParamRef() == nil || seen {
+			continue
+		}
+		bound := comparison
+		if bound == "between" {
+			bound = []string{"lower", "upper"}[min(i, 1)]
+		}
+		c.found[number] = plan.Parameter{Tables: c.tablesOf(fields), Column: ident(fields[len(fields)-1]), Comparison: bound}
+	}
+}
+
+// tablesOf ports _tables_of: the tables a column may belong to. A column without qualifier goes to every table in
+// scope; the statistics are read from the first one that has it.
+func (c *collector) tablesOf(fields []string) []string {
+	if len(fields) == 1 {
+		return c.scopes[len(c.scopes)-1].tables
+	}
+	for _, s := range slices.Backward(c.scopes) {
+		if table := ident(fields[0], fields[1]); len(fields) == 3 && slices.Contains(s.tables, table) {
+			return []string{table}
+		}
+		if table, ok := s.aliases[fields[len(fields)-2]]; ok {
+			return []string{table}
+		}
+	}
+	return nil
+}
+
+// ident joins name parts into a SQL name, always quoted.
+func ident(parts ...string) string {
+	var quoted []string
+	for _, part := range parts {
+		if part != "" {
+			quoted = append(quoted, `"`+strings.ReplaceAll(part, `"`, `""`)+`"`)
+		}
+	}
+	return strings.Join(quoted, ".")
+}
