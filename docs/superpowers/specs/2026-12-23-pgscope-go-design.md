@@ -268,13 +268,13 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 
 1. **Domínio:** testes de tabela, sem banco. O corpus de SQL aceito e recusado do Python (`test_safe_sql.py`, `test_sql_policy.py`, `test_restricted_security.py`) é portado inteiro.
 2. **Integração:** PostgreSQL 15, 16, 17 e 18 em contêiner com HypoPG. As ferramentas são chamadas por um cliente MCP real, em `stdio` e em HTTP.
-3. **Comparação com o Python:** um conjunto de testes roda o mesmo pedido no binário Go e na imagem publicada do Python 0.12.2, contra o mesmo banco. Compara a decisão de aceitar ou recusar SQL, o relatório de saúde, a lista de bancos e as recomendações de índices. Diferença intencional precisa estar em uma lista, com motivo. Esses testes saem na troca.
+3. **Comparação com o Python:** um conjunto de testes roda o mesmo pedido no binário Go e na imagem publicada do Python 0.12.3, a última, contra o mesmo banco. Compara a decisão de aceitar ou recusar SQL, o relatório de saúde, a lista de bancos e as recomendações de índices. Diferença intencional precisa estar em uma lista, com motivo. Esses testes saem na troca.
 4. **Segurança:** os ataques da auditoria viram testes que confirmam que a tabela alvo continua existindo. Fuzzing nativo do Go cobre a substituição de parâmetros e a política de acesso.
 5. **Concorrência:** tudo roda com `-race`. Casos: um banco fora do ar, um lento, cancelamento no meio, mais bancos que pools, e nenhuma goroutine ou conexão sobrando.
 
 ### Diferenças intencionais em relação ao Python
 
-1. São recusados, porque até a versão 0.12.2 executavam uma função fora da lista (exemplos no plano da etapa 2, em "Fatos verificados"):
+1. São recusados, porque até a versão 0.12.2 executavam uma função fora da lista (exemplos no plano da etapa 2, em "Fatos verificados"). A 0.12.3 também os recusa (PR #93), então este item não aparece na comparação:
    - `ts_stat`, `ts_rewrite`, `pg_input_is_valid` e `pg_input_error_info`;
    - `x.funcao` e `(x).funcao`, com função fora da lista, e conversão para domínio de `public`;
    - operador de `public` usado de forma implícita: `BETWEEN`, `IN (SELECT ...)`, `= ANY (SELECT ...)`, `CASE x WHEN`, `JOIN USING` e `NATURAL JOIN`;
@@ -342,6 +342,9 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 62. Análise de índices: o relatório depois da busca termina aos 55 s da sessão de 60 s. O que a busca achou e já foi medido fica, com `truncated: true`; perdem-se só as medidas e o `query_impact` que faltavam. O Python perdia tudo no fim da sessão.
 63. Análise de índices: o progresso só sobe; um envio que não avança é omitido.
 64. Prompts: o nome do banco no texto vai citado como string de Go (`strconv.Quote`), como na confirmação; o Python o escrevia cru, e um nome com aspas ou quebra de linha mudava o texto.
+65. Imagem: executável em `/usr/local/bin/pgscope`, usuário 65532, sem shell, `ping` nem Python. Quem trocava o `--entrypoint` ou rodava comandos dentro do contêiner precisa mudar.
+66. `DATABASE_DOCKER_REMAP_LOCALHOST=true` troca `localhost` por `host.docker.internal` quando esse nome resolve, e senão por `172.17.0.1`, sem testar se o endereço responde (o Python usava `ping` e deixava o host como estava quando nenhum respondia). Vale para a URL e `DATABASE_URI`, e também fora do Docker.
+67. Binários de macOS exigem macOS 13 ou mais novo. Os de Linux são estáticos e resolvem nomes pelo resolvedor do Go (`/etc/hosts` e DNS; sem NSS nem mDNS).
 
 Limites conhecidos de `execute_sql`:
 
