@@ -46,12 +46,12 @@ jobs:
       tag-major-zero: true
       # The Dockerfile sets its own labels, which the repository metadata would override
       metadata-labels: false
-      # No layer cache: the apt-get upgrade of the Dockerfile must run on every build
+      # No layer cache: every release builds on the current base images and compilers
       cache: false
       # Build plus scan and promotion took about 4.5 minutes in past releases
       timeout-minutes: 30
 
-  # Standalone binaries and the Homebrew cask, after the wheel and sdist are attached
+  # Standalone binaries and the Homebrew cask
   binaries:
     name: Binaries
     needs: release

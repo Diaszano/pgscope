@@ -32,7 +32,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Setup Go
         if: matrix.target_os == 'darwin'
@@ -69,7 +70,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Download release checksums
         env:

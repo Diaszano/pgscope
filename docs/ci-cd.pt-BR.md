@@ -75,7 +75,10 @@ Se o semantic-release criou a tag e o GitHub Release, mas a imagem, os binários
 
 1. **Não crie uma versão duplicada nem refaça a tag à mão.**
 2. Rode **Retry Publish** (`.github/workflows/retry-publish.yml`) com a tag existente (por exemplo, `v0.13.0`).
-3. Ele confere que a tag é um `vX.Y.Z` estrito e que o commit obtido é o da tag, e então refaz e publica a imagem (o mesmo `docker.yml` compartilhado, com nova varredura, sem mover uma tag de versão para outro digest), refaz os binários e o cask (`binaries.yml`) e roda o `verify-install.yml`.
+3. Ele confere que a tag é um `vX.Y.Z` estrito e que o commit obtido é o da tag. Depois:
+   - **Imagem.** Se `ghcr.io/diaszano/pgscope:X.Y.Z` não existe, compila, faz a varredura e publica a imagem com o mesmo `docker.yml` compartilhado. Se existe, nunca é refeita: tags de versão não mudam. O job `Promote Missing Aliases` faz nova varredura nesse digest e aponta para ele só as tags que faltam ou estão numa versão mais antiga (`vX.Y.Z`, `X.Y`, `X`, `latest`); um alias que já está num release mais novo fica onde está.
+   - **Binários e cask.** O `binaries.yml` refaz os tarballs, os envia com `--clobber` e atualiza o cask. O cask nunca volta: se o tap já tem uma versão mais nova, ela fica.
+   - **Verificação.** O `verify-install.yml` roda sempre que os binários deram certo e a imagem da versão existe (publicada antes ou nesta execução), mesmo que só a promoção dos aliases tenha falhado.
 
 ## 6. Desfazer um release
 

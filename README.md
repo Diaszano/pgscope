@@ -1,5 +1,3 @@
-> **Note:** this branch (`main-go`) is the Go version under development. The published version is on [`main`](https://github.com/Diaszano/pgscope/tree/main).
-
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -56,7 +54,7 @@ Before getting started, ensure you have:
 ### Installation
 
 > [!IMPORTANT]
-> The Go version is published starting with release **0.13.0**. Until that release exists, the Homebrew, Docker, binary and mise commands below install the Python version 0.12.3, and `go install ...@latest` fails. To try the Go version before 0.13.0, run `GOPRIVATE=github.com/Diaszano/pgscope go install github.com/Diaszano/pgscope/cmd/pgscope@main-go` (`GOPRIVATE` fetches straight from GitHub: the Go checksum database has no entry for the Python tag 0.12.3, and the build stops without it) or [build from source](#pgscope-development).
+> The Go version is published starting with release **0.13.0**. Until that release exists, the Homebrew, Docker, binary and mise commands below install the Python version 0.12.3, and `go install ...@latest` fails. Before 0.13.0, [build from source](#pgscope-development).
 
 | Method | Command or source |
 |--------|-------------------|

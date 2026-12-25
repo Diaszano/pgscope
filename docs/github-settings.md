@@ -17,7 +17,7 @@ These CI jobs run on every pull request and push, but are not required, and ente
 
 - `Integration (PG 15)`: candidate to become required after the switch of `main` to the Go version.
 - `Distribution (darwin)` and `Distribution (linux)`: build the release binaries and the image.
-- `compare`: compares the Go server with Python 0.12.3, on `main-go` only, and is removed after the switch.
+- `Compare with Python 0.12.3` (job `compare`): compares the Go server with Python 0.12.3, on `main-go` only, and is removed after the switch.
 
 `Verify Install` runs only after a release, or by hand.
 
