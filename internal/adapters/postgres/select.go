@@ -70,6 +70,33 @@ func (s session) Read(ctx context.Context, sql string, b app.Bounds) (app.Page, 
 	return sel.page, nil
 }
 
+// ReadSimple implements app.Session. pgx would put arguments in place of the $n of a simple query, so the text
+// goes to the server as it is.
+func (s session) ReadSimple(ctx context.Context, sql string, b app.Bounds) (app.Page, error) {
+	types := s.conn.Conn().TypeMap()
+	results := s.conn.Conn().PgConn().Exec(ctx, sql)
+	sel := selection{bounds: b}
+	var refused error
+	for results.NextResult() {
+		r := results.ResultReader()
+		sel.describe(r.FieldDescriptions())
+		reading := true
+		for r.NextRow() { // the rows after a bound are read and dropped
+			if reading {
+				reading, refused = sel.keep(types, r.Values())
+			}
+		}
+		_, _ = r.Close() // its error is also the one of results.Close
+	}
+	if err := results.Close(); err != nil {
+		return app.Page{}, publicError(ctx, err)
+	}
+	if refused != nil {
+		return app.Page{}, refused
+	}
+	return sel.page, nil
+}
+
 // collect keeps the rows of sql in sel until a bound refuses one, and returns how many arrived.
 func (s session) collect(ctx context.Context, sql string, sel *selection) (int, error) {
 	rows, err := s.conn.Query(ctx, sql)

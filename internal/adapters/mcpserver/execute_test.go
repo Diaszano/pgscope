@@ -22,6 +22,10 @@ type stubExecutor struct {
 	requests []app.ExecuteRequest
 	pages    []pageRequest
 	scripts  bool // what Scripts answers
+
+	explanations []app.Outcome[app.Explanation]
+	explains     []app.ExplainRequest
+	confirms     bool // what Confirms answers
 }
 
 type pageRequest struct {
@@ -41,6 +45,13 @@ func (s *stubExecutor) NextPage(_ context.Context, cursor string, pageSize *int,
 	s.pages = append(s.pages, pageRequest{cursor, pageSize, principal})
 	return s.page, s.err
 }
+
+func (s *stubExecutor) Explain(_ context.Context, r app.ExplainRequest) ([]app.Outcome[app.Explanation], error) {
+	s.explains = append(s.explains, r)
+	return s.explanations, s.err
+}
+
+func (s *stubExecutor) Confirms(app.ExplainRequest) bool { return s.confirms }
 
 func connectExecutor(t *testing.T, e Executor, readOnly bool) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()

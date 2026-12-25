@@ -42,6 +42,9 @@ type Session interface {
 	Select(ctx context.Context, sql string, args []any, b Bounds) (Page, error)
 	// Read reads the rows of one statement that a cursor cannot run, such as EXPLAIN or SHOW.
 	Read(ctx context.Context, sql string, b Bounds) (Page, error)
+	// ReadSimple is Read by the simple protocol, which leaves the $n of EXPLAIN (GENERIC_PLAN) to the server. It
+	// runs every statement of sql.
+	ReadSimple(ctx context.Context, sql string, b Bounds) (Page, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
 	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
 	// UniqueKey reports whether column is the only key of a valid unique B-tree index of an ordinary table, and

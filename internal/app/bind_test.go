@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"regexp"
@@ -79,8 +80,19 @@ func (textBinder) Replace(sql string, literals []string) (string, error) {
 	return sql, nil
 }
 
-func (textBinder) HypotheticalIndex(string, []string, string) (string, access.Facts, error) {
-	return "", access.Facts{}, errors.New("not used")
+// HypotheticalIndex gives the facts of a call of hypopg_create_index, and of a function of public in a column.
+func (textBinder) HypotheticalIndex(table string, columns []string, using string) (string, access.Facts, error) {
+	if len(columns) == 0 {
+		return "", access.Facts{}, app.ErrHypotheticalIndex()
+	}
+	f := access.Facts{
+		Statements: []string{"SelectStmt"}, Nodes: []string{"SelectStmt"}, Functions: [][]string{{"hypopg_create_index"}},
+		Names: access.Names{Functions: []string{"hypopg_create_index"}},
+	}
+	if strings.Contains(columns[0], "public.") {
+		f.Functions = append(f.Functions, []string{"public", "f"})
+	}
+	return "CREATE INDEX ON " + table + " USING " + cmp.Or(using, "btree") + " (" + strings.Join(columns, ", ") + ")", f, nil
 }
 
 func bindExecutor(b textBinder) *app.Executor {

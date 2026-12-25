@@ -162,6 +162,15 @@ func TestCatalogToolDefinitions(t *testing.T) {
 			"sort_by": "Ranking criteria: 'total_time' for total execution time or 'mean_time' for mean execution time per call, or 'resources' for resource-intensive queries",
 			"limit":   "Number of queries to return when ranking based on mean_time or total_time",
 		}, nil},
+		"explain_query": {
+			"Explain Query", "Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
+			map[string]any{
+				"database": database, "databases": databases, "sql": "SQL query to explain",
+				"analyze":              "When True, actually runs the query to show real execution statistics instead of estimates. Takes longer but provides more accurate information.",
+				"hypothetical_indexes": "A list of hypothetical indexes to simulate. If there is no hypothetical index, you can pass an empty list.",
+			},
+			[]any{"sql"},
+		},
 		"fetch_query_page": {
 			"Fetch Query Page", "Fetch the next page of a query using its cursor; only the page size can change.",
 			map[string]any{"cursor": nil, "page_size": nil},

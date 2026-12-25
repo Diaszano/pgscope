@@ -143,3 +143,30 @@ func TestAnswerRunsOnlyTheCallItWasGivenFor(t *testing.T) {
 		t.Errorf("the tables have %d and %d rows", a, b)
 	}
 }
+
+// Review Focus 6: explain_query asks only when analyze runs the statement, and refuses two statements before asking.
+func TestExplainAnalyzeAsksFirst(t *testing.T) {
+	s := startPostgres(t)
+	for _, transport := range transports {
+		t.Run(transport, func(t *testing.T) {
+			session, db := confirming(t, s, transport, answeringWith("decline"))
+			for code, args := range map[string]map[string]any{
+				"CONFIRMATION_DECLINED": {"sql": "DELETE FROM t", "analyze": true},
+				"SQL_VALIDATION_FAILED": {"sql": "SELECT 1; DELETE FROM t", "analyze": true},
+			} {
+				if raw := structured(t, callTool(t, session, readyLimit, "explain_query", args)); !strings.HasPrefix(raw, `{"error":{"code":"`+code+`"`) {
+					t.Errorf("%v: %s", args, raw)
+				}
+			}
+			assertSummary(t, call(t, session, readyLimit, "explain_query", map[string]any{"sql": "DELETE FROM t"}), db+"=ok")
+			if n := tableRows(t, s, db); n != 3 {
+				t.Errorf("the table has %d rows", n)
+			}
+		})
+	}
+	session, db := confirming(t, s, "stdio", answeringWith("accept"))
+	assertSummary(t, call(t, session, readyLimit, "explain_query", map[string]any{"sql": "DELETE FROM t", "analyze": true}), db+"=ok")
+	if n := tableRows(t, s, db); n != 0 {
+		t.Errorf("the confirmed statement left %d rows", n)
+	}
+}
