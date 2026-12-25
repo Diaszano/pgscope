@@ -21,3 +21,8 @@ func ErrObjectNotFound() *fault.Error {
 func ErrQueryTimeout() *fault.Error {
 	return fault.New("QUERY_TIMEOUT", "The query exceeded its time limit.", true)
 }
+
+// ErrResultTooLarge is the public error of a result that does not fit in the response, even cut.
+func ErrResultTooLarge() *fault.Error {
+	return fault.New("RESULT_TOO_LARGE", "The query result exceeds the response size limit.", false)
+}

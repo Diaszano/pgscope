@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -166,6 +167,35 @@ func TestToolsDescribeObjects(t *testing.T) {
 			t.Error("isError is false")
 		}
 	})
+}
+
+func TestCatalogAnswersFitTheResponseLimit(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, `CREATE SCHEMA wide;
+DO $$ BEGIN FOR i IN 1..500 LOOP EXECUTE format('CREATE TABLE wide.%I (id int)', 'table_' || lpad(i::text, 44, '0')); END LOOP; END $$;
+GRANT USAGE ON SCHEMA wide TO `+mcpRole+`;
+GRANT SELECT ON ALL TABLES IN SCHEMA wide TO `+mcpRole)
+	const limit = 20_000
+	session := startServer(t, []string{"DATABASE_URI=" + s.mcpURI(db, "sslmode=disable"), "DATABASE_QUERY_MAX_RESULT_BYTES=" + strconv.Itoa(limit)}).connect(t)
+	result := callTool(t, session, readyLimit, "list_objects", map[string]any{"schema_name": "wide"})
+	raw := structured(t, result)
+	var got struct {
+		Results []struct {
+			Data      []json.RawMessage
+			Truncated bool
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if size := len(raw) + len(result.Content[0].(*mcp.TextContent).Text); size > limit || result.IsError ||
+		len(got.Results) != 1 || !got.Results[0].Truncated || len(got.Results[0].Data) == 0 {
+		t.Errorf("%d bytes: %.300s", size, raw)
+	}
+	_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "pgscope://" + db + "/wide/table"})
+	if err == nil || !strings.Contains(err.Error(), "The query result exceeds the response size limit.") {
+		t.Errorf("resource: %v", err)
+	}
 }
 
 // canonical rewrites a JSON text with sorted keys.

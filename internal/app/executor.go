@@ -85,7 +85,7 @@ func (e *Executor) Execute(ctx context.Context, r ExecuteRequest) ([]Outcome[Exe
 		return nil, invalidOptions("Query pagination must be 'none', 'offset', or 'keyset'.")
 	}
 	n := max(len(distinct(r.Databases)), 1)
-	bytes := (e.cfg.MaxResultBytes - envelopeBytes*n) / n
+	bytes := share(e.cfg.MaxResultBytes, r.Databases)
 	budget := e.cfg.Budget
 	budget.Enabled = budget.Enabled || n > 1
 	limits, err := query.Resolve(budget, r.MaxRows, r.TimeoutSeconds)
@@ -172,6 +172,12 @@ func (e *Executor) enter(ctx context.Context, c *call, name string, run func(con
 	}
 	defer leave()
 	return run(ctx, c, name)
+}
+
+// share is the part of the response limit for the data of each database of a call. A limit below the
+// envelope gives 0, which refuses any data that costs something, rather than a negative number.
+func share(maxBytes int, databases []string) int {
+	return max(maxBytes/max(len(distinct(databases)), 1)-envelopeBytes, 0)
 }
 
 func distinct(names []string) []string {

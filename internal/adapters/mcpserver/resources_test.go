@@ -281,18 +281,27 @@ func TestResourcePublicErrors(t *testing.T) {
 	}
 }
 
+func TestResourceListThatDoesNotFitIsTooLarge(t *testing.T) {
+	for _, uri := range []string{"pgscope://app/schemas", "pgscope://app/public/table"} {
+		stub := fullCatalog(1)
+		stub.truncated = true
+		client, _ := connectResources(t, &stubLister{}, stub)
+		assertPublicReadError(t, readError(t, client, uri), "RESULT_TOO_LARGE", "The query result exceeds the response size limit.", false)
+	}
+}
+
 // panicOnce panics in the first call of Schemas.
 type panicOnce struct {
 	*stubCatalog
 	done *bool
 }
 
-func (p panicOnce) Schemas(ctx context.Context, databases []string) ([]app.Outcome[[]catalog.Schema], error) {
+func (p panicOnce) Schemas(ctx context.Context, databases []string, cost func(catalog.Schema) int) ([]app.Outcome[app.List[catalog.Schema]], error) {
 	if !*p.done {
 		*p.done = true
 		panic(errors.New("password=s3cret"))
 	}
-	return p.stubCatalog.Schemas(ctx, databases)
+	return p.stubCatalog.Schemas(ctx, databases, cost)
 }
 
 func TestResourcePanicDoesNotEndTheServer(t *testing.T) {

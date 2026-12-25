@@ -316,6 +316,8 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 36. O cursor fica preso ao `UserID` da credencial HTTP (vazio em `stdio`), e não ao SHA-256 do token.
 37. Confirmação: o estado assinado vale uma vez. Repetir a chamada confirmada com o mesmo estado, ou mandar um estado adulterado, vencido ou de outra chamada (outro SQL, banco, argumento, ferramenta ou `UserID`), dá `CONFIRMATION_DECLINED`; o Python respondia com erro de protocolo e aceitava o mesmo estado de novo. Resposta `confirm` que não é o booleano `true` também dá `CONFIRMATION_DECLINED`.
 38. Confirmação: o nome do banco na pergunta é citado como em Go (`strconv.Quote`), que também escapa `U+0085`, `U+2028` e `U+2029`; o Python usava `json.dumps`. Com `databases` de um só nome, repetido ou não, a pergunta cita esse nome.
+39. Catálogo: `DATABASE_QUERY_MAX_RESULT_BYTES` também limita `list_schemas`, `list_objects`, `get_object_details`, os recursos de catálogo e o autocompletar; o Python não limitava o catálogo. Cada banco tem a parcela `limite / n − 1024`, como em `execute_sql`, e o corte acontece na goroutine dele, antes de os outros terminarem. Uma lista mantém os primeiros itens que cabem, e o resultado do banco ganha `truncated: true` ao lado de `data` (o campo some quando nada foi cortado); `get_object_details` que não cabe dá `RESULT_TOO_LARGE` naquele banco. Um recurso não tem como marcar o corte: lista ou detalhe que não cabe dá `RESULT_TOO_LARGE`. O autocompletar sugere só a partir do que coube.
+40. Um limite menor que a reserva de 1024 bytes por banco dá parcela zero, nunca negativa: listas saem vazias com `truncated: true`, e detalhes e linhas dão `RESULT_TOO_LARGE`.
 
 Limites conhecidos de `execute_sql`:
 

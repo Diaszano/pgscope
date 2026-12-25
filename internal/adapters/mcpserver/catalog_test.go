@@ -18,11 +18,13 @@ import (
 )
 
 // stubCatalog records the arguments of every call. Without outcomes, each method answers for the default database.
+// With truncated, every list that succeeds is marked as cut.
 type stubCatalog struct {
-	schemas []app.Outcome[[]catalog.Schema]
-	objects []app.Outcome[[]catalog.Object]
-	details []app.Outcome[catalog.Details]
-	err     error
+	schemas   []app.Outcome[[]catalog.Schema]
+	objects   []app.Outcome[[]catalog.Object]
+	details   []app.Outcome[catalog.Details]
+	err       error
+	truncated bool
 
 	calls []string
 	names [][]string
@@ -33,17 +35,36 @@ func (s *stubCatalog) record(databases []string, call ...any) {
 	s.calls = append(s.calls, fmt.Sprint(call...))
 }
 
-func (s *stubCatalog) Schemas(_ context.Context, databases []string) ([]app.Outcome[[]catalog.Schema], error) {
+// asLists turns the outcomes of a stub into lists.
+func asLists[T any](outcomes []app.Outcome[[]T], truncated bool) []app.Outcome[app.List[T]] {
+	if outcomes == nil {
+		return nil
+	}
+	out := make([]app.Outcome[app.List[T]], len(outcomes))
+	for i, o := range outcomes {
+		out[i] = app.Outcome[app.List[T]]{Database: o.Database, Authorized: o.Authorized, Err: o.Err}
+		if o.Err == nil {
+			out[i].Data = app.List[T]{Items: o.Data, Truncated: truncated}
+		}
+	}
+	return out
+}
+
+func (s *stubCatalog) Schemas(_ context.Context, databases []string, _ func(catalog.Schema) int) ([]app.Outcome[app.List[catalog.Schema]], error) {
 	s.record(databases, "schemas")
-	return s.schemas, s.err
+	return asLists(s.schemas, s.truncated), s.err
 }
 
-func (s *stubCatalog) Objects(_ context.Context, databases []string, schema string, t catalog.ObjectType) ([]app.Outcome[[]catalog.Object], error) {
+func (s *stubCatalog) Objects(_ context.Context, databases []string, schema string, t catalog.ObjectType,
+	_ func(catalog.Object) int,
+) ([]app.Outcome[app.List[catalog.Object]], error) {
 	s.record(databases, "objects ", schema, " ", t)
-	return s.objects, s.err
+	return asLists(s.objects, s.truncated), s.err
 }
 
-func (s *stubCatalog) Details(_ context.Context, databases []string, schema, name string, t catalog.ObjectType) ([]app.Outcome[catalog.Details], error) {
+func (s *stubCatalog) Details(_ context.Context, databases []string, schema, name string, t catalog.ObjectType,
+	_ func(catalog.Details) int,
+) ([]app.Outcome[catalog.Details], error) {
 	s.record(databases, "details ", schema, " ", name, " ", t)
 	return s.details, s.err
 }
@@ -293,6 +314,81 @@ func TestListObjectsAnswer(t *testing.T) {
 		{"name":"plpgsql","version":"1.0","relocatable":false}]}]}`)
 }
 
+func TestCatalogCostIsThatOfTheWireForm(t *testing.T) {
+	no := false
+	for _, c := range []struct {
+		got  int
+		wire string
+	}{
+		{schemaCost(catalog.Schema{Name: "s", Owner: "o", Type: "User Schema"}), `{"schema_name":"s","schema_owner":"o","schema_type":"User Schema"}`},
+		{objectCost(catalog.Object{Name: "plpgsql", Version: "1.0", Relocatable: &no}), `{"name":"plpgsql","version":"1.0","relocatable":false}`},
+		{
+			detailsCost(catalog.Details{Schema: "s", Name: "q", Type: catalog.TypeSequence, Sequence: &catalog.Sequence{DataType: "bigint", StartValue: "1", Increment: "1"}}),
+			`{"schema":"s","name":"q","data_type":"bigint","start_value":"1","increment":"1"}`,
+		},
+	} {
+		if want := app.Cost([]byte(c.wire)); c.got != want {
+			t.Errorf("%s: cost %d, want %d", c.wire, c.got, want)
+		}
+	}
+}
+
+func TestListThatDoesNotFitIsTruncated(t *testing.T) {
+	three := func() ([]catalog.Schema, error) {
+		return []catalog.Schema{{Name: "s1"}, {Name: "s2"}, {Name: "s3"}}, nil
+	}
+	both := func() ([]string, error) { return []string{"a", "b"}, nil }
+	two := 1024 + 2*schemaCost(catalog.Schema{Name: "s1"}) // the share of a database that keeps two schemas
+	const kept = `[{"schema_name":"s1","schema_owner":"","schema_type":""},{"schema_name":"s2","schema_owner":"","schema_type":""}]`
+	for _, c := range []struct {
+		name      string
+		maxBytes  int
+		databases []string
+		want      string
+	}{
+		{"one database", two, nil, `{"results":[{"database":"a","ok":true,"data":` + kept + `,"truncated":true}]}`},
+		{
+			"two databases share the limit", 2 * two,
+			[]string{"a", "b"},
+			`{"results":[{"database":"a","ok":true,"data":` + kept + `,"truncated":true},{"database":"b","ok":true,"data":` + kept + `,"truncated":true}]}`,
+		},
+		{"room for all", 2 * two, nil, `{"results":[{"database":"a","ok":true,"data":[` +
+			`{"schema_name":"s1","schema_owner":"","schema_type":""},{"schema_name":"s2","schema_owner":"","schema_type":""},` +
+			`{"schema_name":"s3","schema_owner":"","schema_type":""}]}]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := connectLimited(t, fakeDatabase{discover: both, schemas: three}, c.maxBytes)
+			args := map[string]any{}
+			if c.databases != nil {
+				args["databases"] = c.databases
+			}
+			assertAnswer(t, callTool(t, client, "list_schemas", args), false, c.want)
+		})
+	}
+}
+
+func TestTruncatedObjectsAnswer(t *testing.T) {
+	client, _ := connectCatalog(t, &stubCatalog{truncated: true, objects: []app.Outcome[[]catalog.Object]{
+		{Database: "a", Data: []catalog.Object{{Schema: "s", Name: "t", Type: "BASE TABLE"}}},
+		{Database: "b", Err: app.ErrObjectNotFound()},
+	}})
+	assertAnswer(t, callTool(t, client, "list_objects", map[string]any{"schema_name": "s"}), false, `{"results":[
+		{"database":"a","ok":true,"data":[{"schema":"s","name":"t","type":"BASE TABLE"}],"truncated":true},
+		{"database":"b","ok":false,"error":{"code":"OBJECT_NOT_FOUND","message":"The object was not found, or the database user cannot see it.","retryable":false}}]}`)
+}
+
+func TestDetailsThatDoNotFitAreTooLarge(t *testing.T) {
+	d := &catalog.Details{Schema: "s", Name: "q", Type: catalog.TypeSequence, Sequence: &catalog.Sequence{DataType: "bigint"}}
+	fits := 1024 + detailsCost(*d)
+	client, _ := connectLimited(t, fakeDatabase{details: d}, fits-1)
+	assertAnswer(t, callTool(t, client, "get_object_details", map[string]any{"schema_name": "s", "object_name": "q", "object_type": "sequence"}), true,
+		`{"results":[{"database":"a","ok":false,"error":{"code":"RESULT_TOO_LARGE","message":"The query result exceeds the response size limit.","retryable":false}}]}`)
+	client, _ = connectLimited(t, fakeDatabase{details: d}, fits)
+	if res := callTool(t, client, "get_object_details", map[string]any{"schema_name": "s", "object_name": "q", "object_type": "sequence"}); res.IsError {
+		t.Errorf("result = %s", toJSON(t, res))
+	}
+}
+
 func TestGetObjectDetailsAnswer(t *testing.T) {
 	seven, no := "7", false
 	for _, c := range []struct {
@@ -384,6 +480,7 @@ type fakeDatabase struct {
 	app.Pool // only WithSession and Close are used
 	discover func() ([]string, error)
 	schemas  func() ([]catalog.Schema, error)
+	details  *catalog.Details
 }
 
 func (f fakeDatabase) Discover(context.Context) ([]string, error)     { return f.discover() }
@@ -397,13 +494,23 @@ func (f fakeDatabase) Schemas(context.Context, app.Session) ([]catalog.Schema, e
 	return f.schemas()
 }
 
+func (f fakeDatabase) Details(context.Context, app.Session, string, string, catalog.ObjectType) (*catalog.Details, error) {
+	return f.details, nil
+}
+
 // connectDatabase serves f through the real use cases. "a" is the default database.
 func connectDatabase(t *testing.T, f fakeDatabase) (*mcp.ClientSession, *syncBuffer) {
+	t.Helper()
+	return connectLimited(t, f, 2097152)
+}
+
+// connectLimited is connectDatabase with a limit on the size of a response.
+func connectLimited(t *testing.T, f fakeDatabase, maxBytes int) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	directory := app.NewDirectory(app.DirectoryConfig{AutoDiscover: f.discover != nil, Default: "a", TTL: time.Minute}, f, time.Now)
 	pools := app.NewPools(app.PoolsConfig{MaxPools: 1, Idle: time.Minute}, directory, f, time.Now)
 	t.Cleanup(func() { pools.Close(context.Background()) })
-	return connectCatalog(t, app.NewCatalog(pools, f))
+	return connectCatalog(t, app.NewCatalog(pools, f, maxBytes))
 }
 
 func TestPanicInADatabaseCallIsHiddenAndLoggedByItsCause(t *testing.T) {
@@ -466,15 +573,19 @@ func (w waitingCatalog) wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (w waitingCatalog) Schemas(ctx context.Context, _ []string) ([]app.Outcome[[]catalog.Schema], error) {
+func (w waitingCatalog) Schemas(ctx context.Context, _ []string, _ func(catalog.Schema) int) ([]app.Outcome[app.List[catalog.Schema]], error) {
 	return nil, w.wait(ctx)
 }
 
-func (w waitingCatalog) Objects(ctx context.Context, _ []string, _ string, _ catalog.ObjectType) ([]app.Outcome[[]catalog.Object], error) {
+func (w waitingCatalog) Objects(ctx context.Context, _ []string, _ string, _ catalog.ObjectType,
+	_ func(catalog.Object) int,
+) ([]app.Outcome[app.List[catalog.Object]], error) {
 	return nil, w.wait(ctx)
 }
 
-func (w waitingCatalog) Details(ctx context.Context, _ []string, _, _ string, _ catalog.ObjectType) ([]app.Outcome[catalog.Details], error) {
+func (w waitingCatalog) Details(ctx context.Context, _ []string, _, _ string, _ catalog.ObjectType,
+	_ func(catalog.Details) int,
+) ([]app.Outcome[catalog.Details], error) {
 	return nil, w.wait(ctx)
 }
 
