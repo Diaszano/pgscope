@@ -7,6 +7,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -76,6 +77,21 @@ def load_checksums_from_dir(dist_dir: Path, version: str) -> dict[str, str]:
     return checksums
 
 
+def cask_version(cask: str) -> str | None:
+    """Return the version stanza of a cask, or None when it has none."""
+    match = re.search(r'^\s*version "([^"]+)"', cask, re.MULTILINE)
+    return match.group(1) if match else None
+
+
+def is_older(version: str, than: str | None) -> bool:
+    """Tell whether X.Y.Z version is older than the X.Y.Z than; anything else is never older."""
+    pattern = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+    new, current = pattern.match(version), pattern.match(than or "")
+    if not new or not current:
+        return False
+    return tuple(map(int, new.groups())) < tuple(map(int, current.groups()))
+
+
 def push_to_homebrew_tap(cask_content: str, version: str, tap_repo: str = "Diaszano/homebrew-tap", token: str | None = None) -> bool:
     """Commit and push Cask to tap repo via GitHub REST API."""
     if not token:
@@ -97,9 +113,16 @@ def push_to_homebrew_tap(cask_content: str, version: str, tap_repo: str = "Diasz
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode())
             current_sha = data.get("sha")
+            current_version = cask_version(base64.b64decode(data.get("content", "")).decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code != 404:
-            print(f"Warning: Failed to query existing cask on tap: {e}", file=sys.stderr)
+            # Without the current cask its version cannot be compared, so nothing is pushed.
+            print(f"Error: Failed to query existing cask on tap: {e}", file=sys.stderr)
+            return False
+    else:
+        if is_older(clean_version, current_version):
+            print(f"Notice: the tap already has pgscope {current_version}; keeping it instead of {clean_version}.")
+            return True
 
     payload = {
         "message": f"chore(release): update pgscope to v{clean_version}",

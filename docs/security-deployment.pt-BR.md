@@ -59,7 +59,7 @@ Para grandes conjuntos de dados, os resultados são entregues em páginas limita
 
 ## 5. Ingress de Rede e Segurança de Transporte
 
-Ao executar com transporte HTTP / SSE (`--transport=sse` ou `--transport=streamable-http`):
+Ao executar com o transporte Streamable HTTP (`--transport=streamable-http`):
 - Execute atrás de um reverse proxy que faça a terminação de TLS (por exemplo, Nginx, Envoy, Cloudflare).
 - Imponha autenticação em todos os endpoints HTTP remotos. Ingress anônimo é estritamente proibido em produção.
 

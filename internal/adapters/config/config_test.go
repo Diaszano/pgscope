@@ -461,3 +461,48 @@ func TestLogValueIsRedacted(t *testing.T) {
 		t.Errorf("slog lists fields: %s", logs.String())
 	}
 }
+
+func TestDockerRemapLocalhost(t *testing.T) {
+	if mustParse(t, map[string]string{"DATABASE_URI": uri}).DockerRemapLocalhost {
+		t.Error("the remap is on by default")
+	}
+	// Like the old entrypoint: exactly true or false, and empty is the default.
+	for value, want := range map[string]bool{"true": true, "false": false, "": false} {
+		env := map[string]string{"DATABASE_URI": uri, "DATABASE_DOCKER_REMAP_LOCALHOST": value}
+		if got := mustParse(t, env).DockerRemapLocalhost; got != want {
+			t.Errorf("%q: %v", value, got)
+		}
+	}
+	for _, value := range []string{"TRUE", "1", "yes", " ", "maybe"} {
+		_, err := parse(t, map[string]string{"DATABASE_URI": uri, "DATABASE_DOCKER_REMAP_LOCALHOST": value})
+		if err == nil || err.Error() != "Invalid DATABASE_DOCKER_REMAP_LOCALHOST value; expected true or false." {
+			t.Errorf("%q: error %v", value, err)
+		}
+	}
+}
+
+func TestRemapLocalhost(t *testing.T) {
+	const host = "host.docker.internal"
+	for _, c := range []struct{ in, want string }{
+		{"postgres://u:p@localhost:5433/db?sslmode=disable&x=y", "postgres://u:p@host.docker.internal:5433/db?sslmode=disable&x=y"},
+		{"postgres://LocalHost/db", "postgres://host.docker.internal/db"},
+		{"postgresql://localhost", "postgresql://host.docker.internal"},
+		{"POSTGRES://localhost/db", "POSTGRES://host.docker.internal/db"},
+		{"postgres://u@localhost/db", "postgres://u@host.docker.internal/db"},
+		{"postgres://u:p%40localhost@localhost/db", "postgres://u:p%40localhost@host.docker.internal/db"},
+		{"postgres://u:a@localhost@localhost:1/db", "postgres://u:a@localhost@host.docker.internal:1/db"},
+		{"postgres://localhost?host=localhost", "postgres://host.docker.internal?host=localhost"},
+		{"postgres://u:localhost@h/db", "postgres://u:localhost@h/db"},
+		{"postgres://localhost.example/db", "postgres://localhost.example/db"},
+		{"postgres://127.0.0.1/db", "postgres://127.0.0.1/db"},
+		{"postgres://[::1]/db", "postgres://[::1]/db"},
+		{"mysql://localhost/db", "mysql://localhost/db"},
+		{"host=localhost dbname=db", "host=localhost dbname=db"},
+		{"localhost", "localhost"},
+		{"", ""},
+	} {
+		if got := config.RemapLocalhost(c.in, host); got != c.want {
+			t.Errorf("RemapLocalhost(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

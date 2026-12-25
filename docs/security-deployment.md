@@ -59,7 +59,7 @@ For large datasets, results are delivered in capped pages using the `fetch_query
 
 ## 5. Network Ingress and Transport Security
 
-When running with HTTP / SSE transport (`--transport=sse` or `--transport=streamable-http`):
+When running with the Streamable HTTP transport (`--transport=streamable-http`):
 - Run behind a TLS-terminating reverse proxy (e.g. Nginx, Envoy, Cloudflare).
 - Enforce authentication on all remote HTTP endpoints. Anonymous ingress is strictly prohibited in production.
 

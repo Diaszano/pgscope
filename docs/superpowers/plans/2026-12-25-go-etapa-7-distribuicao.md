@@ -157,9 +157,10 @@ func RemapLocalhost(uri, host string) string
 
 ### Task 8: limpeza depois da troca (PR na nova `main`)
 
-**Files:** Modify `.github/workflows/ci.yml`, `mise.toml`, `docs/superpowers/specs/2026-12-23-pgscope-go-design.md`; Delete `test/integration/compare_*.go`, `docs/go-port.md`.
+**Files:** Modify `.github/workflows/ci.yml`, `mise.toml`, `docs/superpowers/specs/2026-12-23-pgscope-go-design.md`, `README.md`, `README.pt-BR.md`; Delete `test/integration/compare_*.go`, `docs/go-port.md`.
 
 - Sai `main-go` dos gatilhos de `ci.yml`, a comparação (job, tarefa e testes) e a lista de pendências. O desenho registra a data da troca e o primeiro release.
+- Sai dos dois READMEs o aviso de que as formas de instalar dão a 0.12.3 até existir a 0.13.0 (só depois do primeiro release).
 - Tipo `chore`/`test`, para o merge não gerar release.
 - [ ] Commit `chore: remove the go port scaffolding`.
 
@@ -183,7 +184,7 @@ Nada aqui roda sem a aprovação de quem mantém o projeto, na ordem abaixo, dep
 | 3 | Renomear `main-go` para `main` | O Go assume o nome. Renomear não é push: nenhum workflow roda | Renomear de volta para `main-go` |
 | 4 | Definir `main` como padrão (`gh repo edit --default-branch main`) | A regra `main` (`~DEFAULT_BRANCH`) passa a valer para o Go; Dependabot, mise-tools e auto-merge passam a agir no Go. Fazer 2, 3 e 4 juntos: entre eles, a branch nova fica sem regra | `gh repo edit --default-branch main-python` e passos 3 e 2 ao contrário (enquanto não houver release) |
 | 5 | Fechar ou reapontar PRs abertos para `main-python` (Dependabot do Python) | Evita merge no Python por engano | Reabrir |
-| 6 | Primeiro release: `gh workflow run release.yml --ref main` | Commit `chore(release): 0.13.0` e tag `v0.13.0` (pelo app), GitHub Release, imagem com `0.13.0`, `v0.13.0`, `0.13`, `0` e `latest`, binários anexados, cask do tap em 0.13.0 e `verify-install` | **Não se desfaz por inteiro.** A tag é protegida e o proxy do Go guarda a `v0.13.0` para sempre (corrigir com 0.13.1 e `retract` no `go.mod`). Tap: commit no `Diaszano/homebrew-tap` voltando o cask 0.12.3. Imagem: `docker buildx imagetools create -t ghcr.io/diaszano/pgscope:latest ghcr.io/diaszano/pgscope:0.12.3` (e `:0`). Release no GitHub: marcar como pré-release ou apagar (a tag fica) |
+| 6 | Primeiro release: `gh workflow run release.yml --ref main` | Commit `chore(release): 0.13.0` e tag `v0.13.0` (pelo app), GitHub Release, imagem com `0.13.0`, `v0.13.0`, `0.13`, `0` e `latest`, binários anexados, cask do tap em 0.13.0 e `verify-install`. O `go install` do `verify-install` pode falhar enquanto o proxy do Go ainda não lista a `v0.13.0`: rodar `verify-install.yml` de novo à mão com a tag | **Não se desfaz por inteiro.** A tag é protegida e o proxy do Go guarda a `v0.13.0` para sempre (corrigir com 0.13.1 e `retract` no `go.mod`). Tap: commit no `Diaszano/homebrew-tap` voltando o cask 0.12.3. Imagem: `docker buildx imagetools create -t ghcr.io/diaszano/pgscope:latest ghcr.io/diaszano/pgscope:0.12.3` (e `:0`). Release no GitHub: marcar como pré-release ou apagar (a tag fica) |
 | 7 | (Opcional) Exigir `Integration (PG 15)` na regra `main` | Torna a versão 15 obrigatória, como o desenho sugere | Tirar da regra |
 | 8 | Merge do PR da tarefa 8 | Limpeza; não gera release | Reverter o PR |
 

@@ -1,59 +1,41 @@
-# Checklist de Release e Procedimento de Rollback do pgscope
+# Checklist de release e procedimento de reversão do pgscope
 
 > [English](release-checklist.md) | **Português (Brasil)**
 
-Versão Base: (avaliada dinamicamente a partir do `pyproject.toml`)
-Registry de Imagens Principal: `ghcr.io/diaszano/pgscope`
-Automação de Release: semantic-release (workflow reutilizável de `Diaszano/workflows`) via GitHub Actions
+Origem da versão: semantic-release, a partir dos Conventional Commits (só o `CHANGELOG.md`)
+Registro principal da imagem: `ghcr.io/diaszano/pgscope`
+Automação do release: `.github/workflows/release.yml` (workflow reutilizável do `Diaszano/workflows`), em push na `main`
 
-## Checklist de Verificação Pré-Release
+## Antes do merge na `main`
 
-Execute os seguintes gates de verificação antes de criar a tag e publicar qualquer release:
+O CI do pull request cobre estes itens; rode-os na máquina quando mudar o que eles tocam:
 
-- [ ] **Lock de Dependências**: Execute `uv lock --check` para garantir que o `uv.lock` seja consistente com o `pyproject.toml`.
-- [ ] **Lint e Formatação**: Execute `just lint` (`uv run ruff check .` e `uv run ruff format --check .`).
-- [ ] **Análise Estática de Tipos**: Execute `just typecheck` (`uv run pyright`).
-- [ ] **Testes Unitários e de Release**: Execute `uv run pytest -q tests/unit tests/release` (o job de CI executa as duas suítes).
-- [ ] **Suíte de Testes de Integração**: Execute `just test-integration` em PostgreSQL 16 e 17 com contêineres com a extensão HypoPG.
-- [ ] **Suíte de Release**: Execute `uv run pytest -q tests/release`, cobrindo regras de SemVer, convenções, varreduras de segurança e gates de workflow.
-- [ ] **Benchmarks de Desempenho**: Execute `uv run --group dev pytest -q tests/performance --run-performance`.
-- [ ] **Smoke Tests**: Execute `uv run pytest -q tests/release/test_smoke.py` ao alterar o empacotamento de runtime ou a inicialização do contêiner.
-- [ ] **Build do Pacote**: Execute `uv build` e inspecione o conteúdo do wheel em `dist/`.
-- [ ] **Build do Contêiner**: Verifique o build de contêiner multiarquitetura para `linux/amd64` e `linux/arm64`.
+- [ ] **Formatação, lint, vulnerabilidades, testes e compilação**: `mise run ci`.
+- [ ] **Integração**: `MULTIDB_PG_IMAGE=postgres-hypopg:<15|16|17|18> mise run test-integration`, com a imagem de `bash scripts/ci/build_hypopg_image.sh <versão>`.
+- [ ] **Binários** (ao mudar o `Dockerfile`, o `build_binary.sh` ou a versão do Go): `bash scripts/release/build_binary.sh <darwin|linux> <amd64|arm64> dist` para os quatro alvos; confira o `file`, e o `--version` onde a máquina consegue rodá-lo. O job `distribution` do CI faz o mesmo.
+- [ ] **Imagem**: `docker buildx build --platform linux/amd64,linux/arm64 .`, e `docker run --rm <imagem> --version` em cada plataforma.
+- [ ] **Cask** (ao mudar os nomes dos arquivos): `python3 -I scripts/release/update_homebrew_tap.py --version <versão> --dist-dir dist`, sem `--push`, gera o cask com os quatro `sha256`.
+- [ ] **Workflows**: `actionlint` (parte do `mise run lint`). Nenhum job com permissão de escrita pode rodar em pull request.
 
-## Gates Automatizados de CI/CD e Entrega
+## O que o release faz
 
-1. **Pull Requests**:
-   - Todos os PRs executam checks somente leitura de lint, verificação de tipos, testes, build do pacote e integração com HypoPG.
-   - Os metadados do PR são validados conforme o Conventional Commits.
-   - Segredos privilegiados e permissões de publicação são bloqueados em eventos de PR.
+1. Um push na `main` com um commit `feat`, `fix` ou incompatível faz o semantic-release criar o commit `chore(release): X.Y.Z [skip ci]` com o `CHANGELOG.md`, como o app de release, e depois a tag `vX.Y.Z` e o GitHub Release. Antes da 1.0, mudanças incompatíveis sobem a minor.
+2. O `publish-image` compila `linux/amd64` e `linux/arm64`, faz a varredura com o Trivy (falha fechada em HIGH/CRITICAL) e publica `X.Y.Z`, `vX.Y.Z`, `X.Y`, `0`, `latest` e `sha-<commit>`.
+3. O `binaries` envia os quatro tarballs e seus `.sha256` ao release e atualiza o `Casks/pgscope.rb` no `Diaszano/homebrew-tap`, a não ser que o tap já tenha uma versão mais nova. Falha se faltar o `HOMEBREW_TAP_TOKEN` ou um checksum, ou se o envio ao tap falhar.
+4. O `verify-install` instala o release pelo tarball, mise, `go install`, Homebrew e imagem, e confere o `--version`.
 
-2. **Branch Main e semantic-release**:
-   - Pushes na `main` avaliam o histórico de commits usando Conventional Commits.
-   - Quando há commit `feat`, `fix` ou incompatível, o semantic-release atualiza `pyproject.toml`, `uv.lock` e `CHANGELOG.md` (política de versão zero pré-1.0: mudanças incompatíveis incrementam a minor) e envia o commit `chore(release): X.Y.Z [skip ci]` direto para a `main` como o app de release. Não existe pull request de release.
-   - Em seguida ele cria a tag `vX.Y.Z` e o GitHub Release, e o workflow anexa a ele os pacotes wheel e sdist. O novo fluxo ainda não produziu um release, então os artefatos de release remotos não foram verificados para ele.
+## Depois do release
 
-3. **Entrega Multiarquitetura no GHCR**:
-   - Imagens multiarquitetura (`linux/amd64,linux/arm64`) são construídas com o Docker Buildx e preparadas (staged) usando SHAs de commit imutáveis.
-   - Varreduras de vulnerabilidades de contêiner rodam com o Trivy (fail-closed em CVEs HIGH/CRITICAL).
-   - O Buildx está configurado para gerar provenance e SBOM a cada build de imagem; a publicação no registry não foi verificada.
-   - Os digests de staging verificados são promovidos para as tags `vX.Y.Z`, `X.Y`, `X` e `latest` em `ghcr.io/diaszano/pgscope`.
+- [ ] O `verify-install` está verde no macOS e no Linux. Se não, veja abaixo; nada foi desfeito.
+- [ ] O GitHub Release tem os quatro tarballs e os quatro arquivos `.sha256`.
+- [ ] `go install github.com/Diaszano/pgscope/cmd/pgscope@latest` resolve a nova versão (o proxy do Go pode levar alguns minutos).
 
-4. **Binários Standalone e Homebrew**:
-   - Depois do release, o `release.yml` chama `.github/workflows/binaries.yml`, que constrói os tarballs `darwin`/`linux` `amd64`/`arm64` com arquivos `sha256`, envia-os ao release e atualiza `Casks/pgscope.rb` em `Diaszano/homebrew-tap`.
-   - O workflow falha se `HOMEBREW_TAP_TOKEN` estiver ausente, se faltar algum checksum ou se o push no tap falhar.
+## Reversão e recuo de emergência
 
-## Procedimento de Rollback em Produção e Backout de Emergência
+Se surgirem regressões, recusas inesperadas de consultas ou incompatibilidades de clientes em produção:
 
-Se surgirem regressões, rejeições inesperadas de consultas ou incompatibilidades de clientes em produção:
-
-1. **Desabilitar os Query Guardrails**:
-   Defina `DATABASE_QUERY_GUARDRAILS_ENABLED=false` no ambiente do servidor. Isso restaura imediatamente o comportamento legado das instruções, sem quebrar pools de conexão nem descartar avisos de segurança.
-2. **Desabilitar a Paginação por Cursor**:
-   Defina `DATABASE_PAGINATION_ENABLED=false` se os clientes tiverem problemas ao consumir tokens de continuação.
-3. **Isolamento do Armazenamento em Memória**:
-   O cache de cursores é estritamente em processo e limitado em memória, sem dependências de armazenamento externo (sem serviços de cache externos nem daemons de broker). Reiniciar o contêiner ou o processo descarta o estado ativo dos cursores de forma limpa, sem corrupção persistente.
-4. **Rollback de Binário / Contêiner**:
-   Faça o redeploy de uma imagem previamente verificada por digest (`ghcr.io/diaszano/pgscope@sha256:<verified-release-digest>`; apenas placeholder) ou de um wheel de um GitHub Release verificado. Não presuma que uma tag mutável ou um artefato de release exista até que seja verificado.
-5. **Recuperação Somente de Publicação**:
-   Se a publicação do release falhar no meio do caminho (por exemplo, o GitHub Release existe, mas a promoção do contêiner sofreu timeout), dispare o `.github/workflows/retry-publish.yml` com a tag de release validada para republicar com segurança sem incrementar versões. Se apenas os binários standalone ou o cask do Homebrew falharam, execute `.github/workflows/binaries.yml` manualmente (`workflow_dispatch`) com a mesma tag.
+1. **Desligue os limites de consulta**: defina `DATABASE_QUERY_GUARDRAILS_ENABLED=false` no ambiente do servidor.
+2. **Desligue a paginação por cursor**: defina `DATABASE_PAGINATION_ENABLED=false` se os clientes tiverem problemas com os tokens de continuação. Os cursores ficam só na memória do processo: reiniciá-lo os apaga.
+3. **Reversão do binário ou do contêiner**: implante de novo uma imagem já verificada pelo digest (`ghcr.io/diaszano/pgscope@sha256:<digest-verificado>`; só um marcador), ou um tarball de um release anterior, conferido com o `.sha256`. Clientes que não falam MCP `2026-07-28` podem ficar na `0.12.3`.
+4. **Recuperação só da publicação**: se a imagem, os binários ou o cask falharam depois da tag, rode `.github/workflows/retry-publish.yml` com a tag do release. Sem versão nova, ele só publica a imagem se `X.Y.Z` não existe (senão, só completa os aliases que faltam ou estão mais antigos), refaz os binários, atualiza o cask a não ser que o tap tenha uma versão mais nova, e roda o `verify-install` quando a imagem e os binários existem.
+5. **Desfazer um release**: não se desfaz por inteiro; veja [desfazer um release](ci-cd.pt-BR.md#6-desfazer-um-release).

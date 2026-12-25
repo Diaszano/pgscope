@@ -111,6 +111,14 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		_, _ = fmt.Fprintln(stdout, resolveVersion())
 		return exitOK
 	}
+	logger := newLogger(stderr)
+	if cfg.DockerRemapLocalhost {
+		host := dockerHost(ctx)
+		if uri := config.RemapLocalhost(cfg.DatabaseURI, host); uri != cfg.DatabaseURI {
+			cfg.DatabaseURI = uri
+			logger.Info("DATABASE_DOCKER_REMAP_LOCALHOST: localhost in the database URI now points at the Docker host", "host", host)
+		}
+	}
 	conn, err := postgres.ParseURI(cfg.DatabaseURI)
 	if err != nil {
 		return refuse(err.Error())
@@ -120,7 +128,6 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		return refuse(err.Error())
 	}
 
-	logger := newLogger(stderr)
 	stdio := cfg.Transport == "stdio"
 	if !stdio && !cfg.Query.Enabled {
 		logger.Warn("Query guardrails are disabled for remote transport; SQL execution is unbounded.")
@@ -187,6 +194,20 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		Token: cfg.HTTPAuth.Token, Hosts: cfg.HTTPAuth.Hosts, Origins: cfg.HTTPAuth.Origins,
 	}, logger)
 	return serveHTTP(ctx, cfg.HTTPHost, cfg.HTTPPort, handler, logger)
+}
+
+// lookupHost resolves a host name; tests replace it.
+var lookupHost = net.DefaultResolver.LookupHost
+
+// dockerHost is host.docker.internal when that name resolves within a second, and otherwise the
+// usual address of the Docker bridge. Neither is checked to answer.
+func dockerHost(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := lookupHost(ctx, "host.docker.internal"); err == nil {
+		return "host.docker.internal"
+	}
+	return "172.17.0.1"
 }
 
 // directoryConfig decides the default database and checks it against the filters.

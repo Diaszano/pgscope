@@ -5,6 +5,8 @@
 # Critical CI/CD workflows and release automation
 .github/workflows/ @Diaszano
 scripts/ci/ @Diaszano
-pyproject.toml @Diaszano
+scripts/release/ @Diaszano
+go.mod @Diaszano
+go.sum @Diaszano
 Dockerfile @Diaszano
 .dockerignore @Diaszano

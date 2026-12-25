@@ -11,75 +11,56 @@ on:
     secrets:
       HOMEBREW_TAP_TOKEN:
         required: true
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to build binaries for (e.g. v0.4.2)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
 
 jobs:
   build-binaries:
-    name: Build (${{ matrix.target_os }}_${{ matrix.target_arch }})
+    name: Build (${{ matrix.target_os }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # macOS builds both architectures with the Apple toolchain; Linux cross-compiles in Docker.
           - runner: macos-latest
             target_os: darwin
-            target_arch: arm64
-            uv_arch: aarch64
-          - runner: macos-latest
-            target_os: darwin
-            target_arch: amd64
-            uv_arch: x86_64
           - runner: ubuntu-latest
             target_os: linux
-            target_arch: amd64
-            uv_arch: x86_64
-          - runner: ubuntu-24.04-arm
-            target_os: linux
-            target_arch: arm64
-            uv_arch: aarch64
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Setup Go
+        if: matrix.target_os == 'darwin'
+        uses: Diaszano/workflows/actions/setup@v2
         with:
-          version: "0.13.10"
-          arch: ${{ matrix.uv_arch }}
+          tools: go
+          install: go mod download
 
-      - name: Set up Python
-        run: uv python install 3.14
+      - name: Set up Docker Buildx
+        if: matrix.target_os == 'linux'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build standalone binary
+      - name: Build standalone binaries
         env:
-          TAG_NAME: ${{ inputs.tag || '' }}
+          TAG_NAME: ${{ inputs.tag }}
+          TARGET_OS: ${{ matrix.target_os }}
         run: |
-          if [[ -n "${TAG_NAME}" ]]; then
-            export VERSION="${TAG_NAME#v}"
-          fi
-          bash scripts/release/build_binary.sh "${{ matrix.target_os }}" "${{ matrix.target_arch }}" "dist"
+          export VERSION="${TAG_NAME#v}"
+          for arch in arm64 amd64; do
+            bash scripts/release/build_binary.sh "${TARGET_OS}" "${arch}" dist
+          done
 
       - name: Upload binaries to GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag }}
-        run: |
-          TARGET_TAG="${TAG_NAME}"
-          if [[ -z "${TARGET_TAG}" ]]; then
-            TARGET_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-          fi
-          echo "Uploading assets to release ${TARGET_TAG}"
-          gh release upload "${TARGET_TAG}" dist/*.tar.gz dist/*.sha256 --clobber
+        run: gh release upload "${TAG_NAME}" dist/*.tar.gz dist/*.sha256 --clobber
 
   update-tap:
     name: Update Homebrew Tap Cask
@@ -89,28 +70,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Download release checksums
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ inputs.tag }}
         run: |
-          TARGET_TAG="${TAG_NAME}"
-          if [[ -z "${TARGET_TAG}" ]]; then
-            TARGET_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-          fi
           mkdir -p dist
-          gh release download "${TARGET_TAG}" --pattern "*.sha256" --dir dist
+          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir dist
 
       - name: Generate and Update Homebrew Cask
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG_NAME: ${{ inputs.tag }}
-        run: |
-          TARGET_TAG="${TAG_NAME}"
-          if [[ -z "${TARGET_TAG}" ]]; then
-            TARGET_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-          fi
-          VERSION="${TARGET_TAG#v}"
-          python3 scripts/release/update_homebrew_tap.py --version "${VERSION}" --dist-dir dist --push
+        run: python3 scripts/release/update_homebrew_tap.py --version "${TAG_NAME#v}" --dist-dir dist --push

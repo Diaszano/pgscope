@@ -21,21 +21,27 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     outputs:
       version: ${{ steps.validate.outputs.version }}
       commit_sha: ${{ steps.validate.outputs.commit_sha }}
+      image_digest: ${{ steps.image.outputs.digest }}
     steps:
       - name: Checkout target tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          # Fully qualified, so a branch with the same name is never checked out
+          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
 
       - name: Validate tag reference
         id: validate
         run: |
           set -euo pipefail
-          python3 scripts/ci/validate_release_ref.py --tag "$TAG"
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid release tag format: expected strict vX.Y.Z." >&2
+            exit 1
+          fi
 
           TAG_SHA=$(git rev-parse "refs/tags/${TAG}^{commit}")
           COMMIT_SHA=$(git rev-parse HEAD)
@@ -49,9 +55,36 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
 
+      # A version tag never moves, so a release whose image was published is not rebuilt
+      - name: Look for the published image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REF: ghcr.io/diaszano/pgscope:${{ steps.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin >/dev/null
+          if out=$(docker buildx imagetools inspect "${REF}" 2>&1); then
+            digest=$(awk '$1 == "Digest:" { print $2; exit }' <<<"${out}")
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "No digest read for ${REF}" >&2
+              exit 1
+            fi
+            echo "${REF} exists (${digest}): the image is not rebuilt"
+            echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          elif [[ "${out,,}" == *"manifest unknown"* || "${out,,}" == *"not found"* ]]; then
+            echo "${REF} does not exist: the image is rebuilt"
+          else
+            echo "Could not inspect ${REF}: ${out}" >&2
+            exit 1
+          fi
+          docker logout ghcr.io >/dev/null
+
   republish-image:
     name: Republish GHCR Artifacts
     needs: validate-ref
+    if: needs.validate-ref.outputs.image_digest == ''
     permissions:
       contents: read
       packages: write
@@ -72,3 +105,69 @@ jobs:
       # No layer cache: a retry after a failed scan must pick up the fixed system packages
       cache: false
       timeout-minutes: 30
+
+  # The image of the version exists: only the aliases it may still miss (vX.Y.Z, X.Y, X, latest)
+  # are pointed at it, after a new scan; the shared action never moves an alias back.
+  promote-aliases:
+    name: Promote Missing Aliases
+    needs: validate-ref
+    if: needs.validate-ref.outputs.image_digest != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: echo "${GH_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+
+      - name: List the release tags
+        id: tags
+        env:
+          VERSION: ${{ needs.validate-ref.outputs.version }}
+        run: |
+          image=ghcr.io/diaszano/pgscope
+          IFS=. read -r major minor _ <<<"${VERSION}"
+          {
+            echo "list<<EOF"
+            printf '%s\n' "${image}:${VERSION}" "${image}:v${VERSION}" "${image}:${major}.${minor}" "${image}:${major}" "${image}:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Scan and promote
+        uses: Diaszano/workflows/actions/image-promote@v2
+        with:
+          source: ghcr.io/diaszano/pgscope@${{ needs.validate-ref.outputs.image_digest }}
+          tags: ${{ steps.tags.outputs.list }}
+          version: ${{ needs.validate-ref.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+
+  binaries:
+    name: Binaries
+    needs: validate-ref
+    permissions:
+      contents: write
+    uses: ./.github/workflows/binaries.yml
+    with:
+      tag: ${{ inputs.tag }}
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  # Runs whenever the version's image and binaries exist, even if only the aliases failed
+  verify-install:
+    name: Verify Install
+    needs: [validate-ref, republish-image, binaries]
+    if: >-
+      always() && needs.binaries.result == 'success' &&
+      (needs.validate-ref.outputs.image_digest != '' || needs.republish-image.result == 'success')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-install.yml
+    with:
+      tag: ${{ inputs.tag }}
