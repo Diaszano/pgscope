@@ -46,7 +46,7 @@ Testados em 2026-12-25 com as imagens `postgres-hypopg:15` (15.20) e `:18` (18.7
 - SDK v1.9.1 (código-fonte): `AddPrompt` recusa um `prompts/get` sem argumento `Required` antes do handler; com `Capabilities` explícitas, `Prompts` nulo vira `{listChanged: true}`; o `CompletionHandler` recebe também referências de prompt.
 - O peso 0,5 (commit `bcda6af`, PR #88) está nas tags `v0.12.2` e `v0.12.3`; a `v0.12.3` só acrescenta o PR #93 (política do modo `restricted`), já coberto em Go.
 
-## Diferenças do Python (acrescentar à seção 11 do desenho, a partir do 44)
+## Diferenças do Python (acrescentar à seção 11 do desenho, a partir do 46; os limites da busca e o `warning` já estão no 44 e no 45)
 
 - `data` de cada banco: `summary`, `recommendations` (sempre lista), `query_impact` e `skipped_queries` (sempre lista). Sem recomendação, `summary` e `query_impact` somem e `recommendations` é `[]` (o Python dava o texto `No index recommendations found.`).
 - Custos e multiplicadores são números arredondados a uma casa (o Python dava textos com uma casa); tamanhos são bytes inteiros: `total_size_bytes` e `index_estimated_size_bytes` (no lugar de `index_estimated_size`, que era texto como `8.2 kB`). O multiplicador segue `calculate_improvement_multiple` em todo lugar, inclusive em `query_impact`: custo novo zero dá `1000000`, e não `"∞"`.
@@ -142,7 +142,8 @@ type Search struct {
 	Alpha, MinImprovement float64 // 0.5 and 0.1
 	Budget                int64   // bytes of all the indexes; <= 0 means no limit
 	Expired               func() bool
-	Note                  func(message string) // progress and trace; may be nil
+	Progress              func(message string) // the steps a client may show; may be nil
+	Trace                 func(message string) // why each candidate was chosen or skipped; may be nil
 }
 // Run ports _enumerate_greedy and returns the indexes in the order chosen.
 func (s Search) Run(ctx context.Context, candidates []Candidate, tables map[string]Table, e Evaluator) ([]Candidate, error)
@@ -160,7 +161,8 @@ func Multiple(base, improved float64) float64
 ```
 
 - Busca igual à do Python: espaço base = soma de `Size` das tabelas dos candidatos; objetivo inicial infinito com custo ou espaço zero; `log(max(espaço, 1))` no candidato; aceita só com objetivo menor **e** melhora maior que a melhor da rodada; `ErrTooWide` pula o candidato; `Expired` para no meio da rodada com o melhor até ali, e depois de cada rodada. Outro erro de `Cost` volta como está.
-- `Note` recebe `Generating index candidates`, `Evaluating N candidates`, `Round n: k indexes selected` e as linhas de trace (escolhido, pulado e por quê, custos). Nenhuma linha leva SQL.
+- `Progress` recebe `Evaluating N candidates` e `Round n: k indexes selected`; `Trace` recebe as linhas de trace (escolhido, pulado e por quê, custos). `Generating index candidates` sai de `Executor.Indexes`, antes de `Candidates`. Nenhuma linha leva SQL.
+- `Candidates` usa só as 20 primeiras colunas de condição de cada tabela e para em 10.000 candidatos (o Python não tinha limite).
 
 - [ ] Portar `test_index_size_uses_row_count`, `test_greedy_stops_inside_a_round`, `test_greedy_accepts_a_table_without_known_size`, `test_enumerate_greedy_pareto_cost_benefit`, `test_index_exists`, `test_generate_candidates`, `test_filter_long_text_columns`, `test_filter_candidates_by_query_conditions`, `test_candidate_over_the_index_size_limit_is_skipped` e os casos de pareto de `tests/integration/dta/test_dta_calc_integration.py` que dependem só de custos (com avaliador falso).
 - [ ] Testes: tabela estreita com três consultas, cada índice cortando um terço do custo, recebe os três (PR #88); orçamento; ordem determinística; `Multiple` nos limites.
@@ -249,7 +251,7 @@ func ErrNoAnalyzableQueries(reason string) *fault.Error // NO_ANALYZABLE_QUERIES
 - `Table` de cada tabela usada; `indexing.Candidates`; cada par (tabela, coluna) dos candidatos testado por `s.WithIndexes([definição], nada)`: `SQLState` das classes 42, 0A ou 54 descarta a coluna, outro erro para o banco.
 - Avaliador: chave = definições ordenadas; cache por chave; um `WithIndexes` por configuração com o `EXPLAIN` de todas as consultas; média ponderada de `Total Cost`; `SQLState` 54000 → `indexing.ErrTooWide`. Definições por `Binder.HypotheticalIndex`.
 - `Search{Alpha: 0.5, MinImprovement: 0.1, Budget: BudgetMB MiB, Expired: 30 s desde o início da sessão}`; `Recommend`; `query_impact` com os planos sem índice e com todos os recomendados (`plan.Text`, `plan.Diff`), consultas repetidas uma vez.
-- Progresso: `elapsed` = tempo desde o início do banco, limitado a 99% de 30 s, `total` = 30; o wrapper guarda o maior valor já enviado (mutex), para vários bancos.
+- Progresso: `Generating index candidates` antes de `Candidates`, depois o que `Search.Progress` manda; `Search.Trace` enche `Trace`. `elapsed` = tempo desde o início do banco, limitado a 99% de 30 s, `total` = 30; o wrapper guarda o maior valor já enviado (mutex), para vários bancos.
 - `cost(análise)` acima da parcela: tira `Trace`, depois itens de `Impact` do fim, com `Truncated`; sem `Impact` e ainda acima → `RESULT_TOO_LARGE`.
 
 - [ ] Testes com fakes: ordem das verificações, `hypopg` ausente, banco não analisado, consulta com dois comandos nunca chega à sessão, `UPDATE` e recusa da política em `Skipped`, `NO_ANALYZABLE_QUERIES`, queda de conexão para o banco (`test_lost_connection_stops_the_workload_validation`), erro de um comando pula só ele, cancelamento não é consulta pulada, `54000` só pula o candidato, coluna recusada só sai dela (`test_only_a_rejected_index_drops_the_candidate`), corte por tamanho, progresso monotônico com dois bancos.
@@ -297,6 +299,6 @@ func addPrompts(s *mcp.Server)
 
 - O tamanho de um índice é a estimativa do Python (`reltuples` e `avg_width`), não a do HypoPG; tabela particionada conta com espaço base 0, como no Python.
 - A busca testa só btree de 1 a 3 colunas tiradas das condições; colunas de expressões (`lower(email) = $1`) não geram candidato.
-- O diff de planos pareia linhas pela maior subsequência comum; em empates, o bloco escolhido pode diferir do `difflib`.
+- O diff de planos pareia as linhas pela maior subsequência comum; o `difflib` pega o maior bloco contíguo e repete dos dois lados dele (com a heurística de lixo acima de 200 linhas). Quando os critérios divergem, as linhas marcadas como removidas e acrescentadas podem ser outras. Planos com mais de uns 2.000 nós de cada lado saem inteiros como trocados.
 - O orçamento de 30 s é verificado entre dois `EXPLAIN`; um `EXPLAIN` lento estende a busca até o prazo de 60 s da sessão.
 - Tipo de coluna criado pelo usuário com `char` no nome é tratado como texto ao escolher valores de amostra, como no Python.

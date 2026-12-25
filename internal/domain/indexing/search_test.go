@@ -214,21 +214,21 @@ func TestSearchWithoutABaseCost(t *testing.T) {
 	}
 }
 
-func TestSearchNotes(t *testing.T) {
+func TestSearchProgressAndTrace(t *testing.T) {
 	e := &evaluator{cost: func(indexes []indexing.Index) (float64, error) { return 100 - 50*float64(len(indexes)), nil }}
 	tables := map[string]indexing.Table{"t": {Size: 10_000_000, Rows: 100, Columns: plain("a")}}
-	var notes []string
+	var progress, trace []string
 	s := search()
-	s.Note = func(message string) { notes = append(notes, message) }
+	s.Progress = func(message string) { progress = append(progress, message) }
+	s.Trace = func(message string) { trace = append(trace, message) }
 	if _, err := s.Run(context.Background(), singles("t", "a"), tables, e); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Evaluating 1 candidates", "Round 1: 0 indexes selected", "Round 2: 1 indexes selected"} {
-		if !slices.Contains(notes, want) {
-			t.Errorf("notes %q miss %q", notes, want)
-		}
+	if want := []string{"Evaluating 1 candidates", "Round 1: 0 indexes selected", "Round 2: 1 indexes selected"}; !slices.Equal(progress, want) {
+		t.Errorf("progress %q, want %q", progress, want)
 	}
-	if !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "Selected t(a)") }) {
-		t.Errorf("notes %q do not name the index chosen", notes)
+	if !slices.ContainsFunc(trace, func(n string) bool { return strings.Contains(n, "Selected t(a)") }) ||
+		slices.ContainsFunc(trace, func(n string) bool { return slices.Contains(progress, n) }) {
+		t.Errorf("trace %q", trace)
 	}
 }

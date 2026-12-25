@@ -1,7 +1,9 @@
 package indexing_test
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,5 +156,27 @@ func TestSize(t *testing.T) {
 	table := indexing.Table{Rows: 9, Columns: map[string]indexing.Column{"a": {Width: 4, Measured: true}, "b": {Width: 2, Measured: true}, "c": {}}}
 	if got := indexing.Size(table, []string{"a", "b", "c"}); got != 180 {
 		t.Errorf("Size of three columns = %d, want 180", got)
+	}
+}
+
+func TestCandidatesAreBounded(t *testing.T) {
+	var columns []string
+	for i := range 300 {
+		columns = append(columns, fmt.Sprintf("c%d", i))
+	}
+	tables := map[string]indexing.Table{"t": {Columns: plain(columns...)}}
+	// Only the first 20 columns: 20 + 190 + 1140 combinations, not 4.5 million.
+	got := indexing.Candidates([]indexing.Usage{{Table: "t", Columns: columns}}, tables)
+	if len(got) != 1350 || slices.ContainsFunc(got, func(c indexing.Candidate) bool { return slices.Contains(c.Columns, "c20") }) {
+		t.Errorf("%d candidates from 300 columns", len(got))
+	}
+	var usages []indexing.Usage
+	for i := range 100 {
+		table := fmt.Sprintf("t%d", i)
+		tables[table] = indexing.Table{Columns: plain(columns[:20]...)}
+		usages = append(usages, indexing.Usage{Table: table, Columns: columns[:20]})
+	}
+	if got := indexing.Candidates(usages, tables); len(got) != 10_000 || got[0].Table != "t0" {
+		t.Errorf("%d candidates from 100 tables", len(got))
 	}
 }
