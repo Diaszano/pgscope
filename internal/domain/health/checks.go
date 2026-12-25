@@ -55,7 +55,7 @@ func InvalidIndexes(indexes []Index) Finding {
 	if len(items) == 0 {
 		return newFinding("index.invalid", OK, "No invalid indexes found.", map[string]any{"count": 0}, nil, false)
 	}
-	return newFinding("index.invalid", Warning, "Invalid indexes found: "+strings.Join(lines, "\n"), map[string]any{"count": len(items)}, items, false)
+	return newFinding("index.invalid", Warning, "Invalid indexes found: "+strings.Join(listed(lines, "indexes"), "\n"), map[string]any{"count": len(items)}, items, false)
 }
 
 // columns splits the columns as the Python version does: an expression with a comma is split too.
@@ -100,12 +100,13 @@ func DuplicateIndexes(indexes []Index) Finding {
 	slices.SortStableFunc(found, func(a, b duplicate) int {
 		return cmp.Or(strings.Compare(a.index.Table, b.index.Table), slices.Compare(a.columns, b.columns))
 	})
-	lines := []string{"Duplicate indexes found:"}
+	var lines []string
 	items := make([]map[string]any, 0, len(found))
 	for _, d := range found {
 		lines = append(lines, fmt.Sprintf("Index '%s' on table '%s' is covered by index '%s'", d.index.Name, d.index.Table, d.covering.Name))
 		items = append(items, map[string]any{"index": d.index.Name, "table": d.index.Table, "covered_by": d.covering.Name})
 	}
+	lines = append([]string{"Duplicate indexes found:"}, listed(lines, "indexes")...)
 	return newFinding("index.duplicate", Warning, strings.Join(lines, "\n"), map[string]any{"count": len(found)}, items, false)
 }
 
@@ -125,13 +126,14 @@ func IndexBloat(indexes []BloatedIndex) Finding {
 	if len(indexes) == 0 {
 		return newFinding("index.bloat", OK, "No bloated indexes found.", metrics, nil, false)
 	}
-	lines := []string{"Bloated indexes found:"}
+	var lines []string
 	items := make([]map[string]any, 0, len(indexes))
 	for _, idx := range indexes {
 		lines = append(lines, fmt.Sprintf("Index '%s' on table '%s' has %.1fMB bloat out of %.1fMB total size",
 			idx.Index, idx.Table, float64(idx.BloatBytes)/mb, float64(idx.IndexBytes)/mb))
 		items = append(items, map[string]any{"index": idx.Index, "table": idx.Table, "bloat_bytes": idx.BloatBytes, "total_bytes": idx.IndexBytes})
 	}
+	lines = append([]string{"Bloated indexes found:"}, listed(lines, "indexes")...)
 	return newFinding("index.bloat", Warning, strings.Join(lines, "\n"), metrics, items, false)
 }
 
@@ -147,7 +149,7 @@ func UnusedIndexes(rows []UnusedIndex) Finding {
 	if len(rows) == 0 {
 		return newFinding("index.unused", OK, "No unused indexes found.", map[string]any{"count": 0, "max_scans": int64(MaxUnusedScans)}, nil, false)
 	}
-	lines := []string{"Rarely used indexes found:"}
+	var lines []string
 	var items []map[string]any
 	for _, idx := range rows {
 		if idx.Primary {
@@ -162,6 +164,7 @@ func UnusedIndexes(rows []UnusedIndex) Finding {
 	if len(items) > 0 {
 		status = Warning
 	}
+	lines = append([]string{"Rarely used indexes found:"}, listed(lines, "indexes")...)
 	return newFinding("index.unused", status, strings.Join(lines, "\n"), map[string]any{"count": len(items), "max_scans": int64(MaxUnusedScans)}, items, false)
 }
 
@@ -203,7 +206,7 @@ func Wraparound(tables []WraparoundTable) Finding {
 	}
 	tables = slices.Clone(tables)
 	slices.SortStableFunc(tables, func(a, b WraparoundTable) int { return cmp.Compare(a.Left, b.Left) })
-	lines := []string{"Tables approaching transaction ID wraparound:"}
+	var lines []string
 	var items []map[string]any
 	status := Warning
 	for _, t := range tables {
@@ -220,6 +223,7 @@ func Wraparound(tables []WraparoundTable) Finding {
 	if len(items) == 0 {
 		return newFinding("vacuum.wraparound", OK, "All tables have healthy transaction ID age.", healthy, nil, false)
 	}
+	lines = append([]string{"Tables approaching transaction ID wraparound:"}, listed(lines, "tables")...)
 	return newFinding("vacuum.wraparound", status, strings.Join(lines, "\n"),
 		map[string]any{"count": len(items), "threshold": int64(WraparoundThreshold), "critical_threshold": int64(wraparoundCritical)}, items, false)
 }
@@ -280,7 +284,7 @@ func Sequences(sequences []Sequence) Finding {
 	if len(lines) == 0 {
 		return newFinding("sequence.capacity", OK, "All sequences have healthy usage levels.", metrics, nil, false)
 	}
-	lines = append(lines, "Values may include preallocated sequence cache entries.")
+	lines = append(listed(lines, "sequences"), "Values may include preallocated sequence cache entries.")
 	status := Unavailable
 	if over > 0 {
 		status = Warning
@@ -362,10 +366,10 @@ func ReplicationStatus(r Replication) Finding {
 		items = append(items, map[string]any{"slot_name": s.Name, "database": s.Database, "active": s.Active})
 	}
 	if len(active) > 0 {
-		lines = append(append(lines, "\nActive replication slots:"), active...)
+		lines = append(append(lines, "\nActive replication slots:"), listed(active, "slots")...)
 	}
 	if len(idle) > 0 {
-		lines = append(append(lines, "\nInactive replication slots:"), idle...)
+		lines = append(append(lines, "\nInactive replication slots:"), listed(idle, "slots")...)
 	}
 	if len(r.Slots) == 0 {
 		lines = append(lines, "\nNo replication slots found.")
@@ -458,7 +462,7 @@ func InvalidConstraints(constraints []Constraint) Finding {
 	if len(constraints) == 0 {
 		return newFinding("constraint.invalid", OK, "No invalid constraints found.", map[string]any{"count": 0}, nil, false)
 	}
-	lines := []string{"Invalid constraints found:"}
+	var lines []string
 	items := make([]map[string]any, 0, len(constraints))
 	for _, c := range constraints {
 		if c.ReferencedTable != nil && *c.ReferencedTable != "" {
@@ -471,6 +475,7 @@ func InvalidConstraints(constraints []Constraint) Finding {
 			"name": c.Name, "schema": c.Schema, "table": c.Table, "referenced_schema": c.ReferencedSchema, "referenced_table": c.ReferencedTable,
 		})
 	}
+	lines = append([]string{"Invalid constraints found:"}, listed(lines, "constraints")...)
 	return newFinding("constraint.invalid", Warning, strings.Join(lines, "\n"), map[string]any{"count": len(constraints)}, items, false)
 }
 
@@ -592,7 +597,7 @@ func XminHolders(prepared []PreparedTransaction, slots []XminSlot, unreadable st
 		suspicious = suspicious || !s.Active
 		older(s.XminAge)
 	}
-	status, summary := OK, strings.Join(lines, "\n")
+	status, summary := OK, strings.Join(listed(lines, "holders"), "\n")
 	if suspicious {
 		status = Warning
 	}
@@ -720,6 +725,15 @@ func Checkpoints(c *CheckpointStats) Finding {
 		"timed": c.Timed, "requested": c.Requested, "requested_percent": percent, "stats_reset": reset, "seconds_since_reset": c.SinceReset,
 		"min_checkpoints": int64(minCheckpoints), "requested_warning_percent": requestedWarnPercent,
 	}, nil, false)
+}
+
+// listed keeps the first MaxItems lines of rows, like the items, and tells how many it left out: a summary of
+// every row could push the report over the response limit.
+func listed(lines []string, noun string) []string {
+	if len(lines) <= MaxItems {
+		return lines
+	}
+	return append(lines[:MaxItems:MaxItems], fmt.Sprintf("%d more %s omitted.", len(lines)-MaxItems, noun))
 }
 
 // thousands writes n with comma separators, as Python's "{:,}" does.

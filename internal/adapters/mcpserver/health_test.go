@@ -67,8 +67,10 @@ func TestHealthToolAnswersWithTheReport(t *testing.T) {
 	assertLogged(t, logs, logRecord{Level: "ERROR", Operation: "analyze_db_health", ErrorType: "*fault.Error", Code: "DATABASE_UNAVAILABLE", Database: "b"})
 
 	callTool(t, client, "analyze_db_health", map[string]any{"health_type": "index, buffer"})
-	if stub.specs[1] != "index, buffer" || stub.names[1] != nil {
-		t.Errorf("specs %v, names %v", stub.specs, stub.names)
+	// Only an omitted health_type means all: an empty one reaches the check of the types, which refuses it.
+	callTool(t, client, "analyze_db_health", map[string]any{"health_type": ""})
+	if !slices.Equal(stub.specs, []string{"all", "index, buffer", ""}) || stub.names[1] != nil {
+		t.Errorf("specs %q, names %v", stub.specs, stub.names)
 	}
 }
 

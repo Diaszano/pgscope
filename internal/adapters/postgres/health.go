@@ -12,7 +12,8 @@ import (
 )
 
 // Health reads the health statistics of PostgreSQL with the SQL of the Python version. It implements
-// app.HealthReader. Seconds and percentages are cast to float8 and counts to int8.
+// app.HealthReader. Seconds and percentages are cast to float8 and counts to int8. Ages use clock_timestamp():
+// every check runs in one transaction, whose now() is the time it began.
 type Health struct {
 	Recheck time.Duration // the wait before the second sample of a high replication lag; 0 means 1 s
 }
@@ -140,7 +141,7 @@ LEFT JOIN pg_catalog.pg_sequences ps ON ps.schemaname = ns.nspname AND ps.sequen
 WHERE NOT att.attisdropped`
 
 	lagSQL = `SELECT (CASE WHEN NOT pg_is_in_recovery() OR pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0
-            ELSE EXTRACT (EPOCH FROM NOW() - pg_last_xact_replay_timestamp()) END)::float8 AS replication_lag`
+            ELSE EXTRACT (EPOCH FROM clock_timestamp() - pg_last_xact_replay_timestamp()) END)::float8 AS replication_lag`
 
 	indexHitRateSQL = `SELECT ((sum(idx_blks_hit)) / nullif(sum(idx_blks_hit + idx_blks_read), 0))::float8 AS rate
 FROM pg_statio_user_indexes`
@@ -149,7 +150,7 @@ FROM pg_statio_user_indexes`
 FROM pg_statio_user_tables`
 
 	locksSQL = `SELECT a.pid::int8 AS waiting_pid, blocker.pid::int8 AS blocking_pid,
-       EXTRACT(EPOCH FROM now() - locks.waitstart)::float8 AS wait_seconds
+       EXTRACT(EPOCH FROM clock_timestamp() - locks.waitstart)::float8 AS wait_seconds
 FROM pg_catalog.pg_stat_activity a
 CROSS JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(a.pid)) AS blocker(pid)
 LEFT JOIN LATERAL (
@@ -172,8 +173,8 @@ WHERE con.convalidated = 'f'`
 	// Without pg_read_all_stats other users' sessions come back with NULL state and backend_type instead of an
 	// error. Background workers (autovacuum) have no user and are not sessions, so they are left out of the hidden.
 	longTransactionsSQL = `SELECT a.pid::int8, a.state, a.usename::text, a.application_name,
-       EXTRACT(EPOCH FROM now() - a.xact_start)::float8 AS xact_seconds,
-       EXTRACT(EPOCH FROM now() - a.state_change)::float8 AS state_seconds,
+       EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start)::float8 AS xact_seconds,
+       EXTRACT(EPOCH FROM clock_timestamp() - a.state_change)::float8 AS state_seconds,
        (a.state IS NULL AND a.backend_type IS NULL AND a.usesysid IS NOT NULL) AS hidden
 FROM pg_catalog.pg_stat_activity a
 WHERE a.datname = current_database()
@@ -184,7 +185,7 @@ ORDER BY a.xact_start ASC NULLS LAST, a.pid`
 
 	// xmin_age is the age of the prepared transaction's own xid, a lower bound on what it holds back.
 	preparedSQL = `SELECT gid, database::text, age(transaction)::int8 AS xmin_age,
-       EXTRACT(EPOCH FROM now() - prepared)::float8 AS age_seconds
+       EXTRACT(EPOCH FROM clock_timestamp() - prepared)::float8 AS age_seconds
 FROM pg_catalog.pg_prepared_xacts
 ORDER BY prepared, gid`
 
@@ -196,24 +197,24 @@ ORDER BY slot_name`
 	deadTuplesSQL = `SELECT schemaname::text AS schema, relname::text AS table,
        n_dead_tup AS dead_tuples, n_live_tup AS live_tuples,
        (100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0))::float8 AS dead_percent,
-       EXTRACT(EPOCH FROM now() - GREATEST(last_vacuum, last_autovacuum))::float8 AS seconds_since_vacuum
+       EXTRACT(EPOCH FROM clock_timestamp() - GREATEST(last_vacuum, last_autovacuum))::float8 AS seconds_since_vacuum
 FROM pg_catalog.pg_stat_user_tables
 WHERE n_dead_tup >= $1
   AND 100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0) >= $2
 ORDER BY n_dead_tup DESC, schemaname, relname`
 
 	activitySQL = `SELECT deadlocks, temp_files, temp_bytes, xact_commit, xact_rollback, conflicts,
-       checksum_failures, stats_reset, EXTRACT(EPOCH FROM now() - stats_reset)::float8 AS seconds_since_reset
+       checksum_failures, stats_reset, EXTRACT(EPOCH FROM clock_timestamp() - stats_reset)::float8 AS seconds_since_reset
 FROM pg_catalog.pg_stat_database
 WHERE datname = current_database()`
 
 	// PostgreSQL 17 moved the checkpoint counters out of pg_stat_bgwriter.
 	checkpointerSQL = `SELECT num_timed AS timed, num_requested AS requested, stats_reset,
-       EXTRACT(EPOCH FROM now() - stats_reset)::float8 AS seconds_since_reset
+       EXTRACT(EPOCH FROM clock_timestamp() - stats_reset)::float8 AS seconds_since_reset
 FROM pg_catalog.pg_stat_checkpointer`
 
 	bgwriterSQL = `SELECT checkpoints_timed AS timed, checkpoints_req AS requested, stats_reset,
-       EXTRACT(EPOCH FROM now() - stats_reset)::float8 AS seconds_since_reset
+       EXTRACT(EPOCH FROM clock_timestamp() - stats_reset)::float8 AS seconds_since_reset
 FROM pg_catalog.pg_stat_bgwriter`
 )
 

@@ -510,3 +510,55 @@ func TestThousands(t *testing.T) {
 		}
 	}
 }
+
+func TestSummariesListAtMostMaxItemsRows(t *testing.T) {
+	const n = MaxItems + 50
+	var invalid []Index
+	var bloated []BloatedIndex
+	var unused []UnusedIndex
+	var wrap []WraparoundTable
+	var seqs []Sequence
+	var slots []Slot
+	var cons []Constraint
+	var slotHolders []XminSlot
+	var prepared []PreparedTransaction
+	for i := range n {
+		name := fmt.Sprintf("x%03d", i)
+		bad := index(name, name)
+		bad.Valid = false
+		invalid = append(invalid, bad, index(name+"_dup", name), index(name+"_cover", name+", z"))
+		bloated = append(bloated, BloatedIndex{Index: name, Table: "t", BloatBytes: mib, IndexBytes: mib})
+		unused = append(unused, UnusedIndex{Index: name, Table: "t"})
+		wrap = append(wrap, WraparoundTable{"public", name, 1})
+		seqs = append(seqs, sequence(name, nil))
+		slots = append(slots, Slot{name, nil, false})
+		cons = append(cons, Constraint{name, "public", "t", nil, nil})
+		slotHolders = append(slotHolders, XminSlot{name, nil, true, 1})
+		prepared = append(prepared, PreparedTransaction{name, "app", 1, 1})
+	}
+	for _, c := range []struct {
+		f    Finding
+		note string
+	}{
+		{InvalidIndexes(invalid), "50 more indexes omitted."},
+		{DuplicateIndexes(invalid), "50 more indexes omitted."},
+		{IndexBloat(bloated), "50 more indexes omitted."},
+		{UnusedIndexes(unused), "50 more indexes omitted."},
+		{Wraparound(wrap), "50 more tables omitted."},
+		{Sequences(seqs), "50 more sequences omitted."},
+		{ReplicationStatus(replication(false, nil, false, slots)), "50 more slots omitted."},
+		{InvalidConstraints(cons), "50 more constraints omitted."},
+		{XminHolders(prepared, slotHolders, ""), "200 more holders omitted."},
+	} {
+		lines := strings.Split(c.f.Summary, "\n")
+		listed := 0
+		for _, l := range lines {
+			if strings.Contains(l, "x0") || strings.Contains(l, "x1") {
+				listed++
+			}
+		}
+		if listed != MaxItems || !strings.Contains(c.f.Summary, "\n"+c.note) || !c.f.Truncated {
+			t.Errorf("%s: %d rows listed, truncated %v, ends %q", c.f.Check, listed, c.f.Truncated, lines[len(lines)-1])
+		}
+	}
+}

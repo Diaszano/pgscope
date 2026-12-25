@@ -170,3 +170,55 @@ func TestHealthTool(t *testing.T) {
 		t.Error("isError is false")
 	}
 }
+
+// TestHealthMeasuresTimesWhenTheCheckRuns runs the checks in a session older than what they measure: with the
+// start of the transaction as the time now, waits and ages would come out negative.
+func TestHealthMeasuresTimesWhenTheCheckRuns(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, healthSetup)
+	first, second, admin := adminConn(t, s, db), adminConn(t, s, db), adminConn(t, s, db)
+	_, err := app.Across(t.Context(), newPools(t, s, db), nil, app.SessionOptions{ReadOnly: true}, func(ctx context.Context, session app.Session) (any, error) {
+		if _, err := session.Query(ctx, "SELECT 1"); err != nil { // the transaction has begun
+			return nil, err
+		}
+		time.Sleep(1500 * time.Millisecond)
+		execute(t, first, "BEGIN; UPDATE review_items SET note = note WHERE id = 5")
+		waiting := make(chan error, 1)
+		go func() {
+			_, err := second.Exec(ctx, "UPDATE review_items SET note = note WHERE id = 5")
+			waiting <- err
+		}()
+		defer func() {
+			execute(t, first, "ROLLBACK")
+			if err := <-waiting; err != nil {
+				t.Error(err)
+			}
+		}()
+		var pairs int64
+		for pairs == 0 {
+			if err := admin.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE NOT granted").Scan(&pairs); err != nil {
+				return nil, err
+			}
+		}
+		checks := map[string]health.Finding{}
+		for _, healthType := range []string{"locks", "transactions"} {
+			found, err := postgres.Health{}.Check(ctx, session, healthType)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range found {
+				checks[f.Check] = f
+			}
+		}
+		if wait := checks["locks.blocking"].Items[0]["wait_seconds"]; wait == nil || wait.(float64) < 0 {
+			t.Errorf("wait %v", wait)
+		}
+		if oldest := checks["transactions.long_running"].Metrics["oldest_seconds"]; oldest == nil || oldest.(float64) < 0 {
+			t.Errorf("oldest %v", oldest)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

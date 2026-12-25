@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"cmp"
 	"context"
 	"strings"
 
@@ -19,7 +18,7 @@ type Health interface {
 
 type analyzeDBHealthInput struct {
 	target
-	HealthType string `json:"health_type,omitempty" jsonschema:"Optional. Valid values are: all, bloat, buffer, checkpoint, connection, constraint, database, index, locks, replication, sequence, transactions, vacuum."`
+	HealthType *string `json:"health_type,omitempty" jsonschema:"Optional. Valid values are: all, bloat, buffer, checkpoint, connection, constraint, database, index, locks, replication, sequence, transactions, vacuum."`
 }
 
 // reportEntry and findingEntry are the types of the health package with the wire names of the Python version.
@@ -85,6 +84,10 @@ func addHealthTool(t toolSet, h Health) {
 		if err != nil {
 			return nil, err
 		}
-		return h.Analyze(ctx, databases, cmp.Or(in.HealthType, "all"), reportCost)
+		spec := "all" // only when omitted: an empty health_type is invalid
+		if in.HealthType != nil {
+			spec = *in.HealthType
+		}
+		return h.Analyze(ctx, databases, spec, reportCost)
 	}, whole(toReport))
 }
