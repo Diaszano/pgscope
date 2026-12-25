@@ -9,13 +9,14 @@ import (
 
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
 	"github.com/Diaszano/pgscope/internal/domain/plan"
+	"github.com/Diaszano/pgscope/internal/sqlcorpus"
 )
 
 func FuzzRestricted(f *testing.F) {
-	for _, sql := range accepted {
+	for _, sql := range sqlcorpus.Accepted {
 		f.Add(sql)
 	}
-	for _, sql := range rejected {
+	for _, sql := range sqlcorpus.Rejected {
 		f.Add(sql)
 	}
 	f.Fuzz(func(t *testing.T, sql string) {

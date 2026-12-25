@@ -20,6 +20,10 @@ run = "go test -race ./..."
 [tasks.test-integration]
 run = "go test -race -tags integration ./test/integration/..."
 
+# The comparison with the Python server of section 11.3 of the design; it leaves at the switch to main.
+[tasks.test-compare]
+run = "go test -race -tags 'integration compare' -run '^TestCompareWithPython$' ./test/integration/..."
+
 [tasks.build]
 run = "go build -trimpath -o dist/pgscope ./cmd/pgscope"
 

@@ -91,3 +91,39 @@ jobs:
         env:
           MULTIDB_PG_IMAGE: "postgres-hypopg:${{ matrix.postgres-version }}"
         run: mise run test-integration
+
+  # The comparison with Python 0.12.3 (section 11.3 of the design), only while the port lives in main-go. It is
+  # not a check of the "main" ruleset, and leaves at the switch.
+  compare:
+    if: github.base_ref == 'main-go' || github.ref == 'refs/heads/main-go'
+    name: Compare with Python 0.12.3
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup project
+        uses: Diaszano/workflows/actions/setup@v2
+        with:
+          tools: go
+          install: go mod download
+          cache-paths: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          cache-key-files: go.sum
+
+      - name: Build PostgreSQL container image with HypoPG
+        env:
+          POSTGRES_BASE_IMAGE: public.ecr.aws/docker/library/postgres
+        run: bash scripts/ci/build_hypopg_image.sh 16
+
+      - name: Pull the Python image
+        run: docker pull ghcr.io/diaszano/pgscope:0.12.3
+
+      - name: Run the comparison
+        env:
+          MULTIDB_PG_IMAGE: "postgres-hypopg:16"
+        run: mise run test-compare

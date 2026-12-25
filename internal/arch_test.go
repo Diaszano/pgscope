@@ -106,7 +106,7 @@ func goOutput(t *testing.T, args ...string) []byte {
 
 func TestImportRules(t *testing.T) {
 	modulePath := strings.TrimSpace(string(goOutput(t, "list", "-m")))
-	out := goOutput(t, "list", "-tags", "integration", "-json", "./...")
+	out := goOutput(t, "list", "-tags", "integration compare", "-json", "./...")
 	rel := func(p string) string { return strings.TrimPrefix(p, modulePath+"/") }
 	checked := 0
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -120,6 +120,11 @@ func TestImportRules(t *testing.T) {
 		pkg := rel(p.ImportPath)
 		if strings.HasPrefix(pkg, "internal/") {
 			checked++
+		}
+		for _, imported := range p.Imports {
+			if rel(imported) == "internal/sqlcorpus" {
+				t.Errorf("%s imports internal/sqlcorpus outside its tests", pkg)
+			}
 		}
 		for _, list := range [][]string{p.Imports, p.TestImports, p.XTestImports} {
 			for _, imported := range list {
