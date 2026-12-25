@@ -67,6 +67,7 @@ func (Binder) Parameters(sql string) (params []plan.Parameter, like bool, err er
 }
 
 // Replace puts literals[i] in place of the i-th parameter, and refuses a text that is no longer the same statements.
+// An empty literal keeps its parameter.
 func (Binder) Replace(sql string, literals []string) (string, error) {
 	before, err := statementKinds(sql)
 	if err != nil {
@@ -94,11 +95,14 @@ func (Binder) Replace(sql string, literals []string) (string, error) {
 	}
 	var out strings.Builder
 	out.Grow(size)
-	spans := make([][2]int, len(params)) // where each literal lands in out
+	var spans [][2]int // where each literal lands in out
 	previous := 0
 	for i, p := range params {
+		if literals[i] == "" {
+			continue // the parameter stays in the text between this one and the next
+		}
 		out.WriteString(sql[previous:p.GetStart()])
-		spans[i] = [2]int{out.Len(), out.Len() + len(literals[i])}
+		spans = append(spans, [2]int{out.Len(), out.Len() + len(literals[i])})
 		out.WriteString(literals[i])
 		previous = int(p.GetEnd())
 	}

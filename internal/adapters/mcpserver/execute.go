@@ -14,11 +14,13 @@ import (
 
 const maxSQLBytes = 1 << 20
 
-// Executor runs the SQL of the client in one or several databases.
+// Executor runs or explains the SQL of the client in one or several databases.
 type Executor interface {
 	Execute(ctx context.Context, r app.ExecuteRequest) ([]app.Outcome[app.Execution], error)
 	Scripts(r app.ExecuteRequest) bool
 	NextPage(ctx context.Context, cursor string, pageSize *int, principal string) (app.Execution, error)
+	Explain(ctx context.Context, r app.ExplainRequest) ([]app.Outcome[app.Explanation], error)
+	Confirms(r app.ExplainRequest) (confirm, sampled bool)
 }
 
 type executeInput struct {
@@ -124,11 +126,7 @@ func addExecuteTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 			Pagination: in.Pagination, PageSize: in.PageSize, Principal: principal(ctx),
 		}
 		if e.Scripts(r) { // the other paths refuse what cannot be undone
-			database := ""
-			if len(databases) > 0 { // a script runs in one database, however often it is named
-				database = databases[0]
-			}
-			if err := c.check(ctx, in.SQL, database); err != nil {
+			if err := c.check(ctx, in.SQL, first(databases), ""); err != nil {
 				return nil, err
 			}
 		}

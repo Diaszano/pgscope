@@ -35,3 +35,8 @@ func ErrQueryTimeout() *fault.Error {
 func ErrResultTooLarge() *fault.Error {
 	return fault.New("RESULT_TOO_LARGE", "The query result exceeds the response size limit.", false)
 }
+
+// ErrHypotheticalIndex is the public error of a hypothetical index that is not one CREATE INDEX.
+func ErrHypotheticalIndex() *fault.Error {
+	return fault.New("INVALID_ARGUMENT", "Each hypothetical index must be a single CREATE INDEX definition.", false)
+}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/domain/access"
+	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
 // Result holds the rows of one query.
@@ -41,6 +42,9 @@ type Session interface {
 	Select(ctx context.Context, sql string, args []any, b Bounds) (Page, error)
 	// Read reads the rows of one statement that a cursor cannot run, such as EXPLAIN or SHOW.
 	Read(ctx context.Context, sql string, b Bounds) (Page, error)
+	// ReadSimple is Read by the simple protocol, which leaves the $n of EXPLAIN (GENERIC_PLAN) to the server. It
+	// runs every statement of sql.
+	ReadSimple(ctx context.Context, sql string, b Bounds) (Page, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
 	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
 	// UniqueKey reports whether column is the only key of a valid unique B-tree index of an ordinary table, and
@@ -48,6 +52,13 @@ type Session interface {
 	UniqueKey(ctx context.Context, schema, table, column string) (bool, error)
 	// Savepoint runs fn after SAVEPOINT; an error of fn rolls back to it, so the transaction goes on.
 	Savepoint(ctx context.Context, fn func() error) error
+	// Describe returns the type name of each $n of one statement, without running it; "" for a type without a name.
+	Describe(ctx context.Context, sql string) ([]string, error)
+	// ColumnStats returns the type and the statistics of a column, both SQL names, or nil when it is not found.
+	ColumnStats(ctx context.Context, table, column string) (*plan.ColumnStats, error)
+	// WithIndexes creates hypothetical indexes, runs fn, and removes them whatever happens. EXTENSION_NOT_INSTALLED
+	// without hypopg.
+	WithIndexes(ctx context.Context, definitions []string, fn func(context.Context) error) error
 }
 
 // SessionOptions configures one session.

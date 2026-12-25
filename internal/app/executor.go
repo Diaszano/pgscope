@@ -52,14 +52,15 @@ type Executor struct {
 	inspect     Inspector
 	checkScript func(sql string) error
 	paginator   Paginator
+	binder      Binder
 	admission   *admission
 	cursors     *cursors
 }
 
 // NewExecutor returns an Executor that borrows from p. checkScript refuses what a script must not run.
-func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func(sql string) error, paginator Paginator) *Executor {
+func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func(sql string) error, paginator Paginator, binder Binder) *Executor {
 	return &Executor{
-		pools: p, cfg: c, inspect: inspect, checkScript: checkScript, paginator: paginator,
+		pools: p, cfg: c, inspect: inspect, checkScript: checkScript, paginator: paginator, binder: binder,
 		admission: newAdmission(c.MaxConcurrency), cursors: newCursors(c.Pagination.CursorTTL, c.Pagination.MaxCursors, time.Now),
 	}
 }
