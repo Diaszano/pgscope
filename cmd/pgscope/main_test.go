@@ -309,3 +309,50 @@ func TestHTTPErrorLogHidesItsText(t *testing.T) {
 		t.Errorf("log = %q", got)
 	}
 }
+
+func TestRunRemapsLocalhost(t *testing.T) {
+	const localURI = "postgresql://someone:s3cret@localhost:1/appdb" //nolint:gosec // fake credentials: the tests check they never leak
+	for _, c := range []struct {
+		name     string
+		env      map[string]string
+		uri      string
+		resolves bool
+		want     string // the host in the log, or "" for no log
+	}{
+		{"name resolves", map[string]string{"DATABASE_DOCKER_REMAP_LOCALHOST": "true"}, localURI, true, "host.docker.internal"},
+		{"name does not resolve", map[string]string{"DATABASE_DOCKER_REMAP_LOCALHOST": "true"}, localURI, false, "172.17.0.1"},
+		{"another host", map[string]string{"DATABASE_DOCKER_REMAP_LOCALHOST": "true"}, testURI, true, ""},
+		{"off", nil, localURI, true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var asked []string
+			lookupHost = func(ctx context.Context, host string) ([]string, error) {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
+					t.Errorf("lookup without a deadline of at most 1 s")
+				}
+				asked = append(asked, host)
+				if !c.resolves {
+					return nil, errors.New("no such host")
+				}
+				return []string{"192.168.65.254"}, nil
+			}
+			t.Cleanup(func() { lookupHost = net.DefaultResolver.LookupHost })
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			code, _, stderr := runWith(t, ctx, c.env, c.uri)
+			if code != 0 {
+				t.Errorf("code = %d, stderr = %q", code, stderr)
+			}
+			if c.env == nil && len(asked) > 0 {
+				t.Errorf("looked up %v with the remap off", asked)
+			}
+			if c.env != nil && !slices.Equal(asked, []string{"host.docker.internal"}) {
+				t.Errorf("looked up %v", asked)
+			}
+			logged := strings.Contains(stderr, "Docker host")
+			if logged != (c.want != "") || c.want != "" && !strings.Contains(stderr, "host="+c.want) {
+				t.Errorf("stderr = %q, want host %q", stderr, c.want)
+			}
+		})
+	}
+}

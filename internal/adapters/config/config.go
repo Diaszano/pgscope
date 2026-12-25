@@ -30,6 +30,7 @@ type Config struct {
 	Pagination             Pagination
 	HTTPAuth               HTTPAuth
 	IncludeTrace           bool // PGSCOPE_INCLUDE_TRACE: the trace of the index search in its answer
+	DockerRemapLocalhost   bool // DATABASE_DOCKER_REMAP_LOCALHOST: main points localhost in DatabaseURI at the Docker host
 	ShowVersion            bool
 }
 
@@ -170,6 +171,13 @@ func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) 
 	}
 	if cfg.IncludeTrace, err = e.flexBool("PGSCOPE_INCLUDE_TRACE", false); err != nil {
 		return Config{}, err
+	}
+	switch remap, _ := getenv("DATABASE_DOCKER_REMAP_LOCALHOST"); remap {
+	case "true":
+		cfg.DockerRemapLocalhost = true
+	case "false", "":
+	default:
+		return Config{}, errors.New("Invalid DATABASE_DOCKER_REMAP_LOCALHOST value; expected true or false.") //nolint:staticcheck // the message of the old Docker entrypoint
 	}
 	switch {
 	case accessMode != "":
@@ -439,4 +447,25 @@ func parsePagination(e env) (Pagination, error) {
 	}
 	p.CursorTTL, err = seconds("DATABASE_PAGINATION_CURSOR_TTL_SECONDS", ttl)
 	return p, err
+}
+
+// RemapLocalhost returns uri with the host "localhost" (any case) replaced by host, for postgres:// and
+// postgresql:// URIs only; everything else in uri, and any other uri, is returned unchanged.
+// It edits the text in place, like the old Docker entrypoint, so the password keeps its encoding.
+func RemapLocalhost(uri, host string) string {
+	scheme, rest, ok := strings.Cut(uri, "://")
+	if !ok || !strings.EqualFold(scheme, "postgres") && !strings.EqualFold(scheme, "postgresql") {
+		return uri
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
+	}
+	hostStart := strings.LastIndex(authority, "@") + 1
+	name, _, _ := strings.Cut(authority[hostStart:], ":")
+	if !strings.EqualFold(name, "localhost") {
+		return uri
+	}
+	offset := len(scheme) + len("://") + hostStart
+	return uri[:offset] + host + uri[offset+len(name):]
 }
