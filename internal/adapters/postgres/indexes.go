@@ -13,10 +13,11 @@ type Indexes struct{}
 
 const (
 	// The filters of _get_query_stats_direct, without the statements of other roles that the role may not read, whose
-	// text is <insufficient privilege> and queryid NULL. %s is the quoted schema of the extension.
+	// text is <insufficient privilege> and queryid NULL, nor texts over the 1 MiB a client may send. %s is the
+	// quoted schema of the extension.
 	statementsSQL = `SELECT query, total_exec_time::float8
 FROM %s.pg_stat_statements` + currentDatabase + `
-  AND queryid IS NOT NULL AND calls >= $1 AND total_exec_time / calls >= $2
+  AND queryid IS NOT NULL AND calls >= $1 AND total_exec_time / calls >= $2 AND pg_catalog.octet_length(query) <= 1048576
 ORDER BY total_exec_time DESC
 LIMIT $3`
 

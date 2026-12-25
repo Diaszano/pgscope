@@ -504,9 +504,45 @@ func TestIndexesProgressNeverGoesBack(t *testing.T) {
 	if err != nil || got[0].Err != nil || got[1].Err != nil {
 		t.Fatalf("%+v, %v", got, err)
 	}
-	if !slices.IsSorted(seen) || seen[len(seen)-1] > 0.99*30 || !slices.Contains(messages, "Generating index candidates") ||
-		!slices.ContainsFunc(messages, func(m string) bool { return strings.HasPrefix(m, "Evaluating ") }) {
+	strictly := true
+	for i := 1; i < len(seen); i++ {
+		strictly = strictly && seen[i] > seen[i-1]
+	}
+	if !strictly || seen[len(seen)-1] > 0.99*30 ||
+		!slices.ContainsFunc(messages, func(m string) bool { return strings.HasPrefix(m, "Round ") }) {
 		t.Errorf("progress %v %q", seen, messages)
+	}
+}
+
+func TestIndexesProgressOnlyAdvances(t *testing.T) {
+	// The clock never moves: only the first message is sent.
+	e := newIndexer(t, &indexDatabase{}, false, 1<<20)
+	e.SetNow(func() time.Time { return time.Unix(0, 0) })
+	var messages []string
+	progress := func(_, _ float64, message string) { messages = append(messages, message) }
+	if _, err := analyzeOne(t, e, app.IndexRequest{Queries: []string{"SELECT * FROM t WHERE a"}, Progress: progress}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(messages, []string{"Generating index candidates"}) {
+		t.Errorf("messages %q", messages)
+	}
+}
+
+func TestIndexesKeepWhatTheSearchFoundWhenTheReportRunsLate(t *testing.T) {
+	// The clock jumps past the time of the report once the search has chosen an index.
+	clock := &stepClock{now: time.Unix(0, 0), step: time.Millisecond}
+	e := newIndexer(t, &indexDatabase{}, false, 1<<20)
+	e.SetNow(clock.read)
+	progress := func(_, _ float64, message string) {
+		if strings.HasPrefix(message, "Round 2") {
+			clock.mu.Lock()
+			clock.now = clock.now.Add(time.Hour)
+			clock.mu.Unlock()
+		}
+	}
+	a, err := analyzeOne(t, e, app.IndexRequest{Queries: []string{"SELECT * FROM t WHERE a"}, Progress: progress, Trace: true})
+	if err != nil || !slices.Equal(definitionsOf(a), []string{"CREATE INDEX ON t USING btree (a)"}) || a.Impact != nil || !a.Truncated || a.Trace != nil {
+		t.Errorf("%+v, %v", a, err)
 	}
 }
 

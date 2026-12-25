@@ -398,9 +398,15 @@ func TestWorkloadIndexesOfARealLoad(t *testing.T) {
 	// Slow enough for the filter of the workload, at least 5 ms on average.
 	execute(t, admin, "SET max_parallel_workers_per_gather = 0")
 	execute(t, admin, "SELECT pg_stat_statements_reset()")
+	// The third text is over the 1 MiB a client may send, and is left out.
+	huge := "SELECT * /* " + strings.Repeat("x", 1<<20) + " */ FROM big WHERE filler = "
 	for i := range 50 {
 		execute(t, admin, "SELECT * FROM big WHERE code = "+strconv.Itoa(i))
 		execute(t, admin, "SELECT * FROM big WHERE id IN (1, 2, 3, "+strconv.Itoa(i+10)+", 5)")
+		execute(t, admin, huge+"'"+strconv.Itoa(i)+"'")
+	}
+	if n := countRows(t, s, db, "SELECT count(*) FROM pg_stat_statements WHERE octet_length(query) > 1048576 AND calls = 50"); n != 1 {
+		t.Fatalf("%d huge statements", n)
 	}
 	for _, mode := range []string{"--access-mode=restricted", "--access-mode=unrestricted"} {
 		session := startServer(t, discoverAll(s), mode).connect(t)
@@ -408,7 +414,7 @@ func TestWorkloadIndexesOfARealLoad(t *testing.T) {
 		if len(got) != 2 || !got[0].OK || got[0].Data.Summary == nil || len(got[0].Data.SkippedQueries) != 0 ||
 			!slices.ContainsFunc(got[0].Data.Recommendations, func(r recommendationResult) bool {
 				return r.Table == "big" && slices.Equal(r.Columns, []string{"code"})
-			}) || len(got[0].Data.QueryImpact) != 2 || got[1].OK || got[1].Error.Code != "EXTENSION_NOT_INSTALLED" {
+			}) || len(got[0].Data.QueryImpact) != 2 || got[0].Truncated || got[1].OK || got[1].Error.Code != "EXTENSION_NOT_INSTALLED" {
 			t.Errorf("%s: %.2000s", mode, raw)
 		}
 	}

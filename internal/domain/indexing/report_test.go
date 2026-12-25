@@ -78,3 +78,13 @@ func TestMultiple(t *testing.T) {
 		}
 	}
 }
+
+func TestRecommendReturnsWhatItMeasuredBeforeAnError(t *testing.T) {
+	e := costs(map[string]float64{"": 100, "a": 60, "b": 70}) // "a,b" fails
+	tables := map[string]indexing.Table{"t": {Rows: 900, Columns: plain("a", "b")}}
+	chosen := []indexing.Candidate{candidate("t", false, "a"), candidate("t", false, "b")}
+	got, err := indexing.Recommend(context.Background(), chosen, tables, 0, e)
+	if err == nil || len(got) != 1 || got[0].Columns[0] != "a" {
+		t.Errorf("Recommend = %+v, %v, want a and the error", got, err)
+	}
+}

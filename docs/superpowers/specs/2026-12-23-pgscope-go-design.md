@@ -338,6 +338,10 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 58. Análise de índices: `PGSCOPE_INCLUDE_TRACE=true` acrescenta `_trace` (lista de textos), no lugar de `_langfuse_trace`. O texto das linhas não é o do Python.
 59. Análise de índices: resposta acima da parcela do banco perde o `_trace`, depois os últimos itens de `query_impact`, com `truncated: true`; se nem as recomendações cabem, `RESULT_TOO_LARGE`.
 60. Análise de índices: o progresso só chega pelo `stdio`. Em HTTP o servidor responde JSON, sem stream, e a notificação é descartada sem erro; o Python, com SSE, a entregava.
+61. Análise de índices: a carga de `pg_stat_statements` deixa de fora textos com mais de 1 MiB, o limite de uma consulta do cliente; o Python os analisava.
+62. Análise de índices: o relatório depois da busca termina aos 55 s da sessão de 60 s. O que a busca achou e já foi medido fica, com `truncated: true`; perdem-se só as medidas e o `query_impact` que faltavam. O Python perdia tudo no fim da sessão.
+63. Análise de índices: o progresso só sobe; um envio que não avança é omitido.
+64. Prompts: o nome do banco no texto vai citado como string de Go (`strconv.Quote`), como na confirmação; o Python o escrevia cru, e um nome com aspas ou quebra de linha mudava o texto.
 
 Limites conhecidos de `execute_sql`:
 

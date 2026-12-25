@@ -19,6 +19,7 @@ import (
 const (
 	indexTimeout = 60 * time.Second // the session: checks, candidates, search and report
 	searchTime   = 30 * time.Second // the search, as max_runtime_seconds of the Python version
+	reportTime   = 55 * time.Second // the report after the search, which leaves the session time to end
 	maxSkipped   = 200              // characters of a skipped query, as the Python version
 )
 
@@ -145,19 +146,21 @@ func alone(ctx context.Context, err error) (*fault.Error, bool) {
 	return f, true
 }
 
-// monotonic wraps report so that the databases of a call, which run at the same time, never send a value below one
-// already sent. Elapsed time stays below the total: only the tool knows when the work is really done.
+// monotonic wraps report so that the databases of a call, which run at the same time, only send values above the
+// ones already sent. Elapsed time stays below the total: only the tool knows when the work is really done.
 func monotonic(report func(elapsed, total float64, message string)) func(elapsed float64, message string) {
 	if report == nil {
 		return func(float64, string) {}
 	}
 	var mu sync.Mutex
-	last, total := 0.0, searchTime.Seconds()
+	last, total := -1.0, searchTime.Seconds()
 	return func(elapsed float64, message string) {
 		mu.Lock()
 		defer mu.Unlock()
-		last = max(last, min(elapsed, 0.99*total))
-		report(last, total, message)
+		if elapsed = min(elapsed, 0.99*total); elapsed > last { // MCP wants each progress above the one before
+			last = elapsed
+			report(last, total, message)
+		}
 	}
 }
 
@@ -257,11 +260,15 @@ func (r *indexRun) analyze(ctx context.Context, req IndexRequest, given []worklo
 	if err != nil {
 		return IndexAnalysis{}, err
 	}
-	found, err := indexing.Recommend(ctx, chosen, tables, budget, r)
-	if err != nil {
+	// The report ends before the session does: running late costs what it has not measured, never what was found.
+	report, cancel := context.WithTimeout(ctx, reportTime-r.e.now().Sub(r.start))
+	defer cancel()
+	late := func(err error) bool { return err != nil && report.Err() != nil && ctx.Err() == nil }
+	found, err := indexing.Recommend(report, chosen, tables, budget, r)
+	a := IndexAnalysis{Skipped: r.skipped, Truncated: late(err)}
+	if err != nil && !a.Truncated {
 		return IndexAnalysis{}, err
 	}
-	a := IndexAnalysis{Skipped: r.skipped}
 	for _, rec := range found {
 		definition, err := r.definition(rec.Index)
 		if err != nil {
@@ -269,8 +276,12 @@ func (r *indexRun) analyze(ctx context.Context, req IndexRequest, given []worklo
 		}
 		a.Recommendations = append(a.Recommendations, IndexRecommendation{rec, definition})
 	}
-	if a, err = r.impact(ctx, a, bytes, cost); err != nil {
-		return IndexAnalysis{}, err
+	if !a.Truncated {
+		if a, err = r.impact(report, a, bytes, cost); late(err) {
+			a.Truncated = true
+		} else if err != nil {
+			return IndexAnalysis{}, err
+		}
 	}
 	return r.fit(a, bytes, cost)
 }
@@ -478,6 +489,9 @@ func (r *indexRun) impact(ctx context.Context, a IndexAnalysis, bytes int, cost 
 			continue
 		}
 		seen[q.sql] = true
+		if err := ctx.Err(); err != nil { // the reads of a slow database may all end in time, one by one
+			return a, err
+		}
 		var before, after json.RawMessage
 		err := r.s.Savepoint(ctx, func() (err error) {
 			before, err = r.read(ctx, q.explain)
