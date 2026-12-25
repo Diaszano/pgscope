@@ -193,17 +193,19 @@ func TestComparisonsAreOnlyReadInSelect(t *testing.T) {
 
 func TestTheQualifierChoosesTheTable(t *testing.T) {
 	for sql, want := range map[string][2]string{
-		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id = $1":                {`"b_int"`, `"id"`},
-		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE a.id = $1":                {`"a_uuid"`, `"id"`},
-		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id BETWEEN $1 AND $2":   {`"b_int"`, `"id"`},
-		"SELECT id FROM a_uuid WHERE EXISTS (SELECT 1 FROM b_int a_uuid WHERE a_uuid.id = $1)":   {`"b_int"`, `"id"`},
-		"SELECT a.id FROM s.t a WHERE a.id IN ($1)":                                              {`"s"."t"`, `"id"`},
-		"SELECT id FROM s.t WHERE s.t.id > $1":                                                   {`"s"."t"`, `"id"`},
-		`SELECT * FROM "Users" u WHERE u."userId" BETWEEN $1 AND $2`:                             {`"Users"`, `"userId"`},
-		`SELECT * FROM "a""b" WHERE "c""d" = $1`:                                                 {`"a""b"`, `"c""d"`},
-		"WITH c AS (SELECT * FROM o WHERE x = $1) SELECT * FROM c":                               {`"o"`, `"x"`},
-		"WITH o AS (SELECT 1 AS x) SELECT * FROM public.o WHERE x = $1":                          {`"public"."o"`, `"x"`},
-		"WITH RECURSIVE r AS (SELECT 1 AS x UNION SELECT x FROM r) SELECT * FROM t WHERE x = $1": {`"t"`, `"x"`},
+		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id = $1":                  {"b_int", "id"},
+		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE a.id = $1":                  {"a_uuid", "id"},
+		"SELECT a.id FROM a_uuid a JOIN b_int b ON a.b_id = b.id WHERE b.id BETWEEN $1 AND $2":     {"b_int", "id"},
+		"SELECT id FROM a_uuid WHERE EXISTS (SELECT 1 FROM b_int a_uuid WHERE a_uuid.id = $1)":     {"b_int", "id"},
+		"SELECT a.id FROM s.t a WHERE a.id IN ($1)":                                                {"s.t", "id"},
+		"SELECT id FROM s.t WHERE s.t.id > $1":                                                     {"s.t", "id"},
+		`SELECT * FROM "Users" u WHERE u."userId" BETWEEN $1 AND $2`:                               {`"Users"`, `"userId"`},
+		`SELECT * FROM "a""b" WHERE "c""d" = $1`:                                                   {`"a""b"`, `"c""d"`},
+		"WITH c AS (SELECT * FROM o WHERE x = $1) SELECT * FROM c":                                 {"o", "x"},
+		"WITH o AS (SELECT 1 AS x) SELECT * FROM public.o WHERE x = $1":                            {"public.o", "x"},
+		"WITH RECURSIVE r AS (SELECT 1 AS x UNION SELECT x FROM r) SELECT * FROM t WHERE x = $1":   {"t", "x"},
+		"SELECT * FROM orders o JOIN (SELECT * FROM users o) s ON s.id = o.uid WHERE o.total > $1": {"orders", "total"},
+		`SELECT * FROM "select" WHERE "between" = $1`:                                              {`"select"`, `"between"`},
 	} {
 		params, _, err := sqlparse.Binder{}.Parameters(sql)
 		if err != nil || len(params) == 0 {
@@ -219,11 +221,13 @@ func TestTheQualifierChoosesTheTable(t *testing.T) {
 
 func TestColumnsWithoutQualifierGoToEveryTable(t *testing.T) {
 	for sql, want := range map[string][]string{
-		`SELECT * FROM other JOIN "Users" ON true WHERE "userId" BETWEEN $1 AND $2`:      {`"Users"`, `"other"`},
-		"WITH o AS (SELECT 1 AS x) SELECT * FROM o WHERE x = $1":                         nil,
-		"WITH a AS (SELECT * FROM b), b AS (SELECT 1 AS x) SELECT * FROM b WHERE x = $1": nil,
-		"SELECT * FROM (SELECT * FROM t) s WHERE s.x = $1":                               nil,
-		"SELECT * FROM t WHERE lower(x) = $1":                                            nil,
+		`SELECT * FROM other JOIN "Users" ON true WHERE "userId" BETWEEN $1 AND $2`:             {`"Users"`, "other"},
+		"WITH o AS (SELECT 1 AS x) SELECT * FROM o WHERE x = $1":                                nil,
+		"WITH a AS (SELECT * FROM b), b AS (SELECT 1 AS x) SELECT * FROM b WHERE x = $1":        nil,
+		"SELECT * FROM (SELECT * FROM t) s WHERE s.x = $1":                                      nil,
+		"SELECT * FROM (SELECT * FROM t) s WHERE x = $1":                                        nil,
+		"SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM generate_series(1, 2) s WHERE s.x = $1)": nil,
+		"SELECT * FROM t WHERE lower(x) = $1":                                                   nil,
 	} {
 		params, _, err := sqlparse.Binder{}.Parameters(sql)
 		if err != nil || len(params) == 0 {

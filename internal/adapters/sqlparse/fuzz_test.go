@@ -80,3 +80,49 @@ func kinds(t *testing.T, sql string) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// FuzzConditions checks that every name Conditions gives back reads as one table or column name, never as more SQL.
+func FuzzConditions(f *testing.F) {
+	for _, sql := range []string{
+		`SELECT * FROM "x); DROP TABLE t; --" o JOIN s."a""b" ON o."c; --" = s."a""b".d WHERE "Év" > 1 ORDER BY 1`,
+		"WITH c AS (SELECT * FROM t WHERE a = 1) SELECT * FROM c, (SELECT 1) s WHERE s.x = c.y AND z IN (SELECT w FROM u WHERE v = 2)",
+		`SELECT count(*) AS n FROM "select" GROUP BY "user" HAVING sum(between) > 0 ORDER BY n`,
+	} {
+		f.Add(sql)
+	}
+	f.Fuzz(func(t *testing.T, sql string) {
+		usages, _, err := sqlparse.Binder{}.Conditions(sql)
+		if err != nil {
+			return
+		}
+		for _, u := range usages {
+			if !name(u.Table, 2) {
+				t.Errorf("%q gave the table %q", sql, u.Table)
+			}
+			for _, column := range u.Columns {
+				if !name(column, 1) {
+					t.Errorf("%q gave the column %q", sql, column)
+				}
+			}
+		}
+	})
+}
+
+// name reports whether text parses as a column reference of 1 to most names.
+func name(text string, most int) bool {
+	tree, err := pg.Parse("SELECT "+text, pg.ParseDefault)
+	if err != nil || len(tree.GetStmts()) != 1 {
+		return false
+	}
+	targets := tree.GetStmts()[0].GetStmt().GetSelectStmt().GetTargetList()
+	if len(targets) != 1 || targets[0].GetResTarget().GetName() != "" {
+		return false
+	}
+	fields := targets[0].GetResTarget().GetVal().GetColumnRef().GetFields()
+	for _, field := range fields {
+		if field.GetString_() == nil {
+			return false
+		}
+	}
+	return len(fields) >= 1 && len(fields) <= most
+}

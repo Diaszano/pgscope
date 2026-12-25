@@ -4,16 +4,21 @@ import (
 	"context"
 
 	"github.com/Diaszano/pgscope/internal/domain/access"
+	"github.com/Diaszano/pgscope/internal/domain/indexing"
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
-// Binder reads bind parameters and hypothetical indexes with the parser. Every error is a *fault.Error.
+// Binder reads bind parameters, hypothetical indexes and the columns of conditions with the parser. Every error is a *fault.Error.
 type Binder interface {
 	Parameters(sql string) (params []plan.Parameter, like bool, err error) // only of a single statement
 	// Replace puts literals[i] in place of the i-th $n; an empty one keeps it. SQL_VALIDATION_FAILED if the statements change.
 	Replace(sql string, literals []string) (string, error)
 	// HypotheticalIndex builds "CREATE INDEX ON t USING m (cols)" and the facts of SELECT hypopg_create_index('<it>').
 	HypotheticalIndex(table string, columns []string, using string) (definition string, facts access.Facts, err error)
+	// Conditions returns the columns of each table used in WHERE, JOIN ... ON, HAVING and ORDER BY of a single
+	// SELECT, subqueries and CTEs included. system reports a statement that reads no table outside pg_ and aurora_.
+	// SQL_VALIDATION_FAILED when the text is not one SELECT.
+	Conditions(sql string) (usages []indexing.Usage, system bool, err error)
 }
 
 // genericPlanVersion is the first server_version_num whose EXPLAIN takes GENERIC_PLAN.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Diaszano/pgscope/internal/app"
 	"github.com/Diaszano/pgscope/internal/domain/access"
+	"github.com/Diaszano/pgscope/internal/domain/indexing"
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
@@ -94,6 +95,8 @@ func (textBinder) HypotheticalIndex(table string, columns []string, using string
 	}
 	return "CREATE INDEX ON " + table + " USING " + cmp.Or(using, "btree") + " (" + strings.Join(columns, ", ") + ")", f, nil
 }
+
+func (textBinder) Conditions(string) ([]indexing.Usage, bool, error) { return nil, true, nil }
 
 func bindExecutor(b textBinder) *app.Executor {
 	return app.NewExecutor(nil, app.ExecutorConfig{}, accept, acceptScript, pagePaginator{}, b)

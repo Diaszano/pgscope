@@ -15,10 +15,17 @@ func TestHypotheticalIndex(t *testing.T) {
 		using   string
 		want    string
 	}{
-		{"title_basics", []string{"LOWER(primary_title)"}, "", "CREATE INDEX ON title_basics USING btree (LOWER(primary_title))"},
+		{"title_basics", []string{"LOWER(primary_title)"}, "", "CREATE INDEX ON title_basics USING btree (lower(primary_title))"},
 		{"public.t", []string{"start_year DESC", "b"}, "btree", "CREATE INDEX ON public.t USING btree (start_year DESC, b)"},
 		{`"T"`, []string{"a"}, "hash", `CREATE INDEX ON "T" USING hash (a)`},
 		{"t", []string{`"x); DROP TABLE t; --"`}, "", `CREATE INDEX ON t USING btree ("x); DROP TABLE t; --")`}, // only a name
+		// Names are quoted only when they need it, the way the server would show them.
+		{
+			`"public"."orders"`,
+			[]string{`"customer_id"`, `"userId"`, `"select"`, `"UPPER"`, `"a b"`, `"user"`},
+			"",
+			`CREATE INDEX ON public.orders USING btree (customer_id, "userId", "select", "UPPER", "a b", "user")`,
+		},
 	} {
 		definition, facts, err := sqlparse.Binder{}.HypotheticalIndex(c.table, c.columns, c.using)
 		if err != nil || definition != c.want || !slices.Equal(facts.Statements, []string{"SelectStmt"}) {

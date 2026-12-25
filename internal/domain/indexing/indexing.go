@@ -21,3 +21,9 @@ type Table struct {
 	Columns  map[string]Column // by SQL name; a column missing here does not exist for the role
 	Existing []Existing
 }
+
+// Usage is the columns of a table that the conditions of a query use.
+type Usage struct {
+	Table   string   // SQL name as written in the query
+	Columns []string // SQL names used in its conditions, in order of first appearance
+}
