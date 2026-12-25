@@ -52,6 +52,7 @@ type confirmer struct {
 	now   func() time.Time
 	mu    sync.Mutex
 	spent map[string]time.Time // states already answered, until they expire
+	sweep time.Time            // when the expired states of spent are next removed
 }
 
 func newConfirmer(c Confirmation, now func() time.Time) *confirmer {
@@ -137,7 +138,11 @@ func (c *confirmer) spend(ctx context.Context, p *mcp.CallToolParamsRaw) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	maps.DeleteFunc(c.spent, func(_ string, e time.Time) bool { return !now.Before(e) })
+	// A sweep looks at every state, so it does not run on each call: a client can make many of them.
+	if !now.Before(c.sweep) {
+		c.sweep = now.Add(time.Minute)
+		maps.DeleteFunc(c.spent, func(_ string, e time.Time) bool { return !now.Before(e) })
+	}
 	key := string(state) // the bytes, not the text: base64 has more than one text for them
 	if _, ok := c.spent[key]; ok {
 		return false
