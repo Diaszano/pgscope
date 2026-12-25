@@ -72,7 +72,7 @@ func declined() error {
 
 // check returns nil when sql may run in database ("" is the default one). Otherwise it returns a question
 // for the user, or the public error of a call that must not run.
-func (c *confirmer) check(ctx context.Context, sql, database string) error {
+func (c *confirmer) check(ctx context.Context, sql, database, note string) error {
 	reasons := c.Destructive(sql)
 	if len(reasons) == 0 {
 		return nil
@@ -87,7 +87,7 @@ func (c *confirmer) check(ctx context.Context, sql, database string) error {
 		}
 		return &question{&mcp.CallToolResult{
 			InputRequests: mcp.InputRequestMap{confirmInput: &mcp.ElicitParams{
-				Mode: "form", Message: questionText(reasons, sql, database), RequestedSchema: confirmSchema,
+				Mode: "form", Message: questionText(reasons, sql, database, note), RequestedSchema: confirmSchema,
 			}},
 			RequestState: c.seal(ctx, req.Params),
 		}}
@@ -105,8 +105,8 @@ func canAsk(caps *mcp.ClientCapabilities) bool {
 }
 
 // questionText puts the reasons first, so nothing past the cut of a long statement is hidden. The database
-// name is quoted so a crafted one cannot add lines of its own to the question.
-func questionText(reasons []string, sql, database string) string {
+// name is quoted so a crafted one cannot add lines of its own to the question. A note follows the question.
+func questionText(reasons []string, sql, database, note string) string {
 	if r := []rune(sql); len(r) > maxSQLShown {
 		sql = fmt.Sprintf("%s\n... (%d more characters omitted)", string(r[:maxSQLShown]), len(r)-maxSQLShown)
 	}
@@ -114,7 +114,11 @@ func questionText(reasons []string, sql, database string) string {
 	if database != "" {
 		target = strconv.Quote(database)
 	}
-	return fmt.Sprintf("This statement cannot be undone (%s). Run it on %s?\n\n%s", strings.Join(reasons, ", "), target, sql)
+	question := fmt.Sprintf("This statement cannot be undone (%s). Run it on %s?", strings.Join(reasons, ", "), target)
+	if note != "" {
+		question += " " + note
+	}
+	return question + "\n\n" + sql
 }
 
 // seal returns the state of a question about p, valid for confirmTTL.

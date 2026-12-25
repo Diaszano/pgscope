@@ -20,7 +20,7 @@ type Executor interface {
 	Scripts(r app.ExecuteRequest) bool
 	NextPage(ctx context.Context, cursor string, pageSize *int, principal string) (app.Execution, error)
 	Explain(ctx context.Context, r app.ExplainRequest) ([]app.Outcome[app.Explanation], error)
-	Confirms(r app.ExplainRequest) bool
+	Confirms(r app.ExplainRequest) (confirm, sampled bool)
 }
 
 type executeInput struct {
@@ -126,7 +126,7 @@ func addExecuteTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 			Pagination: in.Pagination, PageSize: in.PageSize, Principal: principal(ctx),
 		}
 		if e.Scripts(r) { // the other paths refuse what cannot be undone
-			if err := c.check(ctx, in.SQL, first(databases)); err != nil {
+			if err := c.check(ctx, in.SQL, first(databases), ""); err != nil {
 				return nil, err
 			}
 		}

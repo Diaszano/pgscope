@@ -28,19 +28,25 @@ type ExplainRequest struct {
 
 // Explanation is the plan of a statement in one database.
 type Explanation struct {
-	Plan json.RawMessage // first item of EXPLAIN (FORMAT JSON)
-	Text string
+	Plan      json.RawMessage // first item of EXPLAIN (FORMAT JSON)
+	Text      string
+	Truncated bool // only after analyze: what did not fit was left out, {} and "" when nothing did
 }
 
 func explainArgument(message string) error { return fault.New("INVALID_ARGUMENT", message, false) }
 
 // Confirms reports whether Explain runs the statement for real: analyze in one database, unrestricted mode.
-func (e *Executor) Confirms(r ExplainRequest) bool {
+// sampled reports whether it runs with sampled values in place of its $n.
+func (e *Executor) Confirms(r ExplainRequest) (confirm, sampled bool) {
 	if !r.Analyze || len(r.Indexes) > 0 || e.cfg.Restricted || len(distinct(r.Databases)) > 1 {
-		return false
+		return false, false
 	}
 	facts, err := e.inspect(r.SQL)
-	return err == nil && len(facts.Statements) == 1 // Explain refuses any other text before it runs
+	if err != nil || len(facts.Statements) != 1 { // Explain refuses any other text before it runs
+		return false, false
+	}
+	params, _, err := e.binder.Parameters(r.SQL)
+	return true, err != nil || len(params) > 0 // when in doubt, the question says so
 }
 
 // Explain checks the statement and the indexes once for the whole call, then explains it in each database. With
@@ -143,7 +149,7 @@ func (e *Executor) analyze(ctx context.Context, c *call, name, sql string, bytes
 	err = e.pools.withPool(ctx, c, name, func(p Pool) error {
 		run, err := p.Script(ctx, sql, Bounds{Bytes: bytes})
 		if err == nil {
-			x, err = explanation(run.Page, bytes)
+			x = analyzed(run.Page, bytes)
 		}
 		return err
 	})
@@ -181,21 +187,42 @@ func explanation(p Page, bytes int) (Explanation, error) {
 	if len(p.Rows) == 0 && p.Limit != "" {
 		return Explanation{}, ErrResultTooLarge()
 	}
+	first, err := firstPlan(p)
+	if err != nil {
+		return Explanation{}, err
+	}
+	text, err := plan.Text(first)
+	if err != nil {
+		return Explanation{}, err
+	}
+	if Cost(first)+Cost([]byte(text)) > bytes {
+		return Explanation{}, ErrResultTooLarge()
+	}
+	return Explanation{Plan: first, Text: text}, nil
+}
+
+// analyzed is explanation after the statement ran, and maybe committed: an error would make the client run it
+// again, so what does not fit is left out and marked instead.
+func analyzed(p Page, bytes int) Explanation {
+	if x, err := explanation(p, bytes); err == nil {
+		return x
+	}
+	x := Explanation{Plan: json.RawMessage(`{}`), Truncated: true}
+	if first, err := firstPlan(p); err == nil && Cost(first) <= bytes {
+		x.Plan = first
+	}
+	return x
+}
+
+func firstPlan(p Page) (json.RawMessage, error) {
 	if len(p.Rows) != 1 {
-		return Explanation{}, errNoPlan
+		return nil, errNoPlan
 	}
 	var row struct {
 		Plans []json.RawMessage `json:"QUERY PLAN"`
 	}
 	if err := json.Unmarshal(p.Rows[0], &row); err != nil || len(row.Plans) == 0 {
-		return Explanation{}, errNoPlan
+		return nil, errNoPlan
 	}
-	text, err := plan.Text(row.Plans[0])
-	if err != nil {
-		return Explanation{}, err
-	}
-	if Cost(row.Plans[0])+Cost([]byte(text)) > bytes {
-		return Explanation{}, ErrResultTooLarge()
-	}
-	return Explanation{Plan: row.Plans[0], Text: text}, nil
+	return row.Plans[0], nil
 }

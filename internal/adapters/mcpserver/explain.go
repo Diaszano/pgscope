@@ -29,7 +29,33 @@ type explainData struct {
 	Text string          `json:"text"`
 }
 
-func toExplanation(x app.Explanation) explainData { return explainData(x) }
+const (
+	maxIndexes    = 100
+	maxIndexBytes = 64 << 10 // of all the names, columns and methods together
+	sampledNote   = "Each $n parameter is replaced by a sampled value before it runs."
+)
+
+func toExplanation(x app.Explanation) (explainData, bool) {
+	return explainData{x.Plan, x.Text}, x.Truncated
+}
+
+// checkIndexes bounds the parsing and the queries the indexes of one call cost.
+func checkIndexes(indexes []hypotheticalIndex) error {
+	if len(indexes) > maxIndexes {
+		return fault.New(codeInvalidArgument, "hypothetical_indexes must have at most 100 indexes.", false)
+	}
+	size := 0
+	for _, x := range indexes {
+		size += len(x.Table) + len(x.Using)
+		for _, column := range x.Columns {
+			size += len(column)
+		}
+	}
+	if size > maxIndexBytes {
+		return fault.New(codeInvalidArgument, "hypothetical_indexes must have at most 64 KiB of text.", false)
+	}
+	return nil
+}
 
 func addExplainTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 	tool := &mcp.Tool{
@@ -48,17 +74,24 @@ func addExplainTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 		if len(in.SQL) > maxSQLBytes {
 			return nil, fault.New(codeInvalidArgument, "sql must have at most 1 MiB.", false)
 		}
+		if err := checkIndexes(in.Indexes); err != nil {
+			return nil, err
+		}
 		r := app.ExplainRequest{SQL: in.SQL, Databases: databases, Analyze: in.Analyze}
 		for _, x := range in.Indexes {
 			r.Indexes = append(r.Indexes, app.HypotheticalIndex(x))
 		}
-		if e.Confirms(r) {
-			if err := c.check(ctx, in.SQL, first(databases)); err != nil {
+		if confirm, sampled := e.Confirms(r); confirm {
+			note := ""
+			if sampled { // the values are chosen in the session, after the question: the user learns only that they are
+				note = sampledNote
+			}
+			if err := c.check(ctx, in.SQL, first(databases), note); err != nil {
 				return nil, err
 			}
 		}
 		return e.Explain(ctx, r)
-	}, whole(toExplanation), must(jsonschema.For[explainData](&jsonschema.ForOptions{TypeSchemas: rawRows})))
+	}, toExplanation, must(jsonschema.For[explainData](&jsonschema.ForOptions{TypeSchemas: rawRows})))
 }
 
 // first is the database a statement that runs for real runs in, however often it is named; "" is the default one.

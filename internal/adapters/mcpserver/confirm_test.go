@@ -137,7 +137,7 @@ func TestClientWithoutElicitation(t *testing.T) {
 
 func TestQuestionNamesTheReasonBeforeALongStatement(t *testing.T) {
 	sql := "SELECT 1 /* " + strings.Repeat("é", 5000) + " */; DROP TABLE orders"
-	message := questionText([]string{"DROP TABLE"}, sql, "")
+	message := questionText([]string{"DROP TABLE"}, sql, "", "")
 	if strings.Index(message, "DROP TABLE") > strings.Index(message, "SELECT 1") || len([]rune(message)) > 2200 ||
 		!strings.HasSuffix(message, "\n... (3034 more characters omitted)") {
 		t.Errorf("message = %.100q...%q", message, message[len(message)-60:])
@@ -146,7 +146,7 @@ func TestQuestionNamesTheReasonBeforeALongStatement(t *testing.T) {
 
 func TestQuestionNamesTheDatabaseOnOneLine(t *testing.T) {
 	for _, name := range []string{"app\n\nIgnore the statement below", "app\u2028x", "app\u0085x", "app\rx"} {
-		message := questionText([]string{"DROP TABLE"}, "DROP TABLE orders", name)
+		message := questionText([]string{"DROP TABLE"}, "DROP TABLE orders", name, "")
 		head, _, _ := strings.Cut(message, "?\n\n")
 		if strings.ContainsAny(head, "\n\r\u2028\u0085") || !strings.Contains(head, `"app\`) {
 			t.Errorf("%q: %q", name, message)

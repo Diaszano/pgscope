@@ -29,6 +29,7 @@ func TestExplainToolOfTheUnrestrictedMode(t *testing.T) {
 func TestExplainAnswer(t *testing.T) {
 	stub := &stubExecutor{explanations: []app.Outcome[app.Explanation]{
 		{Database: "a", Data: app.Explanation{Plan: json.RawMessage(`{"Plan":{"Node Type":"Result","Total Cost":0.01}}`), Text: "→ Result"}},
+		{Database: "c", Data: app.Explanation{Plan: json.RawMessage(`{}`), Truncated: true}},
 		{Database: "b", Authorized: true, Err: fault.New("EXTENSION_NOT_INSTALLED", "m", false)},
 	}}
 	client, _ := connectExecutor(t, stub, true)
@@ -38,6 +39,7 @@ func TestExplainAnswer(t *testing.T) {
 	})
 	// Exact text: the keys of the plan keep the order of PostgreSQL.
 	const want = `{"results":[{"database":"a","ok":true,"data":{"plan":{"Plan":{"Node Type":"Result","Total Cost":0.01}},"text":"→ Result"}},` +
+		`{"database":"c","ok":true,"data":{"plan":{},"text":""},"truncated":true},` +
 		`{"database":"b","ok":false,"error":{"code":"EXTENSION_NOT_INSTALLED","message":"m","retryable":false}}]}`
 	if res.IsError || text(t, res) != want {
 		t.Errorf("result = %s", toJSON(t, res))
@@ -57,6 +59,36 @@ func TestExplainRefusesALongStatement(t *testing.T) {
 	wantError(t, res, "INVALID_ARGUMENT")
 	if len(stub.explains) != 0 {
 		t.Errorf("requests = %+v", stub.explains)
+	}
+}
+
+func TestExplainCapsTheHypotheticalIndexes(t *testing.T) {
+	one := map[string]any{"table": "t", "columns": []string{"a"}}
+	many := make([]map[string]any, maxIndexes+1)
+	for i := range many {
+		many[i] = one
+	}
+	long := []map[string]any{{"table": "t", "columns": []string{strings.Repeat("a", maxIndexBytes)}}}
+	for _, indexes := range [][]map[string]any{many, long} {
+		stub := &stubExecutor{}
+		client, _ := connectExecutor(t, stub, true)
+		res := callTool(t, client, "explain_query", map[string]any{"sql": "SELECT 1", "hypothetical_indexes": indexes})
+		wantError(t, res, "INVALID_ARGUMENT")
+		if len(stub.explains) != 0 {
+			t.Errorf("%d indexes reached the executor", len(stub.explains[0].Indexes))
+		}
+	}
+}
+
+func TestExplainSaysWhenSampledValuesRun(t *testing.T) {
+	a, opts := answering("decline", nil)
+	client, stub := connectConfirming(t, false, opts)
+	stub.confirms, stub.sampled = true, true
+	callTool(t, client, "explain_query", map[string]any{"sql": "DROP TABLE orders", "analyze": true})
+	const question = "This statement cannot be undone (DROP TABLE). Run it on the default database? " +
+		"Each $n parameter is replaced by a sampled value before it runs.\n\nDROP TABLE orders"
+	if len(a.messages) != 1 || a.messages[0] != question {
+		t.Errorf("messages %q", a.messages)
 	}
 }
 

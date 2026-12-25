@@ -56,9 +56,13 @@ func (p explainPool) WithSession(ctx context.Context, o app.SessionOptions, fn f
 	return fn(ctx, explainSession{d: p.d})
 }
 
-func (p explainPool) Script(_ context.Context, sql string, _ app.Bounds) (app.Execution, error) {
+func (p explainPool) Script(_ context.Context, sql string, b app.Bounds) (app.Execution, error) {
 	p.d.record(func() { p.d.explained = append(p.d.explained, "script:"+sql) })
-	return app.Execution{Page: app.Page{Columns: []string{"QUERY PLAN"}, Rows: []json.RawMessage{p.d.planRow()}}, Command: "EXPLAIN"}, nil
+	x := app.Execution{Page: app.Page{Columns: []string{"QUERY PLAN"}, Rows: []json.RawMessage{p.d.planRow()}}, Command: "EXPLAIN"}
+	if app.Cost(p.d.planRow()) > b.Bytes { // as the pool does: the statement ran, the row is dropped
+		x.Rows, x.Limit = nil, "max_result_bytes"
+	}
+	return x, nil
 }
 
 func (d *explainDatabase) record(fn func()) {
@@ -285,15 +289,15 @@ func TestExplainRefusesBeforeAnyDatabase(t *testing.T) {
 	}
 }
 
+// longPlan costs about 4400 bytes, its row about 4550, and the plan with its text about 8500.
+var longPlan = `{"Plan":{"Node Type":"Seq Scan","Relation Name":"` + longName + `","Startup Cost":0.00,"Total Cost":35.50,"Plan Rows":2550,"Plan Width":4}}`
+
+var longName = strings.Repeat("t", 2000)
+
 func TestExplainTooLarge(t *testing.T) {
-	d := &explainDatabase{row: `{"QUERY PLAN":[{"Plan":{"Node Type":"Seq Scan","Relation Name":"` + strings.Repeat("t", 2000) +
-		`","Startup Cost":0.00,"Total Cost":35.50,"Plan Rows":2550,"Plan Width":4}}]}`}
-	// Read refuses the row in a share of 4000 bytes; the plan and its text, about 8500 bytes, do not fit in 6000.
-	for _, c := range []struct {
-		share   int
-		analyze bool
-	}{{4000, false}, {6000, false}, {6000, true}} {
-		got, err := newExplainer(t, d, false, 1024+c.share).Explain(t.Context(), app.ExplainRequest{SQL: "SELECT 1", Analyze: c.analyze})
+	d := &explainDatabase{row: `{"QUERY PLAN":[` + longPlan + `]}`}
+	for _, share := range []int{4000, 6000} { // Read refuses the row in the first; the plan and its text do not fit in the second
+		got, err := newExplainer(t, d, false, 1024+share).Explain(t.Context(), app.ExplainRequest{SQL: "SELECT 1"})
 		if err != nil || len(got) != 1 {
 			t.Fatalf("%v, %v", got, err)
 		}
@@ -301,22 +305,46 @@ func TestExplainTooLarge(t *testing.T) {
 	}
 }
 
+// After EXPLAIN ANALYZE ran, and maybe committed, an error would make the client run the statement again.
+func TestExplainAnalyzeAnswersWhatFits(t *testing.T) {
+	d := &explainDatabase{row: `{"QUERY PLAN":[` + longPlan + `]}`}
+	for _, c := range []struct {
+		share int
+		plan  string
+	}{{6000, longPlan}, {3000, "{}"}} {
+		got, err := newExplainer(t, d, false, 1024+c.share).Explain(t.Context(), app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%v, %v", got, err)
+		}
+		if x := got[0]; x.Err != nil || !x.Data.Truncated || x.Data.Text != "" || string(x.Data.Plan) != c.plan {
+			t.Errorf("share %d: %v, truncated %v, text %q, plan %.80s", c.share, x.Err, x.Data.Truncated, x.Data.Text, x.Data.Plan)
+		}
+	}
+	d.row = `{"QUERY PLAN":[{"no plan":1}]}`
+	if got, err := newExplainer(t, d, false, 100_000).Explain(t.Context(), app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true}); err != nil ||
+		got[0].Err != nil || !got[0].Data.Truncated || string(got[0].Data.Plan) != `{"no plan":1}` {
+		t.Errorf("malformed plan: %+v, %v", got, err)
+	}
+}
+
 func TestConfirms(t *testing.T) {
 	for _, c := range []struct {
-		restricted bool
-		r          app.ExplainRequest
-		want       bool
+		restricted    bool
+		r             app.ExplainRequest
+		want, sampled bool
 	}{
-		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true}, true},
-		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Databases: []string{"main", "main"}}, true},
-		{false, app.ExplainRequest{SQL: "DELETE FROM t"}, false},
-		{true, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true}, false},
-		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Databases: []string{"main", "other"}}, false},
-		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Indexes: onA}, false},
-		{false, app.ExplainRequest{SQL: "SELECT 1; DELETE FROM t", Analyze: true}, false},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true}, true, false},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t WHERE id = $1", Analyze: true}, true, true},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Databases: []string{"main", "main"}}, true, false},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t"}, false, false},
+		{true, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true}, false, false},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Databases: []string{"main", "other"}}, false, false},
+		{false, app.ExplainRequest{SQL: "DELETE FROM t", Analyze: true, Indexes: onA}, false, false},
+		{false, app.ExplainRequest{SQL: "SELECT 1; DELETE FROM t", Analyze: true}, false, false},
 	} {
-		if got := newExplainer(t, &explainDatabase{}, c.restricted, 100_000).Confirms(c.r); got != c.want {
-			t.Errorf("restricted %v, %+v: %v", c.restricted, c.r, got)
+		got, sampled := newExplainer(t, &explainDatabase{}, c.restricted, 100_000).Confirms(c.r)
+		if got != c.want || sampled != c.sampled {
+			t.Errorf("restricted %v, %+v: %v, %v", c.restricted, c.r, got, sampled)
 		}
 	}
 }
