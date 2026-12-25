@@ -297,12 +297,10 @@ func TestExecutorErrorsAreFixedTexts(t *testing.T) {
 	s := startPostgres(t)
 	dbname := newDatabase(t, s, "")
 	e := newExecutor(t, s, dbname)
-	for sql, message := range map[string]string{
-		"SELECT s3cret FROM s3cret": "The database rejected the statement (SQLSTATE 42P01).",
-		"SELECT $1":                 "The database rejected the statement (SQLSTATE 08P01).",
-	} {
+	for sql, state := range map[string]string{"SELECT s3cret FROM s3cret": "42P01", "SELECT $1": "08P01"} {
 		_, err := executeOne(t.Context(), e, sql)
-		want := fault.New("SQL_ERROR", message, false)
+		want := fault.New("SQL_ERROR", "The database rejected the statement (SQLSTATE "+state+").", false)
+		want.SQLState = state
 		if !reflect.DeepEqual(err, error(want)) || errors.Unwrap(err) != nil || fmt.Sprintf("%+v", err) != want.Error() {
 			t.Errorf("%s: got %#v", sql, err)
 		}

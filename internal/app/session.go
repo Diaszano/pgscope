@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Diaszano/pgscope/internal/domain/access"
+	"github.com/Diaszano/pgscope/internal/domain/indexing"
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
 
@@ -59,6 +60,23 @@ type Session interface {
 	// WithIndexes creates hypothetical indexes, runs fn, and removes them whatever happens. EXTENSION_NOT_INSTALLED
 	// without hypopg.
 	WithIndexes(ctx context.Context, definitions []string, fn func(context.Context) error) error
+}
+
+// Statement is one statement of a workload.
+type Statement struct {
+	SQL    string
+	Weight float64 // calls * mean time; 1 for the client's queries
+}
+
+// IndexReader reads what the index analysis needs of a database.
+type IndexReader interface {
+	// Statements reads pg_stat_statements of the current database, as _get_query_stats_direct.
+	Statements(ctx context.Context, s Session) ([]Statement, error)
+	// Analyzed reports whether any user table was ever analyzed, by hand or by autovacuum.
+	Analyzed(ctx context.Context, s Session) (bool, error)
+	// Table reads what the search needs of a table; nil when the name is not a table, partitioned table or
+	// materialized view the role can see.
+	Table(ctx context.Context, s Session, table string, columns []string) (*indexing.Table, error)
 }
 
 // SessionOptions configures one session.

@@ -64,17 +64,27 @@ func extensionSchema(ctx context.Context, s app.Session, name string) (string, e
 	return pgx.Identifier{schema}.Sanitize(), err
 }
 
-func (Workload) TopQueries(ctx context.Context, s app.Session, sortBy string, limit int, b app.Bounds) (app.Page, error) {
+// statementsSchema returns the quoted schema of pg_stat_statements, or EXTENSION_NOT_INSTALLED when it is missing
+// or its library is not preloaded.
+func statementsSchema(ctx context.Context, s app.Session) (string, error) {
 	schema, err := extensionSchema(ctx, s, "pg_stat_statements")
 	if err != nil {
-		return app.Page{}, err
+		return "", err
 	}
 	loaded, err := s.Query(ctx, preloadedSQL)
 	if err != nil {
-		return app.Page{}, err
+		return "", err
 	}
 	if len(loaded.Rows) == 0 {
-		return app.Page{}, app.ErrExtensionNotInstalled("pg_stat_statements")
+		return "", app.ErrExtensionNotInstalled("pg_stat_statements")
+	}
+	return schema, nil
+}
+
+func (Workload) TopQueries(ctx context.Context, s app.Session, sortBy string, limit int, b app.Bounds) (app.Page, error) {
+	schema, err := statementsSchema(ctx, s)
+	if err != nil {
+		return app.Page{}, err
 	}
 	if sortBy == "resources" {
 		return s.Select(ctx, fmt.Sprintf(resourcesSQL, schema), nil, b)
