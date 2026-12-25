@@ -177,7 +177,7 @@ func newPageExecutor(t *testing.T, d *pageDatabase, c app.ExecutorConfig) *app.E
 		c.Pagination = paginationConfig
 	}
 	c.MaxConcurrency = 4
-	return app.NewExecutor(pools, c, accept, acceptScript, pagePaginator{})
+	return app.NewExecutor(pools, c, accept, acceptScript, pagePaginator{}, nil)
 }
 
 func firstPage(t *testing.T, e *app.Executor, r app.ExecuteRequest) app.Execution {
@@ -457,14 +457,14 @@ func TestPaginationRefusesBeforeOpeningAPool(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// Without pools: opening one would panic.
-			e := app.NewExecutor(nil, app.ExecutorConfig{Budget: budget, Pagination: c.config}, c.inspect, acceptScript, pagePaginator{})
+			e := app.NewExecutor(nil, app.ExecutorConfig{Budget: budget, Pagination: c.config}, c.inspect, acceptScript, pagePaginator{}, nil)
 			got, err := e.Execute(t.Context(), c.request)
 			if want := fault.New(c.code, c.message, false); !reflect.DeepEqual(err, want) || got != nil {
 				t.Errorf("got %+v, %v", got, err)
 			}
 		})
 	}
-	e := app.NewExecutor(nil, app.ExecutorConfig{Pagination: disabled}, accept, acceptScript, pagePaginator{})
+	e := app.NewExecutor(nil, app.ExecutorConfig{Pagination: disabled}, accept, acceptScript, pagePaginator{}, nil)
 	_, err := e.NextPage(t.Context(), "x", nil, "")
 	wantCode(t, err, "INVALID_QUERY_OPTIONS")
 }

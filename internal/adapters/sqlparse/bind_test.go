@@ -283,6 +283,13 @@ func TestParametersRefuse(t *testing.T) {
 	}
 }
 
+func TestReplaceKeepsTheParametersWithoutLiteral(t *testing.T) {
+	out, err := sqlparse.Binder{}.Replace("select * from o where a = $1 and d > now() - interval $2 limit $3", []string{"", "'2 days'", ""})
+	if want := "select * from o where a = $1 and d > now() - interval '2 days' limit $3"; err != nil || out != want {
+		t.Errorf("Replace = %q, %v", out, err)
+	}
+}
+
 func TestReplaceRefusesAChangedStatement(t *testing.T) {
 	changed := "The SQL statement changed when its parameters were replaced."
 	for _, c := range []struct {
