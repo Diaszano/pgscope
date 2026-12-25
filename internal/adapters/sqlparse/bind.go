@@ -85,18 +85,69 @@ func (Binder) Replace(sql string, literals []string) (string, error) {
 	if len(params) != len(literals) {
 		return "", changed()
 	}
-	out := sql
-	for i := len(params) - 1; i >= 0; i-- {
-		out = out[:params[i].GetStart()] + literals[i] + out[params[i].GetEnd():]
+	size := len(sql)
+	for i, p := range params {
+		size += len(literals[i]) - int(p.GetEnd()-p.GetStart())
 	}
-	after, err := statementKinds(out)
+	if size > maxReplaced {
+		return "", unparsed()
+	}
+	var out strings.Builder
+	out.Grow(size)
+	spans := make([][2]int, len(params)) // where each literal lands in out
+	previous := 0
+	for i, p := range params {
+		out.WriteString(sql[previous:p.GetStart()])
+		spans[i] = [2]int{out.Len(), out.Len() + len(literals[i])}
+		out.WriteString(literals[i])
+		previous = int(p.GetEnd())
+	}
+	out.WriteString(sql[previous:])
+	after, err := statementKinds(out.String())
 	if err != nil {
 		return "", err
 	}
-	if !slices.Equal(before, after) {
+	if !slices.Equal(before, after) || !constants(out.String(), spans) {
 		return "", changed()
 	}
-	return out, nil
+	return out.String(), nil
+}
+
+const maxReplaced = 4 << 20
+
+// constantShapes are the token sequences a literal may scan as: a string, a number, true, or a negative number in
+// parentheses. Anything else, such as U&'...' or a string joined to the text before it, means another meaning.
+var constantShapes = [][]pg.Token{
+	{pg.Token_SCONST},
+	{pg.Token_ICONST},
+	{pg.Token_FCONST},
+	{pg.Token_TRUE_P},
+	{pg.Token_ASCII_40, pg.Token_ASCII_45, pg.Token_ICONST, pg.Token_ASCII_41},
+	{pg.Token_ASCII_40, pg.Token_ASCII_45, pg.Token_FCONST, pg.Token_ASCII_41},
+}
+
+// constants reports whether each span of sql scans as exactly one constant, beginning and ending at its edges.
+func constants(sql string, spans [][2]int) bool {
+	tokens, err := pg.Scan(sql)
+	if err != nil {
+		return false
+	}
+	all, next := tokens.GetTokens(), 0
+	for _, span := range spans {
+		for next < len(all) && int(all[next].GetEnd()) <= span[0] {
+			next++
+		}
+		var shape []pg.Token
+		first := next
+		for ; next < len(all) && int(all[next].GetStart()) < span[1]; next++ {
+			shape = append(shape, all[next].GetToken())
+		}
+		if next == first || int(all[first].GetStart()) != span[0] || int(all[next-1].GetEnd()) != span[1] ||
+			!slices.ContainsFunc(constantShapes, func(s []pg.Token) bool { return slices.Equal(s, shape) }) {
+			return false
+		}
+	}
+	return true
 }
 
 func parse(sql string) (*pg.ParseResult, error) {

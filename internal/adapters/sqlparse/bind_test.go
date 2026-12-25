@@ -2,9 +2,11 @@ package sqlparse_test
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
 	"github.com/Diaszano/pgscope/internal/app"
@@ -99,6 +101,27 @@ func TestParametersBecomeValidValues(t *testing.T) {
 		if got := bind(t, c.sql, "int4", always(c.stats)); got != c.want {
 			t.Errorf("%s\n got %s\nwant %s", c.sql, got, c.want)
 		}
+	}
+}
+
+func TestReplaceIsLinear(t *testing.T) {
+	sql := "select 1 where " + strings.Repeat("x = $1 and ", 20000) + "true"
+	literals := slices.Repeat([]string{"(-12345)"}, 20000)
+	start := time.Now()
+	out, err := sqlparse.Binder{}.Replace(sql, literals)
+	if err != nil || !strings.HasPrefix(out, "select 1 where x = (-12345) and") {
+		t.Fatalf("Replace: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("20000 parameters took %v", elapsed)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _ = sqlparse.Binder{}.Replace(sql, literals)
+	runtime.ReadMemStats(&after)
+	// The parser's own trees take some; a copy of the text per parameter would take gigabytes.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 200<<20 {
+		t.Errorf("Replace allocated %d MiB", allocated>>20)
 	}
 }
 
@@ -279,6 +302,12 @@ func TestReplaceRefusesAChangedStatement(t *testing.T) {
 		{"select * from o where name = $1", nil, changed},
 		{"select * from o where name = $1", []string{"1", "2"}, changed},
 		{"selec $1", []string{"1"}, "The SQL statement could not be parsed."},
+		{"SELECT U&$1", []string{"'\\0041'"}, changed},
+		{"SELECT U&$1", []string{"'x'"}, changed},
+		{"select * from o where a = $1", []string{"1 + 1"}, changed},
+		{"select * from o where a = $1", []string{"-1"}, changed},
+		{"select * from o where a = $1 and b = $2", []string{"'x' and c = 'y'", "1"}, changed},
+		{"select $1", []string{"'" + strings.Repeat("x", 4<<20) + "'"}, "The SQL statement could not be parsed."},
 	} {
 		_, err := sqlparse.Binder{}.Replace(c.sql, c.literals)
 		wantCode(t, err, "SQL_VALIDATION_FAILED", c.message)

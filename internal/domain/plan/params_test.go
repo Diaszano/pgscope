@@ -1,7 +1,9 @@
 package plan_test
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Diaszano/pgscope/internal/domain/plan"
 )
@@ -135,5 +137,20 @@ func TestLiteralFromTheText(t *testing.T) {
 		if got := plan.Literal(plan.Parameter{}, c.serverType, nil, c.before, c.after); got != c.want {
 			t.Errorf("Literal(%q, %q) = %s, want %s", c.before, c.after, got, c.want)
 		}
+	}
+}
+
+func TestGuessReadsOnlyTheTextNearTheParameter(t *testing.T) {
+	sql := strings.Repeat("x = $1 and ", 20000)
+	start := time.Now()
+	for i := len(sql) - 2000; i < len(sql); i++ { // each before is about 220 KB long
+		plan.Literal(plan.Parameter{}, "", nil, sql[:i], sql[i:])
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("2000 guesses took %v", elapsed)
+	}
+	long := strings.Repeat("y", 10000)
+	if got := plan.Literal(plan.Parameter{}, "", nil, long+" where status_id = ", " and 7"+long); got != "46" {
+		t.Errorf("Literal = %s, want 46", got)
 	}
 }

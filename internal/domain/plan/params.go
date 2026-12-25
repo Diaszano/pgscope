@@ -230,6 +230,9 @@ var (
 
 // guess ports _guess_literal: a value from the text around the parameter. It only reads the text.
 func guess(before, after string) string {
+	// The patterns only look at the end of before and the start of after; reading more is quadratic in a long text.
+	const near = 256
+	before, after = before[max(0, len(before)-near):], after[:min(len(after), near)]
 	switch {
 	case likeBefore.MatchString(before):
 		return "'%'"
