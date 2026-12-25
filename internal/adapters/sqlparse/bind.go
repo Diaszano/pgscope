@@ -1,6 +1,7 @@
 package sqlparse
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -177,20 +178,33 @@ func statementKinds(sql string) ([]string, error) {
 	return kinds, nil
 }
 
-// each calls fn with every message right under m, and the field that holds it.
+// each calls fn with every message right under m, and the field that holds it, in the order the fields are
+// declared: protobuf-go ranges over them in an order that changes between builds.
 func each(m protoreflect.Message, fn func(protoreflect.FieldDescriptor, protoreflect.Message)) {
-	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		switch {
-		case field.Message() == nil:
-		case field.IsList():
-			for i := range value.List().Len() {
-				fn(field, value.List().Get(i).Message())
-			}
-		default:
-			fn(field, value.Message())
+	visit := func(field protoreflect.FieldDescriptor) {
+		if field.Message() == nil || !m.Has(field) {
+			return
 		}
-		return true
-	})
+		value := m.Get(field)
+		if !field.IsList() {
+			fn(field, value.Message())
+			return
+		}
+		for j := range value.List().Len() {
+			fn(field, value.List().Get(j).Message())
+		}
+	}
+	d := m.Descriptor()
+	if oneofs := d.Oneofs(); oneofs.Len() == 1 && oneofs.Get(0).Fields().Len() == d.Fields().Len() {
+		// pg.Node is one oneof of every node type: asking for the field that is set beats trying all of them.
+		if field := m.WhichOneof(oneofs.Get(0)); field != nil {
+			visit(field)
+		}
+		return
+	}
+	for i := range d.Fields().Len() {
+		visit(d.Fields().Get(i))
+	}
 }
 
 // cteReferences ports cte_references: it adds to refs each RangeVar that names a CTE in scope instead of a table.
@@ -244,7 +258,7 @@ func (c *collector) visit(m protoreflect.Message) {
 	switch n := m.Interface().(type) {
 	case *pg.SelectStmt:
 		if c.compare {
-			c.scopes = append(c.scopes, c.scope(n.GetFromClause()))
+			c.scopes = append(c.scopes, newScope(n.GetFromClause(), c.cte))
 			defer func() { c.scopes = c.scopes[:len(c.scopes)-1] }()
 		}
 	case *pg.A_Expr:
@@ -256,19 +270,45 @@ func (c *collector) visit(m protoreflect.Message) {
 	each(m, func(_ protoreflect.FieldDescriptor, child protoreflect.Message) { c.visit(child) })
 }
 
-// scope reads every RangeVar under the FROM clause, subqueries included, as the Python version did.
-func (c *collector) scope(from []*pg.Node) scope {
+// newScope reads the tables of a FROM clause, without the subqueries, which have their own scope. The alias of a
+// subquery, a function, a table function, a join or a CTE names no table, but still hides the same alias of an outer SELECT.
+func newScope(from []*pg.Node, cte map[*pg.RangeVar]bool) scope {
 	s := scope{aliases: map[string]string{}}
+	hide := func(alias string) {
+		if alias != "" {
+			s.aliases[alias] = ""
+		}
+	}
 	var walk func(protoreflect.Message)
 	walk = func(m protoreflect.Message) {
-		if r, ok := m.Interface().(*pg.RangeVar); ok && r.GetRelname() != "" && !c.cte[r] {
-			table := ident(r.GetSchemaname(), r.GetRelname())
-			s.tables = append(s.tables, table)
-			alias := r.GetAlias().GetAliasname()
-			if alias == "" {
-				alias = r.GetRelname()
+		switch n := m.Interface().(type) {
+		case *pg.RangeVar:
+			alias := cmp.Or(n.GetAlias().GetAliasname(), n.GetRelname())
+			if cte[n] {
+				hide(alias)
+			} else if n.GetRelname() != "" {
+				table := ident(n.GetSchemaname(), n.GetRelname())
+				s.tables = append(s.tables, table)
+				s.aliases[alias] = table
 			}
-			s.aliases[alias] = table
+			return
+		case *pg.RangeSubselect:
+			hide(n.GetAlias().GetAliasname())
+			return
+		case *pg.RangeFunction:
+			hide(n.GetAlias().GetAliasname())
+			return
+		case *pg.RangeTableFunc:
+			hide(n.GetAlias().GetAliasname())
+			return
+		case *pg.JsonTable:
+			hide(n.GetAlias().GetAliasname())
+			return
+		case *pg.JoinExpr:
+			hide(n.GetAlias().GetAliasname())
+			hide(n.GetJoinUsingAlias().GetAliasname())
+		case *pg.SelectStmt:
+			return
 		}
 		each(m, func(_ protoreflect.FieldDescriptor, child protoreflect.Message) { walk(child) })
 	}
@@ -315,14 +355,7 @@ func (c *collector) record(n *pg.A_Expr) {
 	if ref == nil {
 		return
 	}
-	var fields []string
-	for _, field := range ref.GetFields() {
-		if s := field.GetString_(); s != nil {
-			fields = append(fields, s.GetSval())
-		} else {
-			fields = append(fields, "*")
-		}
-	}
+	fields := refFields(ref)
 	items := []*pg.Node{value}
 	if list := value.GetList(); list != nil {
 		items = list.GetItems()
@@ -339,34 +372,70 @@ func (c *collector) record(n *pg.A_Expr) {
 		if bound == "between" {
 			bound = []string{"lower", "upper"}[min(i, 1)]
 		}
-		c.found[number] = plan.Parameter{Tables: c.tablesOf(fields), Column: ident(fields[len(fields)-1]), Comparison: bound}
+		c.found[number] = plan.Parameter{Tables: tablesOf(c.scopes, fields), Column: ident(fields[len(fields)-1]), Comparison: bound}
 	}
+}
+
+// refFields gives the names of a column reference, with "*" for a star.
+func refFields(ref *pg.ColumnRef) []string {
+	var fields []string
+	for _, field := range ref.GetFields() {
+		if s := field.GetString_(); s != nil {
+			fields = append(fields, s.GetSval())
+		} else {
+			fields = append(fields, "*")
+		}
+	}
+	return fields
 }
 
 // tablesOf ports _tables_of: the tables a column may belong to. A column without qualifier goes to every table in
 // scope; the statistics are read from the first one that has it.
-func (c *collector) tablesOf(fields []string) []string {
+func tablesOf(scopes []scope, fields []string) []string {
 	if len(fields) == 1 {
-		return c.scopes[len(c.scopes)-1].tables
+		return scopes[len(scopes)-1].tables
 	}
-	for _, s := range slices.Backward(c.scopes) {
+	for _, s := range slices.Backward(scopes) {
 		if table := ident(fields[0], fields[1]); len(fields) == 3 && slices.Contains(s.tables, table) {
 			return []string{table}
 		}
 		if table, ok := s.aliases[fields[len(fields)-2]]; ok {
+			if table == "" {
+				return nil
+			}
 			return []string{table}
 		}
 	}
 	return nil
 }
 
-// ident joins name parts into a SQL name, always quoted.
+// ident ports sql_name: it joins name parts into a SQL name, each quoted only when PostgreSQL needs it.
 func ident(parts ...string) string {
 	var quoted []string
 	for _, part := range parts {
-		if part != "" {
+		switch {
+		case part == "":
+		case plain(part):
+			quoted = append(quoted, part)
+		default:
 			quoted = append(quoted, `"`+strings.ReplaceAll(part, `"`, `""`)+`"`)
 		}
 	}
 	return strings.Join(quoted, ".")
+}
+
+// plain reports a lowercase name that is no keyword, or only one that can still name a table or a column.
+func plain(name string) bool {
+	for i, r := range name {
+		first := r >= 'a' && r <= 'z' || r == '_'
+		if !first && (i == 0 || (r < '0' || r > '9') && r != '$') {
+			return false
+		}
+	}
+	tokens, err := pg.Scan(name)
+	if err != nil || len(tokens.GetTokens()) != 1 {
+		return false
+	}
+	kind := tokens.GetTokens()[0].GetKeywordKind()
+	return kind == pg.KeywordKind_NO_KEYWORD || kind == pg.KeywordKind_UNRESERVED_KEYWORD
 }
