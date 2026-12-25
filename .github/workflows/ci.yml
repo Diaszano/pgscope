@@ -127,3 +127,57 @@ jobs:
         env:
           MULTIDB_PG_IMAGE: "postgres-hypopg:16"
         run: mise run test-compare
+
+  # Builds what a release ships, without publishing it: no login, no push. Not required by the "main" ruleset.
+  distribution:
+    name: Distribution (${{ matrix.target_os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target_os: darwin
+          - runner: ubuntu-latest
+            target_os: linux
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        if: matrix.target_os == 'darwin'
+        uses: Diaszano/workflows/actions/setup@v2
+        with:
+          tools: go
+          install: go mod download
+
+      - name: Set up QEMU
+        if: matrix.target_os == 'linux'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: matrix.target_os == 'linux'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the release binaries
+        env:
+          TARGET_OS: ${{ matrix.target_os }}
+        run: |
+          for arch in arm64 amd64; do
+            bash scripts/release/build_binary.sh "${TARGET_OS}" "${arch}" dist
+          done
+
+      - name: Build and run the image for both platforms
+        if: matrix.target_os == 'linux'
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/${arch}" --build-arg VERSION=0.0.0-dev --load -t "pgscope:ci-${arch}" .
+            got=$(docker run --rm --platform "linux/${arch}" "pgscope:ci-${arch}" --version)
+            if [[ "${got}" != "0.0.0-dev" ]]; then
+              echo "linux/${arch}: --version printed ${got}" >&2
+              exit 1
+            fi
+          done
