@@ -196,6 +196,24 @@ func (p *pool) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 
 type session struct{ conn *pgxpool.Conn }
 
+// Savepoint implements app.Session. When the rollback to the savepoint fails, its error wins: the transaction
+// cannot go on.
+func (s session) Savepoint(ctx context.Context, fn func() error) error {
+	if _, err := s.conn.Exec(ctx, "SAVEPOINT pgscope"); err != nil {
+		return publicError(ctx, err)
+	}
+	if err := fn(); err != nil {
+		if _, failed := s.conn.Exec(ctx, "ROLLBACK TO SAVEPOINT pgscope"); failed != nil {
+			return publicError(ctx, failed)
+		}
+		return err
+	}
+	if _, err := s.conn.Exec(ctx, "RELEASE SAVEPOINT pgscope"); err != nil {
+		return publicError(ctx, err)
+	}
+	return nil
+}
+
 // Query never uses Exec, which would accept several statements in one text.
 func (s session) Query(ctx context.Context, sql string, args ...any) (app.Result, error) {
 	rows, err := s.conn.Query(ctx, sql, args...)
