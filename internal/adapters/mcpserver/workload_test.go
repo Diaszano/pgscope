@@ -28,7 +28,7 @@ func (s *stubWorkload) TopQueries(_ context.Context, databases []string, sortBy 
 func connectWorkload(t *testing.T, w Workload) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, nil, w, true, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, nil, nil, w, true, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

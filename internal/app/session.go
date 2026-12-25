@@ -46,6 +46,8 @@ type Session interface {
 	// UniqueKey reports whether column is the only key of a valid unique B-tree index of an ordinary table, and
 	// NOT NULL: then ordering by it alone is total. An empty schema means the table that search_path finds.
 	UniqueKey(ctx context.Context, schema, table, column string) (bool, error)
+	// Savepoint runs fn after SAVEPOINT; an error of fn rolls back to it, so the transaction goes on.
+	Savepoint(ctx context.Context, fn func() error) error
 }
 
 // SessionOptions configures one session.

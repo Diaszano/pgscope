@@ -45,7 +45,7 @@ func (s *stubExecutor) NextPage(_ context.Context, cursor string, pageSize *int,
 func connectExecutor(t *testing.T, e Executor, readOnly bool) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, e, nil, readOnly, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, nil, e, nil, readOnly, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,7 +72,7 @@ func (s *stubCatalog) Details(_ context.Context, databases []string, schema, nam
 func connectCatalog(t *testing.T, c Catalog) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, nil, true, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, nil, nil, true, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +133,26 @@ func TestCatalogToolDefinitions(t *testing.T) {
 		"get_object_details": {"Get Object Details", "Show detailed information about a database object", map[string]any{
 			"database": database, "databases": databases, "schema_name": schemaName, "object_name": "Object name", "object_type": objectType,
 		}, []any{"schema_name", "object_name"}},
+		"analyze_db_health": {"Analyze Database Health", "Analyzes database health. Here are the available health checks:\n" +
+			"- index - checks for invalid, duplicate, and bloated indexes\n" +
+			"- connection - checks the number of connection and their utilization\n" +
+			"- vacuum - checks vacuum health for transaction id wraparound\n" +
+			"- sequence - checks sequences at risk of exceeding their maximum value\n" +
+			"- replication - checks replication health including lag and slots\n" +
+			"- buffer - checks for buffer cache hit rates for indexes and tables\n" +
+			"- constraint - checks for invalid constraints\n" +
+			"- locks - checks for sessions blocked by other sessions\n" +
+			"- transactions - checks for long-running transactions and for prepared transactions or slots holding back xmin\n" +
+			"- bloat - checks for tables with many dead tuples\n" +
+			"- database - checks database counters: deadlocks, temp files, rollbacks, checksum failures\n" +
+			"- checkpoint - checks how often checkpoints are forced by WAL volume\n" +
+			"- all - runs all checks\n" +
+			"You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.\n" +
+			"The structured result carries an overall status (ok, warning, critical or unavailable) and one typed finding per check " +
+			"(status, metrics, affected items).", map[string]any{
+			"database": database, "databases": databases, "health_type": "Optional. Valid values are: all, bloat, buffer, checkpoint, connection, " +
+				"constraint, database, index, locks, replication, sequence, transactions, vacuum.",
+		}, nil},
 		"execute_sql": {"Execute SQL (Read-Only)", "Execute a read-only SQL query", map[string]any{
 			"database": database, "databases": databases, "sql": "SQL to run", "max_rows": nil, "timeout_seconds": nil,
 			"page_size": nil, "pagination": nil,

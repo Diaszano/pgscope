@@ -48,7 +48,12 @@ func publicError(ctx context.Context, err error) error {
 	case slices.ContainsFunc([]string{"08", "28", "40", "53", "55", "57", "58"}, func(class string) bool { return strings.HasPrefix(failure.Code, class) }):
 		return app.ErrDatabaseUnavailable()
 	}
-	return errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", failure.Code))
+	return rejected(failure.Code)
+}
+
+// rejected is the public error of a statement the database refused with sqlstate.
+func rejected(sqlstate string) *fault.Error {
+	return errSQL(fmt.Sprintf("The database rejected the statement (SQLSTATE %s).", sqlstate))
 }
 
 // logFailure says why a connection failed without the text of the driver, which may carry secrets.
