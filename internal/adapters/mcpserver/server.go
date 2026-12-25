@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,8 +25,10 @@ const (
 )
 
 // New returns the MCP server with every tool and resource registered. readOnly describes execute_sql as
-// the restricted mode does.
-func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, readOnly bool, logger *slog.Logger) *mcp.Server {
+// the restricted mode does; confirm says when to ask the user before a statement runs.
+func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, readOnly bool, confirm Confirmation,
+	logger *slog.Logger,
+) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
 	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
 		SupportedProtocolVersions: []string{protocolVersion},
@@ -38,7 +41,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, executor Exe
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
 	addListDatabases(t, databases)
 	addCatalogTools(t, catalog)
-	addExecuteTool(t, executor, readOnly)
+	addExecuteTool(t, executor, readOnly, newConfirmer(confirm, time.Now))
 	addFetchPageTool(t, executor)
 	addResources(s, databases, catalog, logger)
 	return s
@@ -65,6 +68,7 @@ type toolSet struct {
 type (
 	handlerStartedKey struct{}
 	principalKey      struct{}
+	requestKey        struct{}
 )
 
 // principal returns who may read the next pages of a query: the user of the HTTP token, or empty.
@@ -90,7 +94,7 @@ func addResultTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.
 		if extra := req.GetExtra(); extra != nil && extra.TokenInfo != nil {
 			ctx = context.WithValue(ctx, principalKey{}, extra.TokenInfo.UserID)
 		}
-		return handler(ctx, in)
+		return handler(context.WithValue(ctx, requestKey{}, req), in)
 	})
 }
 
@@ -177,7 +181,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
 	clientMistake := slices.Contains([]string{
 		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
-		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED",
+		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable,
 	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug

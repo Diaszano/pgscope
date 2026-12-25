@@ -176,7 +176,8 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 			CursorTTL: cfg.Pagination.CursorTTL, MaxCursors: cfg.Pagination.MaxActiveCursors,
 		},
 	}, sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{})
-	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}), executor, restricted, logger)
+	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}, cfg.Query.MaxResultBytes), executor, restricted,
+		mcpserver.Confirmation{Destructive: sqlparse.Destructive, Required: cfg.Query.ConfirmDestructive == "required"}, logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)
 	}

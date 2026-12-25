@@ -8,14 +8,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Diaszano/pgscope/internal/app"
-	"github.com/Diaszano/pgscope/internal/domain/fault"
 )
 
 const fetchSize = 100
-
-func errResultTooLarge() *fault.Error {
-	return fault.New("RESULT_TOO_LARGE", "The query result exceeds the response size limit.", false)
-}
 
 // selection is what Select has kept so far.
 type selection struct {
@@ -123,7 +118,7 @@ func (sel *selection) keep(types *pgtype.Map, values [][]byte) (bool, error) {
 	sel.most = max(sel.most, cost)
 	if sel.used+cost > sel.bounds.Bytes {
 		if len(sel.page.Rows) == 0 {
-			return false, errResultTooLarge()
+			return false, app.ErrResultTooLarge()
 		}
 		sel.page.Limit = "max_result_bytes"
 		return false, nil

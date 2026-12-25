@@ -42,23 +42,23 @@ func addResources(s *mcp.Server, databases DatabaseLister, c Catalog, logger *sl
 		URITemplate: resourceScheme + "{database}/schemas", Name: "schemas", Title: "Schemas", MIMEType: resourceMIME,
 		Description: "Schemas of a database.",
 	}, readWith(logger, "resource_schemas", []string{"database"}, func(ctx context.Context, v []string) (any, []any, error) {
-		schemas, attrs, err := only(c.Schemas(ctx, v[:1]))
-		return toSchemas(schemas), attrs, err
+		schemas, attrs, err := entire(c.Schemas(ctx, v[:1], schemaCost))
+		return entries(schemas, toSchema), attrs, err
 	}))
 
 	s.AddResourceTemplate(&mcp.ResourceTemplate{
 		URITemplate: resourceScheme + "{database}/{schema}/{object_type}", Name: "objects", Title: "Schema Objects", MIMEType: resourceMIME,
 		Description: "Tables, views or sequences of a schema (object_type: table, view or sequence).",
 	}, readWith(logger, "resource_objects", []string{"database", "schema", "object_type"}, func(ctx context.Context, v []string) (any, []any, error) {
-		objects, attrs, err := only(c.Objects(ctx, v[:1], v[1], catalog.ObjectType(v[2])))
-		return toObjects(objects), attrs, err
+		objects, attrs, err := entire(c.Objects(ctx, v[:1], v[1], catalog.ObjectType(v[2]), objectCost))
+		return entries(objects, toObject), attrs, err
 	}))
 
 	s.AddResourceTemplate(&mcp.ResourceTemplate{
 		URITemplate: resourceScheme + "{database}/{schema}/{object_type}/{name}", Name: "object", Title: "Object Details", MIMEType: resourceMIME,
 		Description: "Columns, constraints and indexes of a table or view, or the definition of a sequence.",
 	}, readWith(logger, "resource_object_details", []string{"database", "schema", "object_type", "name"}, func(ctx context.Context, v []string) (any, []any, error) {
-		details, attrs, err := only(c.Details(ctx, v[:1], v[1], v[3], catalog.ObjectType(v[2])))
+		details, attrs, err := only(c.Details(ctx, v[:1], v[1], v[3], catalog.ObjectType(v[2]), detailsCost))
 		return toDetails(details), attrs, err
 	}))
 }
@@ -117,6 +117,15 @@ func only[T any](outcomes []app.Outcome[T], err error) (T, []any, error) {
 	return outcomes[0].Data, databaseAttrs(outcomes[0]), outcomes[0].Err
 }
 
+// entire is only for a list, which a resource cannot mark as cut: one that did not fit is RESULT_TOO_LARGE.
+func entire[T any](outcomes []app.Outcome[app.List[T]], err error) ([]T, []any, error) {
+	l, attrs, err := only(outcomes, err)
+	if err == nil && l.Truncated {
+		err = app.ErrResultTooLarge()
+	}
+	return l.Items, attrs, err
+}
+
 // complete suggests values for the arguments of the resource URIs. It is a convenience, so a failure
 // gives an empty list instead of an error while the user types.
 func complete(databases DatabaseLister, c Catalog, logger *slog.Logger) func(context.Context, *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
@@ -162,11 +171,11 @@ func candidates(ctx context.Context, databases DatabaseLister, c Catalog, argume
 	case argument == "object_type":
 		return entries(resourceTypes(), func(t catalog.ObjectType) string { return string(t) }), nil, nil
 	case argument == "schema" && database != "":
-		schemas, attrs, err := only(c.Schemas(ctx, []string{database}))
-		return entries(schemas, func(s catalog.Schema) string { return s.Name }), attrs, err
+		schemas, attrs, err := only(c.Schemas(ctx, []string{database}, schemaCost))
+		return entries(schemas.Items, func(s catalog.Schema) string { return s.Name }), attrs, err
 	case argument == "name" && database != "" && schema != "" && slices.Contains(resourceTypes(), objectType):
-		objects, attrs, err := only(c.Objects(ctx, []string{database}, schema, objectType))
-		return entries(objects, func(o catalog.Object) string { return o.Name }), attrs, err
+		objects, attrs, err := only(c.Objects(ctx, []string{database}, schema, objectType, objectCost))
+		return entries(objects.Items, func(o catalog.Object) string { return o.Name }), attrs, err
 	}
 	return nil, nil, nil
 }

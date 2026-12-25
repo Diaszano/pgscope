@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -9,11 +10,14 @@ import (
 	"github.com/Diaszano/pgscope/internal/domain/catalog"
 )
 
-// Catalog reads the catalog of several databases; no name means the default one.
+// Catalog reads the catalog of several databases; no name means the default one. Each database leaves
+// out what does not fit in its share of the response, measured with cost.
 type Catalog interface {
-	Schemas(ctx context.Context, databases []string) ([]app.Outcome[[]catalog.Schema], error)
-	Objects(ctx context.Context, databases []string, schema string, t catalog.ObjectType) ([]app.Outcome[[]catalog.Object], error)
-	Details(ctx context.Context, databases []string, schema, name string, t catalog.ObjectType) ([]app.Outcome[catalog.Details], error)
+	Schemas(ctx context.Context, databases []string, cost func(catalog.Schema) int) ([]app.Outcome[app.List[catalog.Schema]], error)
+	Objects(ctx context.Context, databases []string, schema string, t catalog.ObjectType,
+		cost func(catalog.Object) int) ([]app.Outcome[app.List[catalog.Object]], error)
+	Details(ctx context.Context, databases []string, schema, name string, t catalog.ObjectType,
+		cost func(catalog.Details) int) ([]app.Outcome[catalog.Details], error)
 }
 
 type listSchemasInput struct{ target }
@@ -98,13 +102,32 @@ func entries[A, T any](items []A, convert func(A) T) []T {
 	return out
 }
 
-func toSchemas(schemas []catalog.Schema) []schemaEntry {
-	return entries(schemas, func(s catalog.Schema) schemaEntry { return schemaEntry(s) })
+func toSchema(s catalog.Schema) schemaEntry { return schemaEntry(s) }
+
+func toObject(o catalog.Object) objectEntry { return objectEntry(o) }
+
+// toSchemas and toObjects also report whether the list was cut.
+func toSchemas(l app.List[catalog.Schema]) ([]schemaEntry, bool) {
+	return entries(l.Items, toSchema), l.Truncated
 }
 
-func toObjects(objects []catalog.Object) []objectEntry {
-	return entries(objects, func(o catalog.Object) objectEntry { return objectEntry(o) })
+func toObjects(l app.List[catalog.Object]) ([]objectEntry, bool) {
+	return entries(l.Items, toObject), l.Truncated
 }
+
+// costOf measures an item in its wire form.
+func costOf[A, T any](convert func(A) T) func(A) int {
+	return func(a A) int {
+		raw, _ := json.Marshal(convert(a)) // these types always marshal
+		return app.Cost(raw)
+	}
+}
+
+var (
+	schemaCost  = costOf(toSchema)
+	objectCost  = costOf(toObject)
+	detailsCost = costOf(toDetails)
+)
 
 func toDetails(d catalog.Details) detailsEntry {
 	switch {
@@ -133,19 +156,19 @@ func addCatalogTools(t toolSet, c Catalog) {
 		Name:        "list_schemas",
 		Description: "List all schemas in the database",
 		Annotations: &mcp.ToolAnnotations{Title: "List Schemas", ReadOnlyHint: true},
-	}, func(ctx context.Context, in listSchemasInput) ([]app.Outcome[[]catalog.Schema], error) {
+	}, func(ctx context.Context, in listSchemasInput) ([]app.Outcome[app.List[catalog.Schema]], error) {
 		databases, err := in.names()
 		if err != nil {
 			return nil, err
 		}
-		return c.Schemas(ctx, databases)
+		return c.Schemas(ctx, databases, schemaCost)
 	}, toSchemas)
 
 	addDatabaseTool(t, &mcp.Tool{
 		Name:        "list_objects",
 		Description: "List objects in a schema",
 		Annotations: &mcp.ToolAnnotations{Title: "List Objects", ReadOnlyHint: true},
-	}, func(ctx context.Context, in listObjectsInput) ([]app.Outcome[[]catalog.Object], error) {
+	}, func(ctx context.Context, in listObjectsInput) ([]app.Outcome[app.List[catalog.Object]], error) {
 		databases, err := in.names()
 		if err != nil {
 			return nil, err
@@ -154,7 +177,7 @@ func addCatalogTools(t toolSet, c Catalog) {
 		if err != nil {
 			return nil, err
 		}
-		return c.Objects(ctx, databases, in.SchemaName, objectType)
+		return c.Objects(ctx, databases, in.SchemaName, objectType, objectCost)
 	}, toObjects)
 
 	addDatabaseTool(t, &mcp.Tool{
@@ -170,6 +193,6 @@ func addCatalogTools(t toolSet, c Catalog) {
 		if err != nil {
 			return nil, err
 		}
-		return c.Details(ctx, databases, in.SchemaName, in.ObjectName, objectType)
-	}, toDetails)
+		return c.Details(ctx, databases, in.SchemaName, in.ObjectName, objectType, detailsCost)
+	}, whole(toDetails))
 }

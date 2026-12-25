@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -46,10 +47,11 @@ type envelope[T any] struct {
 }
 
 type databaseResult[T any] struct {
-	Database *string      `json:"database"` // null when the URI does not name it
-	OK       bool         `json:"ok"`
-	Data     *T           `json:"data,omitempty"`
-	Error    *errorDetail `json:"error,omitempty"`
+	Database  *string      `json:"database"` // null when the URI does not name it
+	OK        bool         `json:"ok"`
+	Data      *T           `json:"data,omitempty"`
+	Truncated bool         `json:"truncated,omitempty"` // a list left out what did not fit in the response
+	Error     *errorDetail `json:"error,omitempty"`
 }
 
 // databaseAttrs names the database of a failure in the log.
@@ -60,8 +62,11 @@ func databaseAttrs[T any](o app.Outcome[T]) []any {
 	return []any{"database", o.Database}
 }
 
-// addDatabaseTool registers a tool that answers with the envelope. convert turns app data into its wire form.
-func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error), convert func(A) T) {
+// addDatabaseTool registers a tool that answers with the envelope. convert turns app data into its wire form
+// and reports whether it was cut.
+func addDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) ([]app.Outcome[A], error),
+	convert func(A) (T, bool),
+) {
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, envelope[T], error) {
 		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
 		if err != nil || !failed {
@@ -91,7 +96,10 @@ func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(co
 ) {
 	tool.OutputSchema = must(jsonschema.For[envelope[T]](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[T](): data}}))
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, any, error) {
-		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
+		out, failed, err := answer(ctx, t, tool.Name, in, handler, whole(convert))
+		if q, ok := errors.AsType[*question](err); ok {
+			return q.result, nil, nil
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -100,9 +108,14 @@ func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(co
 	})
 }
 
+// whole is convert for data that is never cut.
+func whole[A, T any](convert func(A) T) func(A) (T, bool) {
+	return func(a A) (T, bool) { return convert(a), false }
+}
+
 // answer runs handler and builds the envelope. failed reports whether every database failed.
 func answer[In, A, T any](ctx context.Context, t toolSet, name string, in In, handler func(context.Context, In) ([]app.Outcome[A], error),
-	convert func(A) T,
+	convert func(A) (T, bool),
 ) (out envelope[T], failed bool, err error) {
 	outcomes, err := handler(ctx, in)
 	if err != nil {
@@ -121,8 +134,8 @@ func answer[In, A, T any](ctx context.Context, t toolSet, name string, in In, ha
 			r.Error = &detail
 			continue
 		}
-		data := convert(o.Data)
-		r.OK, r.Data = true, &data
+		data, truncated := convert(o.Data)
+		r.OK, r.Data, r.Truncated = true, &data, truncated
 	}
 	return out, failures == len(outcomes), nil
 }

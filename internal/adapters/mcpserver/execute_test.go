@@ -21,6 +21,7 @@ type stubExecutor struct {
 	err      error
 	requests []app.ExecuteRequest
 	pages    []pageRequest
+	scripts  bool // what Scripts answers
 }
 
 type pageRequest struct {
@@ -34,6 +35,8 @@ func (s *stubExecutor) Execute(_ context.Context, r app.ExecuteRequest) ([]app.O
 	return s.outcomes, s.err
 }
 
+func (s *stubExecutor) Scripts(app.ExecuteRequest) bool { return s.scripts }
+
 func (s *stubExecutor) NextPage(_ context.Context, cursor string, pageSize *int, principal string) (app.Execution, error) {
 	s.pages = append(s.pages, pageRequest{cursor, pageSize, principal})
 	return s.page, s.err
@@ -42,7 +45,7 @@ func (s *stubExecutor) NextPage(_ context.Context, cursor string, pageSize *int,
 func connectExecutor(t *testing.T, e Executor, readOnly bool) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, e, readOnly, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, e, readOnly, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

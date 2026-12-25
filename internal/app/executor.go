@@ -64,6 +64,12 @@ func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func
 	}
 }
 
+// Scripts reports whether Execute runs r as a script: the only path where the SQL can change data.
+func (e *Executor) Scripts(r ExecuteRequest) bool {
+	return (r.Pagination == "" || r.Pagination == "none") && r.PageSize == nil && r.MaxRows == nil && r.TimeoutSeconds == nil &&
+		!e.cfg.Restricted && !e.cfg.Budget.Enabled && len(distinct(r.Databases)) <= 1
+}
+
 // Execute checks the SQL once for the whole call, then runs it in each database. With several databases, or
 // with the guardrails, it runs one read-only SELECT within the limits. Otherwise, in restricted mode it runs
 // what the restricted policy accepts; in unrestricted mode, a script.
@@ -79,7 +85,7 @@ func (e *Executor) Execute(ctx context.Context, r ExecuteRequest) ([]Outcome[Exe
 		return nil, invalidOptions("Query pagination must be 'none', 'offset', or 'keyset'.")
 	}
 	n := max(len(distinct(r.Databases)), 1)
-	bytes := (e.cfg.MaxResultBytes - envelopeBytes*n) / n
+	bytes := share(e.cfg.MaxResultBytes, r.Databases)
 	budget := e.cfg.Budget
 	budget.Enabled = budget.Enabled || n > 1
 	limits, err := query.Resolve(budget, r.MaxRows, r.TimeoutSeconds)
@@ -166,6 +172,12 @@ func (e *Executor) enter(ctx context.Context, c *call, name string, run func(con
 	}
 	defer leave()
 	return run(ctx, c, name)
+}
+
+// share is the part of the response limit for the data of each database of a call. A limit below the
+// envelope gives 0, which refuses any data that costs something, rather than a negative number.
+func share(maxBytes int, databases []string) int {
+	return max(maxBytes/max(len(distinct(databases)), 1)-envelopeBytes, 0)
 }
 
 func distinct(names []string) []string {

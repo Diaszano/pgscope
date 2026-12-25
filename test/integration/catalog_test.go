@@ -44,8 +44,11 @@ GRANT SELECT ON victim, parent, t, u, v, vw, mv, seq, "We ""ird"" ação/%"."We 
 func catalogOf(t *testing.T) *app.Catalog {
 	t.Helper()
 	s := startPostgres(t)
-	return app.NewCatalog(newPools(t, s, newDatabase(t, s, catalogSetup)), postgres.Catalog{})
+	return app.NewCatalog(newPools(t, s, newDatabase(t, s, catalogSetup)), postgres.Catalog{}, 1<<20)
 }
+
+// free is the cost of an item for tests that read the catalog without the response limit.
+func free[T any](T) int { return 0 }
 
 // only returns the data of the single outcome of a call on the default database.
 func only[T any](t *testing.T, got []app.Outcome[T], err error) T {
@@ -58,8 +61,8 @@ func only[T any](t *testing.T, got []app.Outcome[T], err error) T {
 
 func TestCatalogSchemas(t *testing.T) {
 	c := catalogOf(t)
-	got, err := c.Schemas(t.Context(), nil)
-	schemas := only(t, got, err)
+	got, err := c.Schemas(t.Context(), nil, free)
+	schemas := only(t, got, err).Items
 	byName := map[string]string{}
 	for _, s := range schemas {
 		byName[s.Name] = s.Type
@@ -122,14 +125,14 @@ func TestCatalogObjects(t *testing.T) {
 
 func objects(t *testing.T, c *app.Catalog, schema string, typ catalog.ObjectType) []catalog.Object {
 	t.Helper()
-	got, err := c.Objects(t.Context(), nil, schema, typ)
-	return only(t, got, err)
+	got, err := c.Objects(t.Context(), nil, schema, typ, free)
+	return only(t, got, err).Items
 }
 
 func TestCatalogSchemaNameIsAParameter(t *testing.T) {
 	s := startPostgres(t)
 	db := newDatabase(t, s, catalogSetup)
-	c := app.NewCatalog(newPools(t, s, db), postgres.Catalog{})
+	c := app.NewCatalog(newPools(t, s, db), postgres.Catalog{}, 1<<20)
 	got := objects(t, c, "'; DROP TABLE victim; --", catalog.TypeTable)
 	if got == nil || len(got) != 0 {
 		t.Errorf("got %#v", got)
@@ -142,7 +145,7 @@ func TestCatalogSchemaNameIsAParameter(t *testing.T) {
 
 func details(t *testing.T, c *app.Catalog, schema, name string, typ catalog.ObjectType) catalog.Details {
 	t.Helper()
-	got, err := c.Details(t.Context(), nil, schema, name, typ)
+	got, err := c.Details(t.Context(), nil, schema, name, typ, free)
 	return only(t, got, err)
 }
 
@@ -220,7 +223,7 @@ func TestCatalogSequenceAndExtensionDetails(t *testing.T) {
 func TestCatalogMissingObject(t *testing.T) {
 	c := catalogOf(t)
 	for _, typ := range []catalog.ObjectType{catalog.TypeTable, catalog.TypeView, catalog.TypeSequence, catalog.TypeExtension} {
-		got, err := c.Details(t.Context(), nil, "public", "nope", typ)
+		got, err := c.Details(t.Context(), nil, "public", "nope", typ, free)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("%s: %+v, %v", typ, got, err)
 		}
@@ -252,12 +255,12 @@ func visibleCatalog(t *testing.T) (*app.Catalog, *pgx.Conn) {
 	t.Helper()
 	s := startPostgres(t)
 	db := newDatabase(t, s, visibilitySetup)
-	return app.NewCatalog(newPools(t, s, db), postgres.Catalog{}), adminConn(t, s, db)
+	return app.NewCatalog(newPools(t, s, db), postgres.Catalog{}, 1<<20), adminConn(t, s, db)
 }
 
 func wantNotFound(t *testing.T, c *app.Catalog, schema, name string, typ catalog.ObjectType) {
 	t.Helper()
-	got, err := c.Details(t.Context(), nil, schema, name, typ)
+	got, err := c.Details(t.Context(), nil, schema, name, typ, free)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("%s: %+v, %v", name, got, err)
 	}

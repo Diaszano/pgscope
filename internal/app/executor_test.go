@@ -210,7 +210,12 @@ func TestExecutorPaths(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := &fakeDatabase{}
-			got, err := newExecutor(t, d, c.cfg, accept, acceptScript).Execute(t.Context(), app.ExecuteRequest{SQL: "SELECT 1", Databases: c.databases, MaxRows: c.maxRows})
+			e := newExecutor(t, d, c.cfg, accept, acceptScript)
+			r := app.ExecuteRequest{SQL: "SELECT 1", Databases: c.databases, MaxRows: c.maxRows}
+			if e.Scripts(r) != (c.scripts != nil) {
+				t.Errorf("Scripts = %v", e.Scripts(r))
+			}
+			got, err := e.Execute(t.Context(), r)
 			if err != nil || len(got) != max(len(c.sessions), len(c.scripts)) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
@@ -223,6 +228,31 @@ func TestExecutorPaths(t *testing.T) {
 				t.Errorf("sessions %+v, selects %+v, scripts %+v, checked %d", d.sessions, d.selects, d.scripts, d.checked)
 			}
 		})
+	}
+}
+
+// A request that Execute refuses for its options, or runs as a read, is no script.
+func TestExecutorScriptsOnlyWithoutOptions(t *testing.T) {
+	e := newExecutor(t, &fakeDatabase{}, app.ExecutorConfig{Budget: budget}, accept, acceptScript)
+	for _, r := range []app.ExecuteRequest{
+		{Databases: []string{"main", "main"}},
+		{Pagination: "none"},
+	} {
+		if !e.Scripts(r) {
+			t.Errorf("%+v is no script", r)
+		}
+	}
+	for _, r := range []app.ExecuteRequest{
+		{MaxRows: ptr(1)},
+		{TimeoutSeconds: ptr(1)},
+		{PageSize: ptr(1)},
+		{Pagination: "offset"},
+		{Pagination: "other"},
+		{Databases: []string{"main", "other"}},
+	} {
+		if e.Scripts(r) {
+			t.Errorf("%+v is a script", r)
+		}
 	}
 }
 

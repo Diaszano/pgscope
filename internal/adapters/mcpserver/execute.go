@@ -17,6 +17,7 @@ const maxSQLBytes = 1 << 20
 // Executor runs the SQL of the client in one or several databases.
 type Executor interface {
 	Execute(ctx context.Context, r app.ExecuteRequest) ([]app.Outcome[app.Execution], error)
+	Scripts(r app.ExecuteRequest) bool
 	NextPage(ctx context.Context, cursor string, pageSize *int, principal string) (app.Execution, error)
 }
 
@@ -99,7 +100,7 @@ func dataSchema(paged bool) *jsonschema.Schema {
 	return schema
 }
 
-func addExecuteTool(t toolSet, e Executor, readOnly bool) {
+func addExecuteTool(t toolSet, e Executor, readOnly bool, c *confirmer) {
 	tool := &mcp.Tool{
 		Name: "execute_sql",
 		Description: "Execute any SQL query. Statements that cannot be undone (DROP, TRUNCATE, DELETE or UPDATE without WHERE) " +
@@ -118,10 +119,20 @@ func addExecuteTool(t toolSet, e Executor, readOnly bool) {
 		if len(in.SQL) > maxSQLBytes {
 			return nil, fault.New(codeInvalidArgument, "sql must have at most 1 MiB.", false)
 		}
-		return e.Execute(ctx, app.ExecuteRequest{
+		r := app.ExecuteRequest{
 			SQL: in.SQL, Databases: databases, MaxRows: in.MaxRows, TimeoutSeconds: in.TimeoutSeconds,
 			Pagination: in.Pagination, PageSize: in.PageSize, Principal: principal(ctx),
-		})
+		}
+		if e.Scripts(r) { // the other paths refuse what cannot be undone
+			database := ""
+			if len(databases) > 0 { // a script runs in one database, however often it is named
+				database = databases[0]
+			}
+			if err := c.check(ctx, in.SQL, database); err != nil {
+				return nil, err
+			}
+		}
+		return e.Execute(ctx, r)
 	}, toExecution, dataSchema(false))
 }
 
