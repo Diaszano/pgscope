@@ -26,7 +26,7 @@ const (
 
 // New returns the MCP server with every tool and resource registered. readOnly describes execute_sql as
 // the restricted mode does; confirm says when to ask the user before a statement runs.
-func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, readOnly bool, confirm Confirmation,
+func New(version string, databases DatabaseLister, catalog Catalog, executor Executor, workload Workload, readOnly bool, confirm Confirmation,
 	logger *slog.Logger,
 ) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
@@ -43,6 +43,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, executor Exe
 	addCatalogTools(t, catalog)
 	addExecuteTool(t, executor, readOnly, newConfirmer(confirm, time.Now))
 	addFetchPageTool(t, executor)
+	addTopQueriesTool(t, workload)
 	addResources(s, databases, catalog, logger)
 	return s
 }

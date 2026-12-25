@@ -114,7 +114,7 @@ func createPostgres() (*testServer, error) {
 	// timeout, which skip TestMain's cleanup, cannot leave it running.
 	// Without autovacuum: it makes new connections rebuild a cache from the catalog, and they would wait for lockExtensions.
 	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD="+s.adminPassword,
-		image, "timeout", "900", "docker-entrypoint.sh", "postgres", "-c", "autovacuum=off")
+		image, "timeout", "900", "docker-entrypoint.sh", "postgres", "-c", "autovacuum=off", "-c", "shared_preload_libraries=pg_stat_statements")
 	if err != nil {
 		return nil, fmt.Errorf("docker run: %w", err)
 	}

@@ -72,7 +72,7 @@ func (s *stubCatalog) Details(_ context.Context, databases []string, schema, nam
 func connectCatalog(t *testing.T, c Catalog) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, true, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, nil, true, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +137,11 @@ func TestCatalogToolDefinitions(t *testing.T) {
 			"database": database, "databases": databases, "sql": "SQL to run", "max_rows": nil, "timeout_seconds": nil,
 			"page_size": nil, "pagination": nil,
 		}, []any{"sql"}},
+		"get_top_queries": {"Get Top Queries", "Reports the slowest or most resource-intensive queries using data from the 'pg_stat_statements' extension.", map[string]any{
+			"database": database, "databases": databases,
+			"sort_by": "Ranking criteria: 'total_time' for total execution time or 'mean_time' for mean execution time per call, or 'resources' for resource-intensive queries",
+			"limit":   "Number of queries to return when ranking based on mean_time or total_time",
+		}, nil},
 		"fetch_query_page": {
 			"Fetch Query Page", "Fetch the next page of a query using its cursor; only the page size can change.",
 			map[string]any{"cursor": nil, "page_size": nil},
