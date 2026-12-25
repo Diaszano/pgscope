@@ -1,23 +1,7 @@
+# The build copies only go.mod, go.sum, cmd and internal; this keeps the rest out of the context.
 .git
-.gitignore
-.github
-.venv*
-__pycache__
-*.pyc
-*.pyo
-*.pyd
-.pytest_cache
-.ruff_cache
-.coverage
-htmlcov
+.worktrees
 dist
-build
-*.egg-info
-.python-version
-.env*
-!.env.example
 docs
-tests
-justfile
-README*.md
-!README.md
+test
+*.md

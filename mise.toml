@@ -13,6 +13,8 @@ run = [
   "go mod tidy -diff",
   # go install refuses a module whose go.mod has a replace directive.
   "if go mod edit -json | grep -q '\"Replace\"'; then echo 'go.mod must not have replace directives' >&2; exit 1; fi",
+  # The Dockerfile builds the Linux binaries with its own Go image.
+  "v=$(sed -n 's/^go = \"\\(.*\\)\"$/\\1/p' mise.toml); [ -n \"$v\" ] && grep -q \"^FROM .*golang:$v-\" Dockerfile || { echo 'the Go version of the Dockerfile differs from mise.toml' >&2; exit 1; }",
   "golangci-lint run",
   "actionlint",
 ]

@@ -1,40 +1,37 @@
-# First, build the application in the `/app` directory.
-# See `Dockerfile` for details.
-FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS builder
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
-
-# Disable Python downloads, because we want to use the system interpreter
-# across both images. If using a managed Python version, it needs to be
-# copied from the build image into the final image; see `standalone.Dockerfile`
-# for an example.
-ENV UV_PYTHON_DOWNLOADS=0
-
-WORKDIR /app
+# Builds the static Linux binary for each platform without emulation: the build stage runs on the
+# machine's own platform and cross-compiles the C parser with the gcc of the target.
+#   image:    docker buildx build --platform linux/amd64,linux/arm64 .
+#   binaries: docker buildx build --platform linux/amd64,linux/arm64 --target binary --output type=local,dest=dist/linux .
+# The Go version must match mise.toml (mise run lint checks it).
+FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS build
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libpq-dev gcc \
+  && apt-get install -y --no-install-recommends \
+    gcc-x86-64-linux-gnu libc6-dev-amd64-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
   && rm -rf /var/lib/apt/lists/*
-RUN --mount=type=cache,target=/root/.cache/uv \
-  --mount=type=bind,source=uv.lock,target=uv.lock \
-  --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-  uv sync --frozen --no-install-project --no-dev
-ADD . /app
-RUN --mount=type=cache,target=/root/.cache/uv \
-  uv sync --frozen --no-dev
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd cmd
+COPY internal internal
+ARG TARGETARCH
+ARG VERSION=0.0.0-dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+  case "$TARGETARCH" in \
+    amd64) export CC=x86_64-linux-gnu-gcc ;; \
+    arm64) export CC=aarch64-linux-gnu-gcc ;; \
+    *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+  esac \
+  && CGO_ENABLED=1 GOOS=linux GOARCH="$TARGETARCH" go build -trimpath -tags netgo,osusergo \
+    -ldflags "-s -w -X main.version=$VERSION -linkmode external -extldflags -static" \
+    -o /pgscope ./cmd/pgscope
 
+FROM scratch AS binary
+COPY --from=build /pgscope /pgscope
 
-FROM python:3.14-slim-bookworm
-# It is important to use the image that matches the builder, as the path to the
-# Python executable must be the same, e.g., using `python:3.13-slim-bookworm`
-# will fail.
-
-RUN groupadd -r app && useradd -r -g app app
-
-COPY --from=builder --chown=app:app /app /app
-
-ENV PATH="/app/.venv/bin:$PATH"
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /pgscope /usr/local/bin/pgscope
 
 ARG TARGETPLATFORM
-ARG BUILDPLATFORM
 ARG REVISION
 ARG VERSION
 LABEL org.opencontainers.image.title="pgscope"
@@ -47,24 +44,8 @@ LABEL org.opencontainers.image.authors="Diaszano (based on postgres-mcp by Johan
 LABEL org.opencontainers.image.vendor="Diaszano"
 LABEL org.opencontainers.image.url="https://github.com/diaszano/pgscope"
 
-# Install runtime system dependencies
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-  libpq5 \
-  iputils-ping \
-  && rm -rf /var/lib/apt/lists/* \
-  && rm -rf /usr/local/lib/python3.14/site-packages/pip* /usr/local/lib/python3.14/site-packages/setuptools* /usr/local/bin/pip*
-
-COPY docker-entrypoint.sh /app/
-RUN chmod +x /app/docker-entrypoint.sh
-
-USER app
-
-# Expose the SSE port
+# The port of --transport=streamable-http; bind it with --streamable-http-host=0.0.0.0.
 EXPOSE 8000
 
-# Run the pgscope server
-# Users can pass a database URI or individual connection arguments:
-#   docker run -it --rm pgscope postgres://user:pass@host:port/dbname
-#   docker run -it --rm pgscope -h myhost -p 5432 -U myuser -d mydb
-ENTRYPOINT ["/app/docker-entrypoint.sh", "pgscope"]
-CMD []
+# docker run -i --rm ghcr.io/diaszano/pgscope postgres://user:pass@host:5432/dbname
+ENTRYPOINT ["/usr/local/bin/pgscope"]
