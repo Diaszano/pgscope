@@ -133,7 +133,7 @@ func newExecutor(t *testing.T, d *fakeDatabase, c app.ExecutorConfig, inspect ap
 	if c.MaxConcurrency == 0 {
 		c.MaxConcurrency = 4
 	}
-	return app.NewExecutor(pools, c, inspect, checkScript, pagePaginator{}, textBinder{})
+	return app.NewExecutor(pools, c, inspect, checkScript, pagePaginator{}, textBinder{}, nil)
 }
 
 func ptr(n int) *int { return &n }

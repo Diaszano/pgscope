@@ -134,7 +134,7 @@ func newExplainer(t *testing.T, d *explainDatabase, restricted bool, maxBytes in
 	pools := app.NewPools(app.PoolsConfig{MaxPools: 2, Idle: time.Minute}, directory, d, time.Now)
 	t.Cleanup(func() { pools.Close(context.Background()) })
 	return app.NewExecutor(pools, app.ExecutorConfig{Restricted: restricted, MaxResultBytes: maxBytes}, inspectStatements, acceptScript,
-		pagePaginator{}, textBinder{})
+		pagePaginator{}, textBinder{}, nil)
 }
 
 var onA = []app.HypotheticalIndex{{Table: "t", Columns: []string{"a"}}}

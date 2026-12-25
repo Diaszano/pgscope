@@ -99,7 +99,7 @@ func (textBinder) HypotheticalIndex(table string, columns []string, using string
 func (textBinder) Conditions(string) ([]indexing.Usage, bool, error) { return nil, true, nil }
 
 func bindExecutor(b textBinder) *app.Executor {
-	return app.NewExecutor(nil, app.ExecutorConfig{}, accept, acceptScript, pagePaginator{}, b)
+	return app.NewExecutor(nil, app.ExecutorConfig{}, accept, acceptScript, pagePaginator{}, b, nil)
 }
 
 func TestBindUsesTheGenericPlanFromVersion16(t *testing.T) {

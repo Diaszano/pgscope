@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Diaszano/pgscope/internal/adapters/postgres"
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
 	"github.com/Diaszano/pgscope/internal/app"
 )
@@ -14,7 +15,7 @@ import (
 func explainer(t *testing.T, s *testServer, db string, restricted bool) *app.Executor {
 	t.Helper()
 	return app.NewExecutor(newPools(t, s, db), app.ExecutorConfig{Restricted: restricted, MaxResultBytes: 1 << 20, MaxConcurrency: 4},
-		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{})
+		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
 }
 
 // explainOne explains r in its one database and returns the plan as text.

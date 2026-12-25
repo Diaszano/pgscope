@@ -91,7 +91,7 @@ func wantCode(t *testing.T, err error, code string) {
 func newExecutor(t *testing.T, s *testServer, dbname string) *app.Executor {
 	t.Helper()
 	return app.NewExecutor(newPools(t, s, dbname), app.ExecutorConfig{Restricted: true, MaxResultBytes: 1 << 20, MaxConcurrency: 4},
-		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{})
+		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
 }
 
 // executeOne runs sql in the default database and returns its result.

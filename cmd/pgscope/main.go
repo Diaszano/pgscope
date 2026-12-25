@@ -175,7 +175,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 			DefaultPageSize: cfg.Pagination.DefaultPageSize, MaxPageSize: cfg.Pagination.MaxPageSize,
 			CursorTTL: cfg.Pagination.CursorTTL, MaxCursors: cfg.Pagination.MaxActiveCursors,
 		},
-	}, sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{})
+	}, sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
 	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}, cfg.Query.MaxResultBytes),
 		app.NewHealth(pools, postgres.Health{}, cfg.Query.MaxResultBytes), executor,
 		app.NewWorkload(pools, postgres.Workload{}, cfg.Query.MaxResultBytes), restricted,
