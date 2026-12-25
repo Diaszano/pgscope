@@ -178,7 +178,7 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 	}, sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
 	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}, cfg.Query.MaxResultBytes),
 		app.NewHealth(pools, postgres.Health{}, cfg.Query.MaxResultBytes), executor,
-		app.NewWorkload(pools, postgres.Workload{}, cfg.Query.MaxResultBytes), restricted,
+		app.NewWorkload(pools, postgres.Workload{}, cfg.Query.MaxResultBytes), executor, restricted, cfg.IncludeTrace,
 		mcpserver.Confirmation{Destructive: sqlparse.Destructive, Required: cfg.Query.ConfirmDestructive == "required"}, logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)

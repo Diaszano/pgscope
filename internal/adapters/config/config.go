@@ -29,6 +29,7 @@ type Config struct {
 	Query                  QueryBudget
 	Pagination             Pagination
 	HTTPAuth               HTTPAuth
+	IncludeTrace           bool // PGSCOPE_INCLUDE_TRACE: the trace of the index search in its answer
 	ShowVersion            bool
 }
 
@@ -165,6 +166,9 @@ func Parse(args []string, getenv func(string) (string, bool), stderr io.Writer) 
 		return Config{}, err
 	}
 	if cfg.Pagination, err = parsePagination(e); err != nil {
+		return Config{}, err
+	}
+	if cfg.IncludeTrace, err = e.flexBool("PGSCOPE_INCLUDE_TRACE", false); err != nil {
 		return Config{}, err
 	}
 	switch {

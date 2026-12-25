@@ -51,7 +51,7 @@ func serveInput(ctx context.Context, lister DatabaseLister, input io.Reader, out
 	transport := NewStdio(input, out, logger)
 	done := make(chan error, 1)
 	go func() {
-		done <- New("1.2.3", lister, nil, nil, nil, nil, true, Confirmation{}, logger).Run(ctx, transport)
+		done <- New("1.2.3", lister, nil, nil, nil, nil, nil, true, false, Confirmation{}, logger).Run(ctx, transport)
 	}()
 	var err error
 	select {

@@ -76,7 +76,7 @@ func newLogger() (*slog.Logger, *syncBuffer) {
 func connect(t *testing.T, lister DatabaseLister, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, *syncBuffer, error) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", lister, nil, nil, nil, nil, true, Confirmation{}, logger), opts)
+	client, err := connectTo(t, New("1.2.3", lister, nil, nil, nil, nil, nil, true, false, Confirmation{}, logger), opts)
 	return client, logs, err
 }
 
@@ -341,7 +341,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logger, logs := newLogger()
-			s := New("1.2.3", &stubLister{}, nil, nil, nil, nil, true, Confirmation{}, logger)
+			s := New("1.2.3", &stubLister{}, nil, nil, nil, nil, nil, true, false, Confirmation{}, logger)
 			c.add(s)
 			client, err := connectTo(t, s, nil)
 			if err != nil {
@@ -364,7 +364,7 @@ func TestFailuresAroundAHandlerAreContained(t *testing.T) {
 
 func TestReturnedFaultKeepsItsCode(t *testing.T) {
 	logger, logs := newLogger()
-	s := New("1.2.3", &stubLister{}, nil, nil, nil, nil, true, Confirmation{}, logger)
+	s := New("1.2.3", &stubLister{}, nil, nil, nil, nil, nil, true, false, Confirmation{}, logger)
 	throwaway(s, nil, struct{}{}, error(fault.New("QUERY_TIMEOUT", "m", true)))
 	client, err := connectTo(t, s, nil)
 	if err != nil {

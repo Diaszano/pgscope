@@ -72,7 +72,7 @@ func (s *stubCatalog) Details(_ context.Context, databases []string, schema, nam
 func connectCatalog(t *testing.T, c Catalog) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, nil, nil, true, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, c, nil, nil, nil, nil, true, false, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +170,19 @@ func TestCatalogToolDefinitions(t *testing.T) {
 				"hypothetical_indexes": "A list of hypothetical indexes to simulate. If there is no hypothetical index, you can pass an empty list.",
 			},
 			[]any{"sql"},
+		},
+		"analyze_workload_indexes": {
+			"Analyze Workload Indexes", "Analyze frequently executed queries in the database and recommend optimal indexes",
+			map[string]any{"database": database, "databases": databases, "max_index_size_mb": "Max index size in MB", "method": "Method to use for analysis"},
+			nil,
+		},
+		"analyze_query_indexes": {
+			"Analyze Query Indexes", "Analyze a list of (up to 10) SQL queries and recommend optimal indexes",
+			map[string]any{
+				"database": database, "databases": databases, "max_index_size_mb": "Max index size in MB", "method": "Method to use for analysis",
+				"queries": "List of Query strings to analyze",
+			},
+			[]any{"queries"},
 		},
 		"fetch_query_page": {
 			"Fetch Query Page", "Fetch the next page of a query using its cursor; only the page size can change.",

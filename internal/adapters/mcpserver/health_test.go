@@ -52,7 +52,7 @@ func TestHealthToolAnswersWithTheReport(t *testing.T) {
 		{Database: "b", Authorized: true, Err: app.ErrDatabaseUnavailable()},
 	}}
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, stub, nil, nil, true, Confirmation{}, logger), nil)
+	client, err := connectTo(t, New("1.2.3", &stubLister{}, nil, stub, nil, nil, nil, true, false, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestHealthToolAnswersWithTheReport(t *testing.T) {
 func TestHealthToolInvalidTypeIsAClientMistake(t *testing.T) {
 	_, err := health.Types("s3cret")
 	logger, logs := newLogger()
-	client, cerr := connectTo(t, New("1.2.3", &stubLister{}, nil, &stubHealth{err: err}, nil, nil, true, Confirmation{}, logger), nil)
+	client, cerr := connectTo(t, New("1.2.3", &stubLister{}, nil, &stubHealth{err: err}, nil, nil, nil, true, false, Confirmation{}, logger), nil)
 	if cerr != nil {
 		t.Fatal(cerr)
 	}
