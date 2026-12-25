@@ -13,7 +13,7 @@ type Recommendation struct {
 }
 
 // Recommend ports _format_recommendations: costs alone and after the previous ones, within the budget
-// (bytes of all the indexes; <= 0 means no limit).
+// (bytes of all the indexes; <= 0 means no limit). On an error it also returns the ones measured before it.
 func Recommend(ctx context.Context, chosen []Candidate, tables map[string]Table, budget int64, e Evaluator) ([]Recommendation, error) {
 	base, err := e.Cost(ctx, nil)
 	if err != nil {
@@ -32,11 +32,11 @@ func Recommend(ctx context.Context, chosen []Candidate, tables map[string]Table,
 		}
 		after, err := e.Cost(ctx, append(indexes(kept), c.Index))
 		if err != nil {
-			return nil, err
+			return found, err
 		}
 		alone, err := e.Cost(ctx, []Index{c.Index})
 		if err != nil {
-			return nil, err
+			return found, err
 		}
 		found = append(found, Recommendation{
 			Candidate:     c,

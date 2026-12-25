@@ -221,7 +221,7 @@ func TestServeStdioEndsWhenNobodyReadsStdout(t *testing.T) {
 		defer close(release)
 		var logs bytes.Buffer
 		logger := newLogger(&logs)
-		server := mcpserver.New("0", app.NewDirectory(app.DirectoryConfig{}, nil, time.Now), nil, nil, nil, nil, true, mcpserver.Confirmation{}, logger)
+		server := mcpserver.New("0", app.NewDirectory(app.DirectoryConfig{}, nil, time.Now), nil, nil, nil, nil, nil, true, false, mcpserver.Confirmation{}, logger)
 		stdin := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"unknown"}` + "\n")
 		code := serveStdio(t.Context(), server, stdin, writerFunc(func(p []byte) (int, error) {
 			<-release

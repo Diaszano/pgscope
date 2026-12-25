@@ -173,9 +173,14 @@ func (p *process) readLine(t *testing.T, r *bufio.Reader) string {
 
 func connectClient(t *testing.T, transport mcp.Transport) *mcp.ClientSession {
 	t.Helper()
+	return connectClientWith(t, transport, nil)
+}
+
+func connectClientWith(t *testing.T, transport mcp.Transport, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
 	defer cancel()
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, transport, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, opts).Connect(ctx, transport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +299,7 @@ func TestStartsWithDatabaseDown(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), readyLimit)
 			defer cancel()
 			tools, err := session.ListTools(ctx, nil)
-			if err != nil || len(tools.Tools) != 9 {
+			if err != nil || len(tools.Tools) != 11 {
 				t.Fatalf("tools/list = %v, %v", tools, err)
 			}
 			start := time.Now()

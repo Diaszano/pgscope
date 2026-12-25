@@ -41,7 +41,7 @@ func connectConfirming(t *testing.T, required bool, opts *mcp.ClientOptions) (*m
 	t.Helper()
 	stub := &stubExecutor{scripts: true, outcomes: []app.Outcome[app.Execution]{{Database: "a"}}}
 	logger, _ := newLogger()
-	s := New("1.2.3", &stubLister{}, nil, nil, stub, nil, false, Confirmation{Destructive: dropsTables, Required: required}, logger)
+	s := New("1.2.3", &stubLister{}, nil, nil, stub, nil, nil, false, false, Confirmation{Destructive: dropsTables, Required: required}, logger)
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	server, err := s.Connect(t.Context(), serverSide, nil)
 	if err != nil {

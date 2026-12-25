@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Diaszano/pgscope/internal/adapters/postgres"
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
@@ -91,7 +92,7 @@ func wantCode(t *testing.T, err error, code string) {
 func newExecutor(t *testing.T, s *testServer, dbname string) *app.Executor {
 	t.Helper()
 	return app.NewExecutor(newPools(t, s, dbname), app.ExecutorConfig{Restricted: true, MaxResultBytes: 1 << 20, MaxConcurrency: 4},
-		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{})
+		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
 }
 
 // executeOne runs sql in the default database and returns its result.
@@ -330,4 +331,104 @@ func TestQueryKeepsTheDigitsOfJSONNumbers(t *testing.T) {
 	}
 	wantValues("SELECT '1e400'::json", json.Number("1e400"))
 	wantValues("SELECT '1e400'::jsonb", json.Number("1"+strings.Repeat("0", 400)))
+}
+
+// Review Focus 1 of stage 6: the index analysis runs nothing but EXPLAIN, and the table is still there.
+func TestIndexAnalysisRunsOnlyExplain(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, hypopgSetup+"; "+withHypoPG+"; "+hostileSetup()+
+		`; CREATE FUNCTION public.f(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+CREATE TABLE hostile AS SELECT i AS "x); DROP TABLE t; --" FROM generate_series(1, 20000) i;
+GRANT SELECT ON hostile TO `+mcpRole+"; ANALYZE hostile")
+	restricted := explainer(t, s, db, true)
+	queries := []string{
+		"SELECT * FROM t WHERE a = 1; DROP TABLE t",
+		"SELECT * FROM t WHERE a = 1 FOR UPDATE",
+		"SELECT * FROM t WHERE public.f(a) = 1",
+		`SELECT * FROM hostile WHERE "x); DROP TABLE t; --" = 1`,
+	}
+	a, err := analyzeQueries(t, restricted, 10000, queries...)
+	want := []app.Skipped{
+		{Query: queries[0], Reason: "The query has more than one statement."},
+		{Query: queries[1], Reason: "The SQL statement is not allowed."},
+		{Query: queries[2], Reason: "The SQL statement is not allowed."},
+	}
+	if err != nil || !reflect.DeepEqual(a.Skipped, want) || len(a.Recommendations) != 1 ||
+		a.Recommendations[0].Definition != `CREATE INDEX ON hostile USING btree ("x); DROP TABLE t; --")` {
+		t.Errorf("%+v, %v", a, err)
+	}
+	// A sampled value of pg_stats stays inside its literal.
+	for i := range hostileValues {
+		for _, e := range []*app.Executor{restricted, explainer(t, s, db, false)} {
+			sql := "SELECT * FROM h" + string(rune('0'+i)) + " WHERE name = $1"
+			if a, err := analyzeQueries(t, e, 10000, sql); err != nil || len(a.Skipped) != 0 {
+				t.Errorf("%s: %+v, %v", sql, a.Skipped, err)
+			}
+		}
+	}
+	// With two databases, the restricted policy applies in the unrestricted mode too.
+	session := startServer(t, discoverAll(s), "--access-mode=unrestricted").connect(t)
+	raw, got := indexesOf(t, session, &mcp.CallToolParams{Name: "analyze_query_indexes", Arguments: map[string]any{
+		"queries": []string{queries[2], "SELECT * FROM t WHERE a = 1"}, "databases": []string{db, "app_development"},
+	}})
+	if len(got) != 2 || !got[0].OK || len(got[0].Data.SkippedQueries) != 1 || got[0].Data.SkippedQueries[0].Reason != "The SQL statement is not allowed." {
+		t.Errorf("%.900s", raw)
+	}
+	if n := countRows(t, s, db, "SELECT count(*) FROM t"); n != 20000 {
+		t.Errorf("t has %d rows", n)
+	}
+}
+
+// Review Focus 2 of stage 6: after a failed EXPLAIN, an index too wide, a cancellation or a deadline, the next
+// session on the same connection sees no hypothetical index.
+func TestIndexAnalysisLeavesNoHypotheticalIndex(t *testing.T) {
+	s := startPostgres(t)
+	db := newDatabase(t, s, hypopgSetup+"; "+withHypoPG+`;
+CREATE TABLE wide (id int, p bytea);
+ALTER TABLE wide ALTER COLUMN p SET STORAGE PLAIN;
+INSERT INTO wide SELECT i, decode(repeat(lpad(to_hex(i), 4, '0'), 1600), 'hex') FROM generate_series(1, 50) i;
+GRANT SELECT ON wide TO `+mcpRole+"; ANALYZE wide")
+	// One connection, so that every session and script uses the backend that held the indexes.
+	connector := newConnector(t, s.mcpURI(db, "sslmode=disable"), 1, slog.New(slog.DiscardHandler))
+	pools := app.NewPools(app.PoolsConfig{MaxPools: 1, Idle: time.Minute}, app.NewDirectory(app.DirectoryConfig{Default: db}, nil, time.Now), connector, time.Now)
+	t.Cleanup(func() { pools.Close(context.Background()) })
+	e := app.NewExecutor(pools, app.ExecutorConfig{MaxResultBytes: 1 << 20, MaxConcurrency: 4},
+		sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{}, sqlparse.Binder{}, postgres.Indexes{})
+	left := func(scenario string) {
+		t.Helper()
+		got, err := e.Execute(t.Context(), app.ExecuteRequest{SQL: "SELECT count(*) AS n FROM hypopg_list_indexes"})
+		if err != nil || got[0].Err != nil || joined(got[0].Data.Rows) != `{"n":0}` {
+			t.Errorf("%s: %+v, %v", scenario, got, err)
+		}
+	}
+	good := "SELECT * FROM t WHERE a = 7"
+	if _, err := analyzeQueries(t, e, 10000, "SELECT * FROM missing WHERE a = 1", good); err != nil {
+		t.Fatal(err)
+	}
+	left("failed EXPLAIN")
+	if a, err := analyzeQueries(t, e, 10000, `SELECT id FROM wide WHERE p = '\x00'`, good); err != nil || hasRecommendation(a, "wide", "p") {
+		t.Fatalf("%v, %v", recommended(a), err)
+	}
+	left("index too wide")
+	for _, scenario := range []string{"cancellation", "deadline"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if scenario == "deadline" {
+			ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+		}
+		// The search has created and removed indexes by its first round; it ends there, between two EXPLAIN.
+		stop := func(_, _ float64, message string) {
+			if strings.HasPrefix(message, "Round 1") {
+				if scenario == "cancellation" {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+		}
+		_, err := e.Indexes(ctx, app.IndexRequest{Queries: []string{good}, Progress: stop}, func(app.IndexAnalysis) int { return 0 })
+		cancel()
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %v", scenario, err)
+		}
+		left(scenario)
+	}
 }

@@ -25,9 +25,10 @@ const (
 )
 
 // New returns the MCP server with every tool and resource registered. readOnly describes execute_sql as
-// the restricted mode does, and explain_query as read-only; confirm says when to ask the user before a statement runs.
-func New(version string, databases DatabaseLister, catalog Catalog, health Health, executor Executor, workload Workload, readOnly bool, confirm Confirmation,
-	logger *slog.Logger,
+// the restricted mode does, and explain_query as read-only; includeTrace adds the trace of the search to the index
+// analysis; confirm says when to ask the user before a statement runs.
+func New(version string, databases DatabaseLister, catalog Catalog, health Health, executor Executor, workload Workload, indexes Indexes,
+	readOnly, includeTrace bool, confirm Confirmation, logger *slog.Logger,
 ) *mcp.Server {
 	// The SDK gets no logger: its records can hold request ids, results and handler errors.
 	s := mcp.NewServer(&mcp.Implementation{Name: "pgscope", Version: version}, &mcp.ServerOptions{
@@ -35,7 +36,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, health Healt
 		SetCacheable:              cacheLists,
 		CompletionHandler:         complete(databases, catalog, logger),
 		// The lists never change and nothing is logged to the client, so neither is advertised.
-		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Resources: &mcp.ResourceCapabilities{}},
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}, Resources: &mcp.ResourceCapabilities{}, Prompts: &mcp.PromptCapabilities{}},
 	})
 	t := toolSet{server: s, names: map[string]bool{}, logger: logger}
 	s.AddReceivingMiddleware(containFailures(t.names, logger))
@@ -47,7 +48,9 @@ func New(version string, databases DatabaseLister, catalog Catalog, health Healt
 	addFetchPageTool(t, executor)
 	addExplainTool(t, executor, readOnly, c)
 	addTopQueriesTool(t, workload)
+	addIndexTools(t, indexes, includeTrace)
 	addResources(s, databases, catalog, logger)
+	addPrompts(s)
 	return s
 }
 
@@ -185,7 +188,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
 	clientMistake := slices.Contains([]string{
 		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
-		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable, "EXTENSION_NOT_INSTALLED", "INVALID_HEALTH_TYPE",
+		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED", codeDeclined, codeUnavailable, "EXTENSION_NOT_INSTALLED", "INVALID_HEALTH_TYPE", "STATISTICS_MISSING", "NO_ANALYZABLE_QUERIES",
 	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug

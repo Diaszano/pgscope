@@ -127,6 +127,25 @@ func TestAutoDiscoverDefaultsToRestricted(t *testing.T) {
 	}
 }
 
+func TestIncludeTrace(t *testing.T) {
+	if mustParse(t, map[string]string{"DATABASE_URI": uri}).IncludeTrace {
+		t.Error("the trace is on by default")
+	}
+	for value, want := range map[string]bool{"true": true, "TRUE": true, "false": false, " ": false} {
+		if got := mustParse(t, map[string]string{"DATABASE_URI": uri, "PGSCOPE_INCLUDE_TRACE": value}).IncludeTrace; got != want {
+			t.Errorf("%q: %v", value, got)
+		}
+	}
+	// The old name is not read.
+	if mustParse(t, map[string]string{"DATABASE_URI": uri, "PGSCOPE_INCLUDE_LANGFUSE_TRACE": "true"}).IncludeTrace {
+		t.Error("PGSCOPE_INCLUDE_LANGFUSE_TRACE turned the trace on")
+	}
+	if _, err := parse(t, map[string]string{"DATABASE_URI": uri, "PGSCOPE_INCLUDE_TRACE": "maybe"}); err == nil ||
+		err.Error() != "PGSCOPE_INCLUDE_TRACE must be one of true/false, 1/0, yes/no" {
+		t.Errorf("error %v", err)
+	}
+}
+
 func TestDatabaseEnv(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg := mustParse(t, map[string]string{"DATABASE_URI": uri})
@@ -407,7 +426,7 @@ func TestNoVariableValueIsEverEchoed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range regexp.MustCompile(`"((?:DATABASE|MCP_HTTP)_[A-Z_]+)"`).FindAllStringSubmatch(string(src), -1) {
+		for _, m := range regexp.MustCompile(`"((?:DATABASE|MCP_HTTP|PGSCOPE)_[A-Z_]+)"`).FindAllStringSubmatch(string(src), -1) {
 			if !seen[m[1]] {
 				seen[m[1]] = true
 				vars = append(vars, m[1])

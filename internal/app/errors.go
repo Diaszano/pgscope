@@ -40,3 +40,16 @@ func ErrResultTooLarge() *fault.Error {
 func ErrHypotheticalIndex() *fault.Error {
 	return fault.New("INVALID_ARGUMENT", "Each hypothetical index must be a single CREATE INDEX definition.", false)
 }
+
+// ErrStatisticsMissing is the public error of a database whose tables were never analyzed.
+func ErrStatisticsMissing() *fault.Error {
+	return fault.New("STATISTICS_MISSING", "Statistics are not up-to-date. The database needs to be analyzed first. "+
+		"Please run 'ANALYZE;' on your database before using the tuning advisor. "+
+		"Without up-to-date statistics, the index recommendations may be inaccurate.", false)
+}
+
+// ErrNoAnalyzableQueries is the public error of a workload whose every query failed to be planned. reason is the
+// public message of the first failure.
+func ErrNoAnalyzableQueries(reason string) *fault.Error {
+	return fault.New("NO_ANALYZABLE_QUERIES", "None of the queries could be planned. First reason: "+reason, false)
+}

@@ -30,7 +30,7 @@ func withToken() HTTPOptions {
 func startHTTP(t *testing.T, lister DatabaseLister, o HTTPOptions) (*httptest.Server, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	server := httptest.NewServer(Handler(New("1.2.3", lister, nil, nil, nil, nil, true, Confirmation{}, logger), o, logger))
+	server := httptest.NewServer(Handler(New("1.2.3", lister, nil, nil, nil, nil, nil, true, false, Confirmation{}, logger), o, logger))
 	t.Cleanup(server.Close)
 	return server, logs
 }
@@ -328,7 +328,7 @@ func TestHTTPClientDisconnectCancelsList(t *testing.T) {
 func TestHTTPTokenIsThePrincipalOfCursors(t *testing.T) {
 	logger, _ := newLogger()
 	stub := &stubExecutor{page: paged("a", new(false), "")}
-	server := httptest.NewServer(Handler(New("1.2.3", &stubLister{}, nil, nil, stub, nil, true, Confirmation{}, logger), withToken(), logger))
+	server := httptest.NewServer(Handler(New("1.2.3", &stubLister{}, nil, nil, stub, nil, nil, true, false, Confirmation{}, logger), withToken(), logger))
 	t.Cleanup(server.Close)
 	body := strings.Replace(strings.Replace(callBody, "list_databases", "fetch_query_page", 1), `"arguments":{}`, `"arguments":{"cursor":"c"}`, 1)
 	status, got := request{body: body, host: "mcp.example.test", header: map[string]string{
