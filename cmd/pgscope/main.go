@@ -170,7 +170,12 @@ func run(ctx context.Context, args []string, getenv func(string) (string, bool),
 		},
 		MaxResultBytes: cfg.Query.MaxResultBytes,
 		MaxConcurrency: cfg.Query.MaxConcurrency,
-	}, sqlparse.Inspect, sqlparse.CheckScript)
+		Pagination: app.PaginationConfig{
+			Enabled:         cfg.Pagination.Enabled,
+			DefaultPageSize: cfg.Pagination.DefaultPageSize, MaxPageSize: cfg.Pagination.MaxPageSize,
+			CursorTTL: cfg.Pagination.CursorTTL, MaxCursors: cfg.Pagination.MaxActiveCursors,
+		},
+	}, sqlparse.Inspect, sqlparse.CheckScript, sqlparse.Paginator{})
 	server := mcpserver.New(resolveVersion(), pools, app.NewCatalog(pools, postgres.Catalog{}), executor, restricted, logger)
 	if stdio {
 		return serveStdio(ctx, server, stdin, stdout, logger)

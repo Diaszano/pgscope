@@ -39,6 +39,7 @@ func New(version string, databases DatabaseLister, catalog Catalog, executor Exe
 	addListDatabases(t, databases)
 	addCatalogTools(t, catalog)
 	addExecuteTool(t, executor, readOnly)
+	addFetchPageTool(t, executor)
 	addResources(s, databases, catalog, logger)
 	return s
 }
@@ -61,7 +62,16 @@ type toolSet struct {
 	logger *slog.Logger
 }
 
-type handlerStartedKey struct{}
+type (
+	handlerStartedKey struct{}
+	principalKey      struct{}
+)
+
+// principal returns who may read the next pages of a query: the user of the HTTP token, or empty.
+func principal(ctx context.Context) string {
+	p, _ := ctx.Value(principalKey{}).(string)
+	return p
+}
 
 // addTool registers a tool whose handler returns its errors as they are: containFailures
 // makes them public. The mark it sets separates them from rejected arguments.
@@ -75,8 +85,11 @@ func addTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.Contex
 // addResultTool is addTool for a handler that may also build the result itself.
 func addResultTool[In, Out any](t toolSet, tool *mcp.Tool, handler func(context.Context, In) (*mcp.CallToolResult, Out, error)) {
 	t.names[tool.Name] = true
-	mcp.AddTool(t.server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	mcp.AddTool(t.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		*ctx.Value(handlerStartedKey{}).(*bool) = true
+		if extra := req.GetExtra(); extra != nil && extra.TokenInfo != nil {
+			ctx = context.WithValue(ctx, principalKey{}, extra.TokenInfo.UserID)
+		}
 		return handler(ctx, in)
 	})
 }
@@ -164,6 +177,7 @@ func reportFailure(ctx context.Context, err error, operation string, logger *slo
 	clientLeft := errors.Is(err, context.Canceled) && ctx.Err() != nil
 	clientMistake := slices.Contains([]string{
 		codeInvalidArgument, codeInvalidObjectType, "OBJECT_NOT_FOUND", "SQL_VALIDATION_FAILED", "INVALID_QUERY_OPTIONS", "LIMIT_EXCEEDED",
+		"PAGINATION_NOT_SUPPORTED", "CURSOR_INVALID", "CURSOR_EXPIRED",
 	}, f.Code)
 	if clientLeft || clientMistake { // nothing is wrong with the server
 		level = slog.LevelDebug

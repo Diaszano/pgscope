@@ -24,6 +24,7 @@ type ExecutorConfig struct {
 	Budget         query.Budget // its Enabled is the switch of the query guardrails
 	MaxResultBytes int
 	MaxConcurrency int // bounded queries at the same time in each database
+	Pagination     PaginationConfig
 }
 
 // ExecuteRequest is one call of execute_sql. Nil limits were omitted by the client.
@@ -31,6 +32,9 @@ type ExecuteRequest struct {
 	SQL                     string
 	Databases               []string // none means the default database
 	MaxRows, TimeoutSeconds *int
+	Pagination              string // "", "none", "offset" or "keyset"
+	PageSize                *int
+	Principal               string // who may read the next pages: the user of the HTTP token, or empty
 }
 
 // Execution is the result of execute_sql in one database.
@@ -38,6 +42,7 @@ type Execution struct {
 	Page
 	Command string // the command tag of a script, as in UPDATE 3
 	Elapsed time.Duration
+	Paging  *Paging // of a paginated query
 }
 
 // Executor is the only way to run SQL written by the client. It is safe for concurrent use.
@@ -46,18 +51,33 @@ type Executor struct {
 	cfg         ExecutorConfig
 	inspect     Inspector
 	checkScript func(sql string) error
+	paginator   Paginator
 	admission   *admission
+	cursors     *cursors
 }
 
 // NewExecutor returns an Executor that borrows from p. checkScript refuses what a script must not run.
-func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func(sql string) error) *Executor {
-	return &Executor{pools: p, cfg: c, inspect: inspect, checkScript: checkScript, admission: newAdmission(c.MaxConcurrency)}
+func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func(sql string) error, paginator Paginator) *Executor {
+	return &Executor{
+		pools: p, cfg: c, inspect: inspect, checkScript: checkScript, paginator: paginator,
+		admission: newAdmission(c.MaxConcurrency), cursors: newCursors(c.Pagination.CursorTTL, c.Pagination.MaxCursors, time.Now),
+	}
 }
 
 // Execute checks the SQL once for the whole call, then runs it in each database. With several databases, or
 // with the guardrails, it runs one read-only SELECT within the limits. Otherwise, in restricted mode it runs
 // what the restricted policy accepts; in unrestricted mode, a script.
 func (e *Executor) Execute(ctx context.Context, r ExecuteRequest) ([]Outcome[Execution], error) {
+	switch r.Pagination {
+	case "", "none":
+		if r.PageSize != nil {
+			return nil, invalidOptions("Query pagination requires a mode when page_size is provided.")
+		}
+	case "offset", "keyset":
+		return e.firstPage(ctx, r)
+	default:
+		return nil, invalidOptions("Query pagination must be 'none', 'offset', or 'keyset'.")
+	}
 	n := max(len(distinct(r.Databases)), 1)
 	bytes := (e.cfg.MaxResultBytes - envelopeBytes*n) / n
 	budget := e.cfg.Budget
@@ -122,19 +142,23 @@ func (e *Executor) Execute(ctx context.Context, r ExecuteRequest) ([]Outcome[Exe
 	if !budget.Enabled {
 		return across(ctx, e.pools, r.Databases, run)
 	}
-	return across(ctx, e.pools, r.Databases, func(ctx context.Context, c *call, name string) (Execution, error) {
-		// One deadline for the wait and the query, as in the Python version.
-		limited, cancel := context.WithTimeoutCause(ctx, limits.Timeout, ErrQueryTimeout())
+	return across(ctx, e.pools, r.Databases, e.bounded(limits.Timeout, run))
+}
+
+// bounded runs run once the admission lets it, before it takes a connection. One deadline covers the wait
+// and the query, as in the Python version.
+func (e *Executor) bounded(timeout time.Duration, run func(context.Context, *call, string) (Execution, error)) func(context.Context, *call, string) (Execution, error) {
+	return func(ctx context.Context, c *call, name string) (Execution, error) {
+		limited, cancel := context.WithTimeoutCause(ctx, timeout, ErrQueryTimeout())
 		defer cancel()
 		x, err := e.enter(limited, c, name, run)
 		if err != nil && ctx.Err() == nil && limited.Err() != nil {
 			return Execution{}, context.Cause(limited)
 		}
 		return x, err
-	})
+	}
 }
 
-// enter runs run in the database once the admission lets it, before it takes a connection.
 func (e *Executor) enter(ctx context.Context, c *call, name string, run func(context.Context, *call, string) (Execution, error)) (Execution, error) {
 	leave, err := e.admission.enter(ctx, name)
 	if err != nil {

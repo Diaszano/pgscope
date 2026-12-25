@@ -43,6 +43,9 @@ type Session interface {
 	Read(ctx context.Context, sql string, b Bounds) (Page, error)
 	// Untrusted reports whether a name could reach code that is neither built in nor from an allowed extension.
 	Untrusted(ctx context.Context, n access.Names, functions, extensions []string) (bool, error)
+	// UniqueKey reports whether column is the only key of a valid unique B-tree index of an ordinary table, and
+	// NOT NULL: then ordering by it alone is total. An empty schema means the table that search_path finds.
+	UniqueKey(ctx context.Context, schema, table, column string) (bool, error)
 }
 
 // SessionOptions configures one session.

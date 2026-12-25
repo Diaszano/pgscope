@@ -114,7 +114,13 @@ func TestCatalogToolDefinitions(t *testing.T) {
 		}, []any{"schema_name", "object_name"}},
 		"execute_sql": {"Execute SQL (Read-Only)", "Execute a read-only SQL query", map[string]any{
 			"database": database, "databases": databases, "sql": "SQL to run", "max_rows": nil, "timeout_seconds": nil,
+			"page_size": nil, "pagination": nil,
 		}, []any{"sql"}},
+		"fetch_query_page": {
+			"Fetch Query Page", "Fetch the next page of a query using its cursor; only the page size can change.",
+			map[string]any{"cursor": nil, "page_size": nil},
+			[]any{"cursor"},
+		},
 	}
 	if len(list.Tools) != len(want) {
 		t.Errorf("got %d tools, want %d", len(list.Tools), len(want))
