@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -92,6 +93,9 @@ func addRawDatabaseTool[In, A, T any](t toolSet, tool *mcp.Tool, handler func(co
 	tool.OutputSchema = must(jsonschema.For[envelope[T]](&jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[T](): data}}))
 	addResultTool(t, tool, func(ctx context.Context, in In) (*mcp.CallToolResult, any, error) {
 		out, failed, err := answer(ctx, t, tool.Name, in, handler, convert)
+		if q, ok := errors.AsType[*question](err); ok {
+			return q.result, nil, nil
+		}
 		if err != nil {
 			return nil, nil, err
 		}

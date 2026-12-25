@@ -64,6 +64,12 @@ func NewExecutor(p *Pools, c ExecutorConfig, inspect Inspector, checkScript func
 	}
 }
 
+// Scripts reports whether Execute runs r as a script: the only path where the SQL can change data.
+func (e *Executor) Scripts(r ExecuteRequest) bool {
+	return (r.Pagination == "" || r.Pagination == "none") && r.PageSize == nil && r.MaxRows == nil && r.TimeoutSeconds == nil &&
+		!e.cfg.Restricted && !e.cfg.Budget.Enabled && len(distinct(r.Databases)) <= 1
+}
+
 // Execute checks the SQL once for the whole call, then runs it in each database. With several databases, or
 // with the guardrails, it runs one read-only SELECT within the limits. Otherwise, in restricted mode it runs
 // what the restricted policy accepts; in unrestricted mode, a script.

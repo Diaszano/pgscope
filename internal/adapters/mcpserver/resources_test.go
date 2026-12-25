@@ -56,7 +56,7 @@ func fullCatalog(n int) *stubCatalog {
 func connectResources(t *testing.T, lister DatabaseLister, c Catalog) (*mcp.ClientSession, *syncBuffer) {
 	t.Helper()
 	logger, logs := newLogger()
-	client, err := connectTo(t, New("1.2.3", lister, c, nil, true, logger), nil)
+	client, err := connectTo(t, New("1.2.3", lister, c, nil, true, Confirmation{}, logger), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

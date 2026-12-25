@@ -314,6 +314,8 @@ No modo `unrestricted`, um cliente pode desligar `standard_conforming_strings` n
 34. A prova de que a chave é única roda na transação da primeira página: chave sem índice único, tabela inexistente ou view dão `PAGINATION_NOT_SUPPORTED` como erro daquele banco (`ok: false`), e não da chamada inteira.
 35. O limite de bytes corta a página na leitura, com 4096 bytes reservados para o que envolve as linhas; o cursor segue da última linha devolvida. O Python montava a resposta e tirava linhas do fim.
 36. O cursor fica preso ao `UserID` da credencial HTTP (vazio em `stdio`), e não ao SHA-256 do token.
+37. Confirmação: o estado assinado vale uma vez. Repetir a chamada confirmada com o mesmo estado, ou mandar um estado adulterado, vencido ou de outra chamada (outro SQL, banco, argumento, ferramenta ou `UserID`), dá `CONFIRMATION_DECLINED`; o Python respondia com erro de protocolo e aceitava o mesmo estado de novo. Resposta `confirm` que não é o booleano `true` também dá `CONFIRMATION_DECLINED`.
+38. Confirmação: o nome do banco na pergunta é citado como em Go (`strconv.Quote`), que também escapa `U+0085`, `U+2028` e `U+2029`; o Python usava `json.dumps`. Com `databases` de um só nome, repetido ou não, a pergunta cita esse nome.
 
 Limites conhecidos de `execute_sql`:
 
