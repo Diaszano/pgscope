@@ -178,20 +178,33 @@ func statementKinds(sql string) ([]string, error) {
 	return kinds, nil
 }
 
-// each calls fn with every message right under m, and the field that holds it.
+// each calls fn with every message right under m, and the field that holds it, in the order the fields are
+// declared: protobuf-go ranges over them in an order that changes between builds.
 func each(m protoreflect.Message, fn func(protoreflect.FieldDescriptor, protoreflect.Message)) {
-	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		switch {
-		case field.Message() == nil:
-		case field.IsList():
-			for i := range value.List().Len() {
-				fn(field, value.List().Get(i).Message())
-			}
-		default:
-			fn(field, value.Message())
+	visit := func(field protoreflect.FieldDescriptor) {
+		if field.Message() == nil || !m.Has(field) {
+			return
 		}
-		return true
-	})
+		value := m.Get(field)
+		if !field.IsList() {
+			fn(field, value.Message())
+			return
+		}
+		for j := range value.List().Len() {
+			fn(field, value.List().Get(j).Message())
+		}
+	}
+	d := m.Descriptor()
+	if oneofs := d.Oneofs(); oneofs.Len() == 1 && oneofs.Get(0).Fields().Len() == d.Fields().Len() {
+		// pg.Node is one oneof of every node type: asking for the field that is set beats trying all of them.
+		if field := m.WhichOneof(oneofs.Get(0)); field != nil {
+			visit(field)
+		}
+		return
+	}
+	for i := range d.Fields().Len() {
+		visit(d.Fields().Get(i))
+	}
 }
 
 // cteReferences ports cte_references: it adds to refs each RangeVar that names a CTE in scope instead of a table.
@@ -258,7 +271,7 @@ func (c *collector) visit(m protoreflect.Message) {
 }
 
 // newScope reads the tables of a FROM clause, without the subqueries, which have their own scope. The alias of a
-// subquery, a function, a join or a CTE names no table, but still hides the same alias of an outer SELECT.
+// subquery, a function, a table function, a join or a CTE names no table, but still hides the same alias of an outer SELECT.
 func newScope(from []*pg.Node, cte map[*pg.RangeVar]bool) scope {
 	s := scope{aliases: map[string]string{}}
 	hide := func(alias string) {
@@ -285,8 +298,15 @@ func newScope(from []*pg.Node, cte map[*pg.RangeVar]bool) scope {
 		case *pg.RangeFunction:
 			hide(n.GetAlias().GetAliasname())
 			return
+		case *pg.RangeTableFunc:
+			hide(n.GetAlias().GetAliasname())
+			return
+		case *pg.JsonTable:
+			hide(n.GetAlias().GetAliasname())
+			return
 		case *pg.JoinExpr:
 			hide(n.GetAlias().GetAliasname())
+			hide(n.GetJoinUsingAlias().GetAliasname())
 		case *pg.SelectStmt:
 			return
 		}

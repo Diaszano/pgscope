@@ -2,6 +2,7 @@ package sqlparse_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Diaszano/pgscope/internal/adapters/sqlparse"
@@ -77,6 +78,10 @@ func TestConditionsNameTheRealTable(t *testing.T) {
 		{"SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS x) s WHERE s.x = 1)", ""},
 		{"SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM generate_series(1, 3) s WHERE s.x = 1)", ""},
 		{"WITH c AS (SELECT 1 AS x) SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM c s WHERE s.x = 1)", ""},
+		{`SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM XMLTABLE('/r' PASSING '<r/>' COLUMNS x int) s WHERE s.x = 1)`, ""},
+		{`SELECT * FROM t s WHERE EXISTS (SELECT 1 FROM JSON_TABLE('[]'::jsonb, '$[*]' COLUMNS (x int PATH '$')) s WHERE s.x = 1)`, ""},
+		{"SELECT * FROM t j WHERE EXISTS (SELECT 1 FROM a JOIN b USING (id) AS j WHERE j.id = 1)", ""},
+		{"SELECT * FROM t j WHERE EXISTS (SELECT 1 FROM (a JOIN b ON true) j WHERE j.id = 1)", ""},
 		{"SELECT * FROM t WHERE t.* IS NOT NULL", ""},
 		{
 			`SELECT * FROM "select" WHERE "userId" = 1 AND "a b" = 1 AND name = 1 AND "between" = 1 AND a$b = 1 AND "Ab" = 1`,
@@ -96,7 +101,7 @@ func TestConditionsSystem(t *testing.T) {
 		"VALUES (1)": true,
 		"SELECT * FROM pg_class WHERE relname = 'x'":                     true,
 		"SELECT * FROM pg_catalog.pg_class c JOIN aurora_stat x ON true": true,
-		"WITH t AS (SELECT 1) SELECT * FROM t":                           true,
+		"WITH t AS (SELECT 1) SELECT * FROM t":                           false, // as in the Python version, a CTE counts as a table "WITH pg_t AS (SELECT 1) SELECT * FROM pg_t": true,
 		"SELECT * FROM pg_class WHERE oid IN (SELECT a FROM t)":          false,
 		"SELECT * FROM information_schema.tables":                        false,
 		`SELECT * FROM "pg_Class"`:                                       false,
@@ -121,4 +126,35 @@ func TestConditionsRefuseAnythingButOneSelect(t *testing.T) {
 	}
 	_, _, err := sqlparse.Binder{}.Conditions("SELEC 1")
 	wantCode(t, err, "SQL_VALIDATION_FAILED", "The SQL statement could not be parsed.")
+}
+
+func TestConditionsBoundTheWork(t *testing.T) {
+	tables := make([]string, 1000)
+	for i := range tables {
+		tables[i] = fmt.Sprintf("t%d", i)
+	}
+	from := "SELECT * FROM " + strings.Join(tables, ", ") + " WHERE "
+	conditions := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = fmt.Sprintf("c%d = 1", i%10)
+		}
+		return strings.Join(parts, " AND ")
+	}
+	// Every bare column goes to the 1,000 tables: 100,000 conditions would be 100 million pairs.
+	_, _, err := sqlparse.Binder{}.Conditions(from + conditions(100_000))
+	wantCode(t, err, "SQL_VALIDATION_FAILED", "The SQL text is too complex to analyze.")
+
+	got, _, err := sqlparse.Binder{}.Conditions(from + conditions(500))
+	if err != nil || len(got) != 1000 || len(got[999].Columns) != 10 {
+		t.Errorf("Conditions gave %d tables, %v", len(got), err)
+	}
+	many := make([]string, 50_000)
+	for i := range many {
+		many[i] = fmt.Sprintf("c%d = 1", i)
+	}
+	got, _, err = sqlparse.Binder{}.Conditions("SELECT * FROM t WHERE " + strings.Join(many, " AND "))
+	if err != nil || len(got) != 1 || len(got[0].Columns) != 50_000 || got[0].Columns[49_999] != "c49999" {
+		t.Errorf("Conditions of 50,000 columns: %v", err)
+	}
 }
