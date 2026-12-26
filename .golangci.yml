@@ -1,6 +1,6 @@
 version: "2"
 run:
-  build-tags: [integration, compare]
+  build-tags: [integration]
 linters:
   default: standard
   enable:

@@ -1,5 +1,5 @@
 // Package sqlcorpus holds the SQL that the restricted mode accepts and refuses. Only tests import it: the unit
-// test of the policy and the comparison with the Python server. The corpus comes from test_safe_sql.py and
+// test of the policy. The corpus comes from test_safe_sql.py and
 // test_sql_policy.py of v0.12.3, grouped by the test it came from.
 package sqlcorpus
 

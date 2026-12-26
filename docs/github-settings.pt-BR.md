@@ -15,9 +15,8 @@ As configurações abaixo foram lidas em 2026-12-25. Mudá-las é decisão de qu
 
 Estes jobs do CI rodam em todo pull request e push, mas não são exigidos, e só entram na regra com a aprovação de quem mantém o projeto:
 
-- `Integration (PG 15)`: candidata a virar obrigatória depois da troca da `main` para a versão em Go.
+- `Integration (PG 15)`: candidata a virar obrigatória.
 - `Distribution (darwin)` e `Distribution (linux)`: compilam os binários do release e a imagem.
-- `Compare with Python 0.12.3` (job `compare`): compara o servidor Go com o Python 0.12.3, só na `main-go`, e sai depois da troca.
 
 O `Verify Install` só roda depois de um release, ou à mão.
 
