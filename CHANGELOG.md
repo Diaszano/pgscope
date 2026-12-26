@@ -1,3 +1,41 @@
+## [0.13.0](https://github.com/Diaszano/pgscope/compare/v0.12.3...v0.13.0) (2026-12-26)
+
+### ⚠ BREAKING CHANGES
+
+* distribute the go server ([#116](https://github.com/Diaszano/pgscope/issues/116))
+* the Python sources and tooling are gone from this branch. The Python version stays on main and at tag v0.12.2.
+
+  * build: add the go module, checks and ci
+
+  * test: close the gaps in the architecture test
+
+### Features
+
+* add analyze_db_health for one or several databases ([#107](https://github.com/Diaszano/pgscope/issues/107)) ([fdbd8d0](https://github.com/Diaszano/pgscope/commit/fdbd8d0cab5e42d85677d3a29ae9f0dcb002a8ad))
+* add catalog resources and completion ([#99](https://github.com/Diaszano/pgscope/issues/99)) ([bd79490](https://github.com/Diaszano/pgscope/commit/bd7949024654a6215873ac99c89ba21f7f1d1467))
+* add execute_sql for one or several databases ([#102](https://github.com/Diaszano/pgscope/issues/102)) ([40e12b9](https://github.com/Diaszano/pgscope/commit/40e12b960edb6c3e2e474ea20a60d095bfb503aa))
+* add explain_query with hypothetical indexes ([#109](https://github.com/Diaszano/pgscope/issues/109)) ([f9d7b5f](https://github.com/Diaszano/pgscope/commit/f9d7b5fecf81185a505d72777f5740855d36bd2a))
+* add get_top_queries for one or several databases ([#106](https://github.com/Diaszano/pgscope/issues/106)) ([6747335](https://github.com/Diaszano/pgscope/commit/67473356926246ad570544b1fcde4b4a1af1d2ed))
+* add index analysis tools and prompts ([#113](https://github.com/Diaszano/pgscope/issues/113)) ([76142d0](https://github.com/Diaszano/pgscope/commit/76142d003a36efa5112c18e47520072429ea8265))
+* add query pagination with single-use cursors ([#103](https://github.com/Diaszano/pgscope/issues/103)) ([9f87f3f](https://github.com/Diaszano/pgscope/commit/9f87f3fe15fb30401f519cd68ade8daffa0334ae))
+* add the catalog tools for several databases ([#98](https://github.com/Diaszano/pgscope/issues/98)) ([0c55e21](https://github.com/Diaszano/pgscope/commit/0c55e21d3b591c7780b11637a62ca4e972da0ad9))
+* add the parser and search of index analysis ([#112](https://github.com/Diaszano/pgscope/issues/112)) ([4cbba3d](https://github.com/Diaszano/pgscope/commit/4cbba3dd9cb22b3b4a381124b6f5b01bc6ac652a))
+* confirm destructive statements and limit catalog answers ([#104](https://github.com/Diaszano/pgscope/issues/104)) ([32d204b](https://github.com/Diaszano/pgscope/commit/32d204bd4f51fd3ab7a026fceef921b849206e19))
+* parse bind parameters and render explain plans ([#108](https://github.com/Diaszano/pgscope/issues/108)) ([db3c684](https://github.com/Diaszano/pgscope/commit/db3c684c1acdbe766c79c2d08957dab50ec93087))
+* read query results with row and size limits ([#101](https://github.com/Diaszano/pgscope/issues/101)) ([2011104](https://github.com/Diaszano/pgscope/commit/201110401f0395263bda407354d34e9d00da9da6))
+* read the catalog facts of index analysis ([#111](https://github.com/Diaszano/pgscope/issues/111)) ([2ed64c6](https://github.com/Diaszano/pgscope/commit/2ed64c6dfc9bbc9cdabd31d368e30edab8e1d7ac))
+* run read-only sessions on one pool per database ([#96](https://github.com/Diaszano/pgscope/issues/96)) ([900385a](https://github.com/Diaszano/pgscope/commit/900385a938e2f5f57ff33abf08e15e8eb84344cb))
+* serve list_databases over stdio and http ([#92](https://github.com/Diaszano/pgscope/issues/92)) ([5605b10](https://github.com/Diaszano/pgscope/commit/5605b100c50f453200e908d9ddb54b4f9f50f27a))
+* validate sql for the restricted mode ([#95](https://github.com/Diaszano/pgscope/issues/95)) ([a6f930d](https://github.com/Diaszano/pgscope/commit/a6f930dc21a9d4d412231774764a890a91ce974e))
+
+### Code Refactoring
+
+* replace the python code with a go skeleton ([#91](https://github.com/Diaszano/pgscope/issues/91)) ([c13c6e6](https://github.com/Diaszano/pgscope/commit/c13c6e61d27f596fff6edc547b9a7f613c003a3b))
+
+### Build System
+
+* distribute the go server ([#116](https://github.com/Diaszano/pgscope/issues/116)) ([89b3d28](https://github.com/Diaszano/pgscope/commit/89b3d2886c36aafa14dc062df5223cb5c5886519))
+
 ## [0.12.3](https://github.com/Diaszano/pgscope/compare/v0.12.2...v0.12.3) (2026-12-24)
 
 ### Bug Fixes
