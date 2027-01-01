@@ -15,9 +15,8 @@ The settings below were read on 2026-12-25. Changing them is a maintainer decisi
 
 These CI jobs run on every pull request and push, but are not required, and enter the ruleset only with the maintainer's approval:
 
-- `Integration (PG 15)`: candidate to become required after the switch of `main` to the Go version.
+- `Integration (PG 15)`: candidate to become required.
 - `Distribution (darwin)` and `Distribution (linux)`: build the release binaries and the image.
-- `Compare with Python 0.12.3` (job `compare`): compares the Go server with Python 0.12.3, on `main-go` only, and is removed after the switch.
 
 `Verify Install` runs only after a release, or by hand.
 

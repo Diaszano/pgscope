@@ -7,7 +7,7 @@ This document describes the continuous integration and delivery of the **pgscope
 ## 1. Pipeline Overview
 
 ```
-[Pull request or push to main / main-go]
+[Pull request or push to main]
        │
        ▼
 [.github/workflows/ci.yml]  (read-only; no login, no push)
@@ -16,9 +16,8 @@ This document describes the continuous integration and delivery of the **pgscope
        │                    Dockerfile checks), govulncheck, go test -race, go build
        ├── Integration (PG 15/16/17/18)
        │                    mise run test-integration against PostgreSQL with HypoPG
-       ├── distribution     scripts/release/build_binary.sh for darwin and linux, amd64 and arm64,
-       │                    and the image for both platforms, with --version checked
-       └── compare          the Go server against the Python 0.12.3 image (main-go only; removed after the switch)
+       └── distribution     scripts/release/build_binary.sh for darwin and linux, amd64 and arm64,
+                            and the image for both platforms, with --version checked
        │
        ▼ (push to main)
 [.github/workflows/release.yml]

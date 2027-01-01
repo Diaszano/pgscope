@@ -47,6 +47,8 @@ A velocidade das consultas não é um motivo: ela depende do PostgreSQL.
 
 ## 4. Branch e troca final
 
+A troca foi feita, e o primeiro release em Go, a 0.13.0, saiu em 2026-12-26. O texto abaixo é o plano da época; a lista de pendências e os testes de comparação saíram do repositório.
+
 - `main-go` nasce da `main` logo depois do PR #88, o último da parte em Python (release 0.12.2). Neste documento, "o Python" é essa versão. O primeiro PR remove o código Python e deixa o esqueleto Go com CI.
 - Cada etapa da seção 12 entra por PR com destino `main-go`, com squash, como na `main`.
 - Os workflows de CI passam a rodar também para `main-go`. **Nenhum release sai dessa branch** antes da troca.
