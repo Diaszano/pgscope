@@ -7,7 +7,7 @@ Este documento descreve a integração e a entrega contínuas do servidor **pgsc
 ## 1. Visão geral do pipeline
 
 ```
-[Pull request ou push na main / main-go]
+[Pull request ou push na main]
        │
        ▼
 [.github/workflows/ci.yml]  (só leitura; sem login, sem push)
@@ -16,9 +16,8 @@ Este documento descreve a integração e a entrega contínuas do servidor **pgsc
        │                    go.mod e do Dockerfile), govulncheck, go test -race, go build
        ├── Integration (PG 15/16/17/18)
        │                    mise run test-integration contra PostgreSQL com HypoPG
-       ├── distribution     scripts/release/build_binary.sh para darwin e linux, amd64 e arm64,
-       │                    e a imagem das duas plataformas, conferindo o --version
-       └── compare          o servidor Go contra a imagem Python 0.12.3 (só na main-go; sai depois da troca)
+       └── distribution     scripts/release/build_binary.sh para darwin e linux, amd64 e arm64,
+                            e a imagem das duas plataformas, conferindo o --version
        │
        ▼ (push na main)
 [.github/workflows/release.yml]

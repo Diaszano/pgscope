@@ -53,9 +53,6 @@ Before getting started, ensure you have:
 
 ### Installation
 
-> [!IMPORTANT]
-> The Go version is published starting with release **0.13.0**. Until that release exists, the Homebrew, Docker, binary and mise commands below install the Python version 0.12.3, and `go install ...@latest` fails. Before 0.13.0, [build from source](#pgscope-development).
-
 | Method | Command or source |
 |--------|-------------------|
 | Homebrew (macOS and Linux) | `brew install --cask diaszano/tap/pgscope` |

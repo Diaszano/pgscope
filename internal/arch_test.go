@@ -106,7 +106,7 @@ func goOutput(t *testing.T, args ...string) []byte {
 
 func TestImportRules(t *testing.T) {
 	modulePath := strings.TrimSpace(string(goOutput(t, "list", "-m")))
-	out := goOutput(t, "list", "-tags", "integration compare", "-json", "./...")
+	out := goOutput(t, "list", "-tags", "integration", "-json", "./...")
 	rel := func(p string) string { return strings.TrimPrefix(p, modulePath+"/") }
 	checked := 0
 	dec := json.NewDecoder(bytes.NewReader(out))
