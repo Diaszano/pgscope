@@ -1,3 +1,9 @@
+## [0.13.1](https://github.com/Diaszano/pgscope/compare/v0.13.0...v0.13.1) (2027-01-01)
+
+### Bug Fixes
+
+* **deps:** bump the dependencies group with 4 updates ([#118](https://github.com/Diaszano/pgscope/issues/118)) ([80dacef](https://github.com/Diaszano/pgscope/commit/80dacefa653bebe8a9c319ae2b0fb8a999a54086))
+
 ## [0.13.0](https://github.com/Diaszano/pgscope/compare/v0.12.3...v0.13.0) (2026-12-26)
 
 ### ⚠ BREAKING CHANGES
